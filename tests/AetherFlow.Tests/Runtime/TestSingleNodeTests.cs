@@ -235,4 +235,55 @@ public sealed class TestSingleNodeTests
         _ = await runner.TestSingleNodeAsync(wf, "n_start");
         Assert.Equal(RunStatus.Idle, runner.LatestSnapshot.Status);
     }
+
+    [Fact]
+    public async Task StartAsync_WithStartPaused_PausesAtStartWithoutMutatingBreakpoints()
+    {
+        var gw = new FakeGameGateway();
+        using var runner = new WorkflowRunner(_registry, gw);
+        var wf = new WorkflowGraph
+        {
+            Id = "step-paused-wf",
+            Name = "Step Paused",
+            Nodes =
+            [
+                new WorkflowNode { Id = "n_start", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_log",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal) { ["message"] = WorkflowValue.FromString("Hello step") }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_log", ToPort = "exec.in" }
+            ]
+        };
+
+        var runTask = runner.StartAsync(wf, startPaused: true);
+
+        // Give the worker a moment to reach WaitIfPausedOrBreakpointAsync
+        for (var i = 0; i < 30 && runner.LatestSnapshot.Status != RunStatus.Paused; i++)
+            await Task.Delay(10);
+
+        Assert.Equal(RunStatus.Paused, runner.LatestSnapshot.Status);
+        Assert.Empty(runner.LatestSnapshot.Breakpoints);
+
+        // Step once past core.start -> pauses before n_log
+        runner.StepOver();
+        for (var i = 0; i < 50 && (runner.LatestSnapshot.ActiveNodeId != "n_log" || runner.LatestSnapshot.Status != RunStatus.Paused); i++)
+            await Task.Delay(10);
+
+        Assert.Equal(RunStatus.Paused, runner.LatestSnapshot.Status);
+        Assert.Equal("n_log", runner.LatestSnapshot.ActiveNodeId);
+        Assert.Empty(runner.LatestSnapshot.Breakpoints);
+
+        // Resume to completion
+        runner.Resume();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.Empty(runner.LatestSnapshot.Breakpoints);
+    }
 }

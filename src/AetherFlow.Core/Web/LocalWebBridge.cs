@@ -632,8 +632,9 @@ public sealed class LocalWebBridge : IDisposable
                 overrides[prop.Name] = WorkflowValue.FromJsonElement(prop.Value);
         }
 
-        _ = _runner.StartAsync(wf, overrides);
-        return new { started = true };
+        var startPaused = GetOptionalBool(p, "startPaused") ?? false;
+        _ = _runner.StartAsync(wf, overrides, startPaused);
+        return new { started = true, startPaused };
     }
 
     private object PauseWorkflow() { _runner.Pause(); return new { paused = true }; }

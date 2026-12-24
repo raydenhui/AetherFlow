@@ -78,7 +78,15 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
 
-        _hudWindow = new RunnerHudWindow(_config, _repository, _registry, _runner, _webBridge);
+        _hudWindow = new RunnerHudWindow(
+            _config,
+            _repository,
+            _registry,
+            _gateway,
+            _runner,
+            _webBridge,
+            _settingsBridge,
+            PluginInterface.UiBuilder);
         _windowSystem.AddWindow(_hudWindow);
 
         PluginInterface.UiBuilder.Draw += DrawUi;
@@ -183,6 +191,7 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
         SafeDispose(_webBridge.Dispose);
+        SafeDispose(_settingsBridge.Dispose);
         SafeDispose(_runner.Dispose);
         SafeDispose(_gateway.Dispose);
         SafeDispose(ECommonsMain.Dispose);

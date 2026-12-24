@@ -17,8 +17,8 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Plugin/` | `net10.0-windows7.0` | `Plugin`, `Configuration`, `ConfigurationMigration`, and `PluginSettingsBridge`. |
 | `src/AetherFlow.Plugin/Diagnostics/` | `net10.0-windows7.0` | `AetherFlowLog` (`IPluginLog` + dev `SessionLogFile`) and rate-limited fail-open `FrameGuard`. |
 | `src/AetherFlow.Plugin/Game/` | `net10.0-windows7.0` | `ECommonsGameGateway` (using `MainThreadMicroDispatcher`) and `GlobalSafetySupervisor` (thin adapter over `SafetyPolicy`). |
-| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | In-game ImGui `RunnerHudWindow` (`/af`) with zero synchronous disk I/O in `Draw()`. |
-| `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
+| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, standalone list-structured Workflow Editor (edit/import/export without browser), Game State viewer, History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
+| `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `favicon.svg`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
 | `tests/AetherFlow.Tests/` | `net10.0` | Offline xUnit unit, property, contract, stress, and loopback WebSocket security tests. |
 | `tests/web/` | Node 22 | Zero-npm `node --test` unit and seeded property suites for `graph-store.js`. |
 
@@ -63,7 +63,7 @@ flowchart LR
 - `ECommonsGameGateway.TickMainThread()` publishes an immutable `GameStateSnapshot` at most every `50 ms` (20 Hz) via `Volatile.Write`. Background expressions read `LatestSnapshot` with zero locks.
 - `MainThreadMicroDispatcher` drains at most `2` queued micro-operations or `0.5 ms` per frame. Cancelled operations are evicted without burning frame budget, and every `TaskCompletionSource<T>` uses `TaskCreationOptions.RunContinuationsAsynchronously` so awaiting nodes resume on the thread pool and never hijack the game thread.
 - `GlobalSafetySupervisor` delegates `Ctrl+Shift+Backspace`, logout, unconsciousness, and unexpected `TerritoryType` checks to `SafetyPolicy` and immediately cancels or pauses the background runner.
-- `RunnerHudWindow.Draw()` performs zero synchronous disk I/O; workflow lists refresh asynchronously on startup, `WorkflowRepository.Changed`, and Refresh clicks via `Volatile.Write` snapshot swaps.
+- `RunnerHudWindow.Draw()` performs zero synchronous disk I/O; workflow lists refresh asynchronously on startup, `WorkflowRepository.Changed`, and Refresh clicks via `Volatile.Write` snapshot swaps, while in-game workflow edits, saves, deletes, and `.json` file imports/exports run via background `Task.Run` helpers (`RunBackgroundIo`).
 
 ### 3. Background IO Thread (`LocalWebBridge`)
 - Listens on `IPAddress.Loopback` (`127.0.0.1`) using `System.Net.Sockets.TcpListener`.
@@ -91,7 +91,7 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | `workflow.list` / `workflow.get` / `workflow.save` / `workflow.rename` / `workflow.duplicate` / `workflow.delete` | Lists (with validation health summaries), reads, saves, renames, duplicates, and deletes workflow JSON files in `<PluginConfigDir>/workflows/`. |
 | `workflow.import` / `workflow.export` | Validates and imports raw workflow JSON into storage or exports formatted JSON by workflow ID. |
 | `workflow.validate` | Runs `WorkflowValidator.ValidateForSave` and `ValidateForRun` on `{ workflow }` or `{ id }` and returns `{ saveIssues, runIssues, canSave, canRun }`. |
-| `run.start` / `run.pause` / `run.resume` / `run.step` / `run.stop` / `run.logs` / `run.history` / `run.testNode` | Controls `WorkflowRunner` execution, reads recent logs and completed run history (`RecentRuns`), and dry-runs individual nodes live via `TestSingleNodeAsync`. |
+| `run.start` / `run.pause` / `run.resume` / `run.step` / `run.stop` / `run.logs` / `run.history` / `run.testNode` | Controls `WorkflowRunner` execution (including optional `startPaused` for clean step-from-idle), reads recent logs and completed run history (`RecentRuns`), and dry-runs individual nodes live via `TestSingleNodeAsync`. |
 | `logs.clear` | Clears `WorkflowRunner`'s structured log ring buffer. |
 | `debug.setBreakpoints` | Updates active breakpoint node IDs. |
 | `capture.targetNpc` / `capture.openAddons` / `game.status` | Live game pickers and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
