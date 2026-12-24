@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Nodes;
@@ -127,5 +129,30 @@ public sealed class DocsSyncContractTests
         Assert.Contains("Set-StrictMode -Version Latest", script, StringComparison.Ordinal);
         Assert.Contains("SupportsShouldProcess", script, StringComparison.Ordinal);
         Assert.Contains("ShouldProcess", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginManifests_PointToValidSquarePngIcon()
+    {
+        const string expectedIconUrl = "https://raw.githubusercontent.com/raydenhui/AetherFlow/main/images/icon.png";
+
+        var iconPath = RepoPaths.PathFromRoot("images", "icon.png");
+        Assert.True(File.Exists(iconPath), $"Missing {iconPath}");
+
+        var bytes = File.ReadAllBytes(iconPath);
+        Assert.True(bytes.Length >= 24, "Icon file is too small to be a valid PNG.");
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, bytes[..8]);
+
+        var width = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4));
+        var height = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4));
+        Assert.Equal(width, height);
+        Assert.InRange(width, 64, 512);
+
+        using var masterDoc = JsonDocument.Parse(File.ReadAllText(RepoPaths.PathFromRoot("pluginmaster.json")));
+        Assert.Equal(JsonValueKind.Array, masterDoc.RootElement.ValueKind);
+        Assert.Equal(expectedIconUrl, masterDoc.RootElement[0].GetProperty("IconUrl").GetString());
+
+        using var pluginDoc = JsonDocument.Parse(File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "AetherFlow.json")));
+        Assert.Equal(expectedIconUrl, pluginDoc.RootElement.GetProperty("IconUrl").GetString());
     }
 }
