@@ -13,6 +13,12 @@ import {
   parseConfigValue,
   slugifyWorkflowId
 } from './graph-store.js';
+import {
+  buildNodeCatalogItem,
+  buildNodeExampleSnippet,
+  filterExpressionFunctions,
+  groupNodeCatalog
+} from './node-catalog.js';
 
 const token = new URLSearchParams(window.location.search).get('token') || '';
 const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -41,7 +47,7 @@ const state = {
   reconnectDelayMs: BACKOFF_MIN_MS,
   reconnectTimer: null,
 
-  activeView: 'dashboard', // 'dashboard' | 'editor'
+  activeView: 'dashboard', // 'dashboard' | 'nodes' | 'editor'
   activeWorkflowId: null,
   schemas: [],
   schemaById: new Map(),
@@ -50,6 +56,13 @@ const state = {
   dashSort: 'updated',
   dashView: 'list',
   dashSearch: '',
+  nodesSearch: '',
+  nodesCategory: 'all',
+  collapsedNodeGroups: new Set(),
+  collapsedPaletteGroups: new Set(),
+  detailNodeTypeId: null,
+  detailTab: 'overview',
+  exprRefSearch: '',
 
   settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
   settingsDraft: null,
@@ -91,11 +104,35 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const els = {
   viewDashboard: $('view-dashboard'),
+  dashPaneWorkflows: $('dash-pane-workflows'),
+  dashPaneNodes: $('dash-pane-nodes'),
   viewEditor: $('view-editor'),
   navDashWorkflows: $('nav-dash-workflows'),
+  navDashNodes: $('nav-dash-nodes'),
   navDashEditor: $('nav-dash-editor'),
   navDashSettings: $('nav-dash-settings'),
   navWfCount: $('nav-wf-count'),
+  navNodesCount: $('nav-nodes-count'),
+  nodesTotalPill: $('nodes-total-pill'),
+  nodesSearch: $('nodes-search'),
+  nodesCatPills: $('nodes-cat-pills'),
+  nodesGroupList: $('nodes-group-list'),
+  btnNodesToggleAll: $('btn-nodes-toggle-all'),
+  btnOpenExprRef: $('btn-open-expr-ref'),
+  btnPaletteOpenGuide: $('btn-palette-open-guide'),
+  btnInspHelp: $('btn-insp-help'),
+  nodeDetailBackdrop: $('node-detail-backdrop'),
+  ndCatBadge: $('nd-cat-badge'),
+  ndTypeCopy: $('nd-type-copy'),
+  ndTitle: $('nd-title'),
+  ndBody: $('nd-body'),
+  btnCloseNd: $('btn-close-nd'),
+  btnNdCopyType: $('btn-nd-copy-type'),
+  btnNdAddCanvas: $('btn-nd-add-canvas'),
+  exprRefBackdrop: $('expr-ref-backdrop'),
+  exprRefSearch: $('expr-ref-search'),
+  exprRefList: $('expr-ref-list'),
+  btnCloseExprRef: $('btn-close-expr-ref'),
   dashBridgeStatus: $('dash-bridge-status'),
   dashBridgePort: $('dash-bridge-port'),
   btnThemeDash: $('btn-theme-dash'),
@@ -375,7 +412,12 @@ function appendLogEntry(entry) {
 function applyNodeSchemas(schemas) {
   state.schemas = Array.isArray(schemas) ? schemas : [];
   state.schemaById = new Map(state.schemas.map((s) => [s.typeId, s]));
+  els.navNodesCount.textContent = String(state.schemas.length);
   renderPalette();
+  renderNodesCatalog();
+  if (state.detailNodeTypeId && !els.nodeDetailBackdrop.classList.contains('hidden')) {
+    renderNodeDetailDrawer();
+  }
 }
 
 function applyServerSettings(raw) {
@@ -680,8 +722,21 @@ async function showView(viewName, workflowId = null, autoRun = false) {
     state.activeView = 'dashboard';
     els.viewEditor.classList.add('hidden');
     els.viewDashboard.classList.remove('hidden');
+    els.dashPaneWorkflows.classList.remove('hidden');
+    els.dashPaneNodes.classList.add('hidden');
+    els.navDashWorkflows.classList.add('active');
+    els.navDashNodes.classList.remove('active');
     await refreshWorkflowList();
     renderDashboard();
+  } else if (viewName === 'nodes') {
+    state.activeView = 'nodes';
+    els.viewEditor.classList.add('hidden');
+    els.viewDashboard.classList.remove('hidden');
+    els.dashPaneWorkflows.classList.add('hidden');
+    els.dashPaneNodes.classList.remove('hidden');
+    els.navDashWorkflows.classList.remove('active');
+    els.navDashNodes.classList.add('active');
+    renderNodesCatalog();
   } else {
     state.activeView = 'editor';
     els.viewDashboard.classList.add('hidden');
@@ -862,45 +917,508 @@ function closeLeftDock() {
 }
 
 function renderPalette() {
-  const addable = state.schemas.filter((s) => s.typeId !== 'core.start');
-  els.paletteSearch.placeholder = `Search ${addable.length} built-in nodes...`;
-  const q = els.paletteSearch.value.trim().toLowerCase();
+  const q = els.paletteSearch.value.trim();
+  const catalog = groupNodeCatalog(state.schemas, { search: q, includeStart: false });
+  els.paletteSearch.placeholder = `Search ${catalog.totalCount} nodes...`;
   els.paletteList.innerHTML = '';
-  const groups = new Map();
-  for (const s of addable) {
-    if (q && !s.displayName.toLowerCase().includes(q) && !s.category.toLowerCase().includes(q) && !s.typeId.toLowerCase().includes(q)) continue;
-    if (!groups.has(s.category)) groups.set(s.category, []);
-    groups.get(s.category).push(s);
-  }
-  if (groups.size === 0) {
+
+  if (catalog.groups.length === 0) {
     els.paletteList.innerHTML = '<div class="empty-note">No matching nodes found.</div>';
     return;
   }
-  for (const [cat, items] of groups) {
-    const h = document.createElement('div');
-    h.className = 'cat-heading';
-    h.textContent = cat;
-    els.paletteList.appendChild(h);
-    for (const s of items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
+
+  for (const group of catalog.groups) {
+    const isCollapsed = !q && state.collapsedPaletteGroups.has(group.id);
+    const grpEl = document.createElement('div');
+    grpEl.className = `palette-group${isCollapsed ? ' collapsed' : ''}`;
+
+    const headBtn = document.createElement('button');
+    headBtn.type = 'button';
+    headBtn.className = 'palette-group-head';
+    headBtn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    headBtn.innerHTML = `
+      <span class="palette-group-left">
+        <span class="palette-group-dot" style="background:${escapeHtml(group.accent)};"></span>
+        <span>${escapeHtml(group.name)}</span>
+      </span>
+      <span class="palette-group-right">
+        <span class="palette-group-count tabular">${group.count}</span>
+        <svg class="ico palette-group-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+      </span>
+    `;
+    headBtn.addEventListener('click', () => {
+      if (state.collapsedPaletteGroups.has(group.id)) state.collapsedPaletteGroups.delete(group.id);
+      else state.collapsedPaletteGroups.add(group.id);
+      const nowCollapsed = state.collapsedPaletteGroups.has(group.id);
+      grpEl.classList.toggle('collapsed', nowCollapsed);
+      headBtn.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+    });
+    grpEl.appendChild(headBtn);
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'palette-group-body';
+    const innerEl = document.createElement('div');
+    innerEl.className = 'palette-group-inner';
+
+    for (const item of group.items) {
+      const schema = state.schemaById.get(item.typeId);
+      if (!schema) continue;
+      const btn = document.createElement('div');
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = 0;
       btn.className = 'palette-card';
       btn.draggable = true;
-      btn.style.setProperty('--item-accent', s.accentColor || '#6366f1');
+      btn.style.setProperty('--item-accent', item.accentColor || '#6366f1');
       btn.innerHTML = `
         <div class="palette-card-head">
-          <span class="palette-card-title">${escapeHtml(s.displayName)}</span>
-          <span class="palette-card-add">+ Add</span>
+          <span class="palette-card-title">${escapeHtml(item.displayName)}</span>
+          <span class="palette-card-actions">
+            <span class="palette-card-add">+ Add</span>
+            <button type="button" class="palette-info-btn" title="View node details" aria-label="View details for ${escapeHtml(item.displayName)}">?</button>
+          </span>
         </div>
-        <div class="palette-card-desc">${escapeHtml(s.description || '')}</div>
+        <div class="palette-card-desc">${escapeHtml(item.shortDesc)}</div>
       `;
-      btn.addEventListener('click', () => addNodeCentered(s));
+      btn.addEventListener('click', (e) => {
+        if (e.target.closest('.palette-info-btn')) return;
+        addNodeCentered(schema);
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.target.closest('.palette-info-btn')) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          addNodeCentered(schema);
+        }
+      });
+      btn.querySelector('.palette-info-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNodeDetailDrawer(item.typeId);
+      });
       btn.addEventListener('dragstart', (e) => {
-        e.dataTransfer.setData('application/x-aetherflow-node', s.typeId);
+        e.dataTransfer.setData('application/x-aetherflow-node', schema.typeId);
         e.dataTransfer.effectAllowed = 'copy';
       });
-      els.paletteList.appendChild(btn);
+      innerEl.appendChild(btn);
     }
+
+    bodyEl.appendChild(innerEl);
+    grpEl.appendChild(bodyEl);
+    els.paletteList.appendChild(grpEl);
+  }
+}
+
+// =============================================================================
+// 5B. Grouped Nodes Catalog & Progressive Slide-Over Drawers
+// =============================================================================
+
+function getGroupIconSvg(iconKey) {
+  if (iconKey === 'flow') {
+    return '<svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.8 7.6M16.8 8.2L13 15.8"/></svg>';
+  }
+  if (iconKey === 'data') {
+    return '<svg class="ico" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>';
+  }
+  if (iconKey === 'game') {
+    return '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 20h8M12 18v2M8 10h2M9 9v2M15 10h.01M17 12h.01"/></svg>';
+  }
+  return '<svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>';
+}
+
+function miniPortToneClass(portId) {
+  if (portId === 'exec.true') return 'is-true';
+  if (portId === 'exec.false') return 'is-false';
+  if (portId === 'exec.body') return 'is-body';
+  if (portId === 'exec.done') return 'is-done';
+  if (portId === 'exec.error') return 'is-error';
+  return '';
+}
+
+function renderNodesCatalog() {
+  const catalog = groupNodeCatalog(state.schemas, {
+    search: state.nodesSearch,
+    category: state.nodesCategory,
+    includeStart: true
+  });
+
+  if (state.nodesCategory !== 'all' && !catalog.categories.some((c) => c.id === state.nodesCategory)) {
+    state.nodesCategory = 'all';
+    return renderNodesCatalog();
+  }
+
+  els.navNodesCount.textContent = String(catalog.totalCount);
+  els.nodesTotalPill.textContent = `${catalog.filteredCount}${catalog.filteredCount !== catalog.totalCount ? ` / ${catalog.totalCount}` : ''} nodes`;
+
+  // Category filter pills
+  els.nodesCatPills.innerHTML = '';
+  for (const cat of catalog.categories) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.role = 'tab';
+    const isActive = state.nodesCategory === cat.id;
+    pill.className = `nodes-cat-pill${isActive ? ' active' : ''}`;
+    pill.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    pill.innerHTML = `
+      ${cat.accent ? `<span class="nodes-cat-dot" style="background:${escapeHtml(cat.accent)};"></span>` : ''}
+      <span>${escapeHtml(cat.name)}</span>
+      <span class="nodes-cat-count tabular">${cat.count}</span>
+    `;
+    pill.addEventListener('click', () => {
+      state.nodesCategory = cat.id;
+      renderNodesCatalog();
+    });
+    els.nodesCatPills.appendChild(pill);
+  }
+
+  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
+  els.btnNodesToggleAll.textContent = allCollapsed ? 'Expand All' : 'Collapse All';
+  els.btnNodesToggleAll.disabled = catalog.groups.length === 0;
+
+  els.nodesGroupList.innerHTML = '';
+  if (catalog.groups.length === 0) {
+    els.nodesGroupList.innerHTML = `<div class="empty-note" style="padding:28px;text-align:center;">${
+      catalog.totalCount === 0
+        ? (state.connected ? 'No node schemas registered yet.' : 'Connecting to AetherFlow plugin bridge...')
+        : `No nodes match "${escapeHtml(state.nodesSearch)}".`
+    }</div>`;
+    return;
+  }
+
+  const isSearching = state.nodesSearch.trim().length > 0;
+  for (const group of catalog.groups) {
+    const isCollapsed = !isSearching && state.collapsedNodeGroups.has(group.id);
+    const section = document.createElement('section');
+    section.className = `node-group${isCollapsed ? ' collapsed' : ''}`;
+    section.dataset.groupId = group.id;
+
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'node-group-head';
+    head.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    head.innerHTML = `
+      <span class="node-group-left">
+        <span class="node-group-badge" style="color:${escapeHtml(group.accent)};background:${hexToRgba(group.accent, 0.14)};border-color:${hexToRgba(group.accent, 0.30)};">
+          ${getGroupIconSvg(group.icon)}
+        </span>
+        <span class="node-group-title-wrap">
+          <span class="node-group-name">${escapeHtml(group.name)}</span>
+          <span class="node-group-tagline">${escapeHtml(group.tagline)}</span>
+        </span>
+      </span>
+      <span class="node-group-right">
+        <span class="node-group-count tabular">${group.count}</span>
+        <svg class="ico node-group-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+      </span>
+    `;
+    head.addEventListener('click', () => {
+      if (state.collapsedNodeGroups.has(group.id)) state.collapsedNodeGroups.delete(group.id);
+      else state.collapsedNodeGroups.add(group.id);
+      const nowCollapsed = state.collapsedNodeGroups.has(group.id);
+      section.classList.toggle('collapsed', nowCollapsed);
+      head.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+      const everyCollapsed = catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
+      els.btnNodesToggleAll.textContent = everyCollapsed ? 'Expand All' : 'Collapse All';
+    });
+    section.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'node-group-body';
+    const inner = document.createElement('div');
+    inner.className = 'node-group-inner';
+    const grid = document.createElement('div');
+    grid.className = 'node-card-grid';
+
+    group.items.forEach((item, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'catalog-node-card';
+      card.dataset.nodeType = item.typeId;
+      card.style.setProperty('--card-accent', item.accentColor || group.accent);
+      card.style.setProperty('--stagger-i', String(idx));
+
+      const outPills = item.execOutputs.slice(0, 3).map((p) =>
+        `<span class="mini-port-pill ${miniPortToneClass(p.id)}"><span class="mini-port-dot"></span>${escapeHtml(p.label)}</span>`
+      ).join('');
+
+      card.innerHTML = `
+        <div class="catalog-node-head">
+          <span class="catalog-node-name">${escapeHtml(item.displayName)}</span>
+          <span class="catalog-node-type">${escapeHtml(item.typeId)}</span>
+        </div>
+        <p class="catalog-node-desc">${escapeHtml(item.shortDesc)}</p>
+        <div class="catalog-node-foot">
+          <div class="catalog-port-pills">${outPills}</div>
+          <span class="catalog-detail-cta">Details <span class="catalog-detail-arrow" aria-hidden="true">→</span></span>
+        </div>
+      `;
+      card.addEventListener('click', () => openNodeDetailDrawer(item.typeId));
+      card.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showContextMenuAt(e.clientX, e.clientY, (menu) => {
+          addCtxHeader(menu, item.displayName, item.typeId);
+          addCtxItem(menu, 'See Details', () => openNodeDetailDrawer(item.typeId, 'overview'));
+          addCtxItem(menu, 'Outputs & Errors', () => openNodeDetailDrawer(item.typeId, 'outputs'));
+          addCtxItem(menu, 'Copy Type ID', () => copyText(item.typeId));
+          if (item.canAddToCanvas) {
+            addCtxSep(menu);
+            addCtxItem(menu, '+ Add to Canvas', async () => {
+              const schema = state.schemaById.get(item.typeId);
+              if (!schema) return;
+              if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+              if (store.workflow) addNodeCentered(schema);
+              else showToast('Create or open a workflow first to add nodes');
+            });
+          }
+        });
+      });
+      grid.appendChild(card);
+    });
+
+    inner.appendChild(grid);
+    body.appendChild(inner);
+    section.appendChild(body);
+    els.nodesGroupList.appendChild(section);
+  }
+}
+
+function renderMiniPreviewCardHtml(item) {
+  const previewParams = item.parameters.slice(0, 3).map((p) => {
+    const exVal = Object.prototype.hasOwnProperty.call(item.exampleConfig, p.key)
+      ? item.exampleConfig[p.key]
+      : p.defaultValue;
+    const strVal = exVal === '' ? '""' : String(exVal);
+    const isExpr = p.exprMode === 'raw' || strVal.includes('{{');
+    return `
+      <div class="nd-mini-param-row">
+        <span style="color:var(--muted);">${escapeHtml(p.key)}</span>
+        <span class="${isExpr ? 'nd-pill nd-pill-expr' : 'mono'}" style="max-width:168px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(strVal)}</span>
+      </div>`;
+  }).join('');
+
+  const inHtml = item.execInputs.length
+    ? item.execInputs.map((p) => `<span class="nd-mini-port"><span class="nd-mini-dot"></span>${escapeHtml(p.label)}</span>`).join('')
+    : '<span style="font-size:10px;color:var(--muted);">Entry</span>';
+  const outHtml = item.execOutputs.map((p) =>
+    `<span class="nd-mini-port ${miniPortToneClass(p.id)}">${escapeHtml(p.label)}<span class="nd-mini-dot"></span></span>`
+  ).join('');
+
+  return `
+    <div class="nd-preview-stage">
+      <div class="nd-mini-node">
+        <div class="nd-mini-accent" style="background:${escapeHtml(item.accentColor)};"></div>
+        <div class="nd-mini-head">
+          <div>
+            <div class="nd-mini-title">${escapeHtml(item.displayName)}</div>
+            <div class="nd-mini-type">${escapeHtml(item.typeId)}</div>
+          </div>
+          <span class="nd-cat-badge">${escapeHtml(item.category)}</span>
+        </div>
+        ${previewParams ? `<div class="nd-mini-params">${previewParams}</div>` : ''}
+        <div class="nd-mini-ports">
+          <div class="nd-mini-port-col">${inHtml}</div>
+          <div class="nd-mini-port-col right">${outHtml}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderExprModePillHtml(exprMode) {
+  if (exprMode === 'raw') return '<span class="nd-pill nd-pill-raw" title="Raw expression (no {{ }})">Raw Expr</span>';
+  if (exprMode === 'template') return '<span class="nd-pill nd-pill-expr" title="Literal or {{ expr }}">{{ }}</span>';
+  return '<span class="nd-pill" title="Fixed literal">Fixed</span>';
+}
+
+function openNodeDetailDrawer(typeId, tab = 'overview') {
+  state.detailNodeTypeId = typeId;
+  state.detailTab = tab;
+  renderNodeDetailDrawer();
+  const backdrop = els.nodeDetailBackdrop;
+  backdrop.classList.remove('hidden');
+  backdrop.classList.add('is-entering');
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => backdrop.classList.remove('is-entering'));
+  });
+  els.btnCloseNd.focus();
+}
+
+function closeNodeDetailDrawer() {
+  els.nodeDetailBackdrop.classList.add('hidden');
+  els.nodeDetailBackdrop.classList.remove('is-entering');
+}
+
+function renderNodeDetailDrawer() {
+  const schema = state.schemaById.get(state.detailNodeTypeId);
+  const item = schema ? buildNodeCatalogItem(schema) : null;
+  if (!item) {
+    closeNodeDetailDrawer();
+    return;
+  }
+
+  els.ndCatBadge.innerHTML = `<span class="nd-cat-dot" style="background:${escapeHtml(item.accentColor)};"></span>${escapeHtml(item.category)}`;
+  els.ndTypeCopy.textContent = item.typeId;
+  els.ndTitle.textContent = item.displayName;
+  els.btnNdAddCanvas.classList.toggle('hidden', !item.canAddToCanvas);
+
+  document.querySelectorAll('[data-nd-tab]').forEach((btn) => {
+    const active = btn.dataset.ndTab === state.detailTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const body = els.ndBody;
+  body.innerHTML = '';
+
+  if (state.detailTab === 'overview') {
+    const portsHtml = [
+      ...item.execInputs.map((p) => ({ dir: 'In', ...p })),
+      ...item.execOutputs.map((p) => ({ dir: 'Out', ...p }))
+    ].map((p) => `
+      <div class="nd-item-card">
+        <div class="nd-item-top">
+          <span class="nd-mini-port ${miniPortToneClass(p.id)}"><span class="nd-mini-dot"></span>${escapeHtml(p.label)}</span>
+          <span class="nd-item-badges">
+            <span class="nd-pill">${escapeHtml(p.dir)}</span>
+            <span class="nd-pill">${escapeHtml(p.id)}</span>
+          </span>
+        </div>
+        <div class="nd-item-desc">${escapeHtml(p.desc)}</div>
+      </div>
+    `).join('');
+
+    const paramsHtml = item.parameters.length
+      ? item.parameters.map((p) => `
+          <div class="nd-item-card">
+            <div class="nd-item-top">
+              <span class="nd-item-key">${escapeHtml(p.key)}</span>
+              <span class="nd-item-badges">
+                ${renderExprModePillHtml(p.exprMode)}
+                <span class="nd-pill">${escapeHtml(p.typeLabel)}</span>
+              </span>
+            </div>
+            ${p.desc ? `<div class="nd-item-desc">${escapeHtml(p.desc)}</div>` : ''}
+            <div class="nd-item-default">Default: ${p.defaultValue === '' ? '""' : escapeHtml(String(p.defaultValue))}</div>
+          </div>
+        `).join('')
+      : '<div class="empty-note">No configurable parameters.</div>';
+
+    body.innerHTML = `
+      ${renderMiniPreviewCardHtml(item)}
+      <p class="nd-summary">${escapeHtml(item.description)}</p>
+      ${item.tip ? `<div class="nd-tip"><strong>Tip:</strong> ${escapeHtml(item.tip)}</div>` : ''}
+      <div class="nd-section">
+        <h3 class="nd-section-title">Parameters (${item.parameters.length})</h3>
+        <div class="nd-row-list">${paramsHtml}</div>
+      </div>
+      <div class="nd-section">
+        <h3 class="nd-section-title">Execution Ports</h3>
+        <div class="nd-row-list">${portsHtml}</div>
+      </div>
+    `;
+  } else if (state.detailTab === 'outputs') {
+    const sampleId = `n_${(item.typeId.split('.')[1] || 'node').toLowerCase()}`;
+    const outputsSec = document.createElement('div');
+    outputsSec.className = 'nd-section';
+    outputsSec.innerHTML = '<h3 class="nd-section-title">Runtime Outputs (Click to Copy)</h3>';
+    if (item.outputs.length === 0) {
+      outputsSec.innerHTML += '<div class="empty-note">Inspect live outputs in Pin Output after running or testing this node.</div>';
+    } else {
+      const list = document.createElement('div');
+      list.className = 'nd-copy-list';
+      for (const o of item.outputs) {
+        const expr = `{{ nodes.${sampleId}.${o.copyKey || o.key} }}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nd-copy-btn';
+        btn.innerHTML = `
+          <span class="nd-copy-expr">${escapeHtml(expr)}</span>
+          <span class="nd-copy-meta">${escapeHtml(o.type)} · ${escapeHtml(o.desc)}</span>
+        `;
+        btn.addEventListener('click', () => copyText(expr, `Copied ${expr}`));
+        list.appendChild(btn);
+      }
+      outputsSec.appendChild(list);
+    }
+    body.appendChild(outputsSec);
+
+    const errSec = document.createElement('div');
+    errSec.className = 'nd-section';
+    const hasErrPort = item.execOutputs.some((p) => p.id === 'exec.error');
+    const errChips = item.errors.length
+      ? item.errors.map((e) => `<span class="nd-pill nd-pill-err">${escapeHtml(e)}</span>`).join('')
+      : '<span class="nd-pill nd-pill-ok">No runtime faults</span>';
+    errSec.innerHTML = `
+      <h3 class="nd-section-title">Error Codes (vars.lastErrorCode)</h3>
+      <div class="nd-chip-wrap">${errChips}</div>
+      <div class="nd-item-desc">${
+        hasErrPort
+          ? 'Wire the OnError port to handle faults cleanly without stopping the workflow.'
+          : 'Unhandled faults stop the active run or unwind to a parent sub-workflow.'
+      }</div>
+    `;
+    body.appendChild(errSec);
+  } else {
+    const snippet = buildNodeExampleSnippet(item);
+    const jsonSec = document.createElement('div');
+    jsonSec.className = 'nd-section';
+    jsonSec.innerHTML = `
+      <h3 class="nd-section-title">Example Node JSON (schemaVersion: 1)</h3>
+      <div class="nd-code-wrap">
+        <pre class="nd-code">${escapeHtml(snippet)}</pre>
+        <button type="button" class="btn btn-xs nd-code-copy">Copy</button>
+      </div>
+    `;
+    jsonSec.querySelector('.nd-code-copy').addEventListener('click', () => copyText(snippet, 'Copied node JSON'));
+    body.appendChild(jsonSec);
+  }
+
+  body.scrollTop = 0;
+}
+
+function openExprRefDrawer() {
+  renderExprRefList();
+  const backdrop = els.exprRefBackdrop;
+  backdrop.classList.remove('hidden');
+  backdrop.classList.add('is-entering');
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => backdrop.classList.remove('is-entering'));
+  });
+  els.exprRefSearch.focus();
+}
+
+function closeExprRefDrawer() {
+  els.exprRefBackdrop.classList.add('hidden');
+  els.exprRefBackdrop.classList.remove('is-entering');
+}
+
+function renderExprRefList() {
+  const fns = filterExpressionFunctions(state.exprRefSearch);
+  const host = els.exprRefList;
+  host.innerHTML = '';
+  if (fns.length === 0) {
+    host.innerHTML = `<div class="empty-note" style="text-align:center;padding:20px;">No functions match "${escapeHtml(state.exprRefSearch)}".</div>`;
+    return;
+  }
+
+  for (const fn of fns) {
+    const modeClass = fn.mode === 'Micro-Dispatched' ? 'nd-pill-warn' : (fn.mode === 'Pure' ? 'nd-pill-expr' : 'nd-pill-ok');
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'nd-copy-btn';
+    card.title = `Click to copy ${fn.ex}`;
+    card.innerHTML = `
+      <div class="nd-item-top" style="width:100%;">
+        <span class="nd-item-key">${escapeHtml(fn.sig)}</span>
+        <span class="nd-item-badges">
+          <span class="nd-pill">${escapeHtml(fn.ret)}</span>
+          <span class="nd-pill ${modeClass}">${escapeHtml(fn.mode)}</span>
+        </span>
+      </div>
+      <div class="nd-item-desc">${escapeHtml(fn.desc)}</div>
+      <span class="nd-copy-expr" style="margin-top:2px;">${escapeHtml(fn.ex)}</span>
+    `;
+    card.addEventListener('click', () => copyText(fn.ex, `Copied ${fn.ex}`));
+    host.appendChild(card);
   }
 }
 
@@ -2001,6 +2519,7 @@ function openNodeContextMenu(clientX, clientY, nodeId) {
       renderCanvas();
     });
     addCtxItem(menu, 'Open 3-Column Studio', () => { selectNode(nodeId, true); openStudioModal(nodeId); }, { shortcut: 'DblClick' });
+    addCtxItem(menu, 'Node Details & Reference', () => openNodeDetailDrawer(node.type), { disabled: !schema });
 
     addCtxSep(menu);
     addCtxItem(menu, 'Test This Node', () => testSingleNode(node));
@@ -2092,6 +2611,7 @@ function openDashboardContextMenu(clientX, clientY) {
     addCtxItem(menu, '+ New Workflow', () => openNewWorkflowDialog());
     addCtxItem(menu, 'Import Workflow JSON…', () => openImportDialog());
     addCtxSep(menu);
+    addCtxItem(menu, 'Browse Nodes Catalog', () => showView('nodes'));
     addCtxItem(menu, 'Open Canvas Editor', () => showView('editor', state.activeWorkflowId));
     addCtxItem(menu, 'Plugin & Studio Settings', () => openSettingsModal());
     addCtxItem(menu, state.settings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode', () => toggleThemeAndSync());
@@ -3189,8 +3709,54 @@ store.subscribe(syncToolbar);
 // =============================================================================
 
 els.navDashWorkflows.addEventListener('click', () => showView('dashboard'));
+els.navDashNodes.addEventListener('click', () => showView('nodes'));
 els.navDashEditor.addEventListener('click', () => showView('editor', state.activeWorkflowId));
 els.navDashSettings.addEventListener('click', () => openSettingsModal());
+els.nodesSearch.addEventListener('input', (e) => { state.nodesSearch = e.target.value; renderNodesCatalog(); });
+els.btnNodesToggleAll.addEventListener('click', () => {
+  const catalog = groupNodeCatalog(state.schemas, { search: state.nodesSearch, category: state.nodesCategory, includeStart: true });
+  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
+  if (allCollapsed) state.collapsedNodeGroups.clear();
+  else catalog.groups.forEach((g) => state.collapsedNodeGroups.add(g.id));
+  renderNodesCatalog();
+});
+els.btnOpenExprRef.addEventListener('click', () => openExprRefDrawer());
+els.btnPaletteOpenGuide.addEventListener('click', () => showView('nodes'));
+els.btnInspHelp.addEventListener('click', () => {
+  const node = store.getNode(state.selectedNodeId);
+  if (node && state.schemaById.has(node.type)) openNodeDetailDrawer(node.type);
+  else showToast('No reference metadata for Ghost Node');
+});
+
+// Node Detail Drawer
+document.querySelectorAll('[data-nd-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.detailTab = btn.dataset.ndTab || 'overview';
+    renderNodeDetailDrawer();
+  });
+});
+els.btnCloseNd.addEventListener('click', closeNodeDetailDrawer);
+els.nodeDetailBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.nodeDetailBackdrop) closeNodeDetailDrawer(); });
+els.ndTypeCopy.addEventListener('click', () => { if (state.detailNodeTypeId) copyText(state.detailNodeTypeId); });
+els.btnNdCopyType.addEventListener('click', () => { if (state.detailNodeTypeId) copyText(state.detailNodeTypeId); });
+els.btnNdAddCanvas.addEventListener('click', async () => {
+  const schema = state.schemaById.get(state.detailNodeTypeId);
+  if (!schema || schema.typeId === 'core.start') return;
+  closeNodeDetailDrawer();
+  if (state.activeView !== 'editor') {
+    await showView('editor', state.activeWorkflowId);
+  }
+  if (store.workflow) {
+    addNodeCentered(schema);
+  } else {
+    showToast('Create or open a workflow first to add nodes');
+  }
+});
+
+// Expressions Reference Drawer
+els.btnCloseExprRef.addEventListener('click', closeExprRefDrawer);
+els.exprRefBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.exprRefBackdrop) closeExprRefDrawer(); });
+els.exprRefSearch.addEventListener('input', (e) => { state.exprRefSearch = e.target.value; renderExprRefList(); });
 els.btnBackDashboard.addEventListener('click', () => showView('dashboard'));
 els.dashBtnRefresh.addEventListener('click', () => refreshWorkflowList().then(() => showToast('Refreshed workflows')));
 els.dashBtnNew.addEventListener('click', openNewWorkflowDialog);
@@ -3455,7 +4021,7 @@ els.viewDashboard.addEventListener('contextmenu', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
   const tag = (targetEl && targetEl.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if (targetEl && targetEl.closest('.wf-card')) return;
+  if (targetEl && (targetEl.closest('.wf-card') || targetEl.closest('.catalog-node-card'))) return;
   e.preventDefault();
   openDashboardContextMenu(e.clientX, e.clientY);
 });
@@ -3551,6 +4117,8 @@ window.addEventListener('keydown', (e) => {
     closeContextMenu();
     els.wfMenu.classList.add('hidden');
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
+    if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
+    if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
     if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
     if (!els.studioBackdrop.classList.contains('hidden')) { els.studioBackdrop.classList.add('hidden'); return; }
     if (state.selectedEdgeId) { selectEdge(null); return; }
@@ -3565,7 +4133,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (isEditableElement(e.target) || !els.dialogBackdrop.classList.contains('hidden') || !els.settingsBackdrop.classList.contains('hidden') || !els.studioBackdrop.classList.contains('hidden')) {
+  if (isEditableElement(e.target) || !els.dialogBackdrop.classList.contains('hidden') || !els.exprRefBackdrop.classList.contains('hidden') || !els.nodeDetailBackdrop.classList.contains('hidden') || !els.settingsBackdrop.classList.contains('hidden') || !els.studioBackdrop.classList.contains('hidden')) {
     return;
   }
 

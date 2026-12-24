@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AetherFlow Studio — Unified Nodes Catalog Prototype</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-size='14' font-weight='800'%3EAF%3C/text%3E%3C/svg%3E" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'SF Pro Text', -apple-system, 'Segoe UI', system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', Consolas, ui-monospace, monospace;
+
+      --canvas-bg: #0b0e14;
+      --canvas-dot: #1d2434;
+      --canvas-glow: rgba(99, 102, 241, 0.08);
+      --rail-bg: #10141f;
+      --surface: rgba(17, 21, 32, 0.92);
+      --surface-panel: rgba(19, 24, 37, 0.975);
+      --surface-solid: #141926;
+      --surface-elevated: #1b2234;
+      --surface-hover: #232c42;
+      --input-bg: #0e121c;
+
+      --border: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --divider: rgba(255, 255, 255, 0.065);
+
+      --text: #f1f5f9;
+      --text-secondary: #b7c2d6;
+      --muted: #7f8ba5;
+
+      --accent: #6366f1;
+      --accent-hover: #7577f6;
+      --accent-soft: rgba(99, 102, 241, 0.15);
+      --accent-border: rgba(129, 140, 248, 0.36);
+
+      --expr-bg: rgba(129, 140, 248, 0.12);
+      --expr-text: #c7d2fe;
+      --expr-border: rgba(129, 140, 248, 0.30);
+
+      --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.14);
+      --success-border: rgba(16, 185, 129, 0.34);
+
+      --warning: #f59e0b;
+      --warning-text: #fbbf24;
+      --warning-soft: rgba(245, 158, 11, 0.14);
+      --warning-border: rgba(245, 158, 11, 0.34);
+
+      --danger: #f43f5e;
+      --danger-text: #fb7185;
+      --danger-soft: rgba(244, 63, 94, 0.14);
+      --danger-border: rgba(244, 63, 94, 0.34);
+
+      --node-bg: #151b29;
+      --node-head-bg: #192032;
+      --node-shadow: 0 12px 30px rgba(0, 0, 0, 0.40), 0 2px 6px rgba(0, 0, 0, 0.28);
+      --panel-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
+
+      --port-body-text: #a78bfa;
+      --port-done-text: #2dd4bf;
+      --port-true-text: #34d399;
+      --port-false-text: #fbbf24;
+      --port-error-text: #fb7185;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="light"] {
+      color-scheme: light;
+      --canvas-bg: #f3f5fa;
+      --canvas-dot: #d4dce9;
+      --canvas-glow: rgba(79, 70, 229, 0.06);
+      --rail-bg: #ffffff;
+      --surface: rgba(255, 255, 255, 0.94);
+      --surface-panel: rgba(255, 255, 255, 0.985);
+      --surface-solid: #ffffff;
+      --surface-elevated: #f8fafd;
+      --surface-hover: #eef2f9;
+      --input-bg: #ffffff;
+
+      --border: rgba(15, 23, 42, 0.095);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --divider: rgba(15, 23, 42, 0.075);
+
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --muted: #64748b;
+
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --accent-soft: rgba(79, 70, 229, 0.09);
+      --accent-border: rgba(79, 70, 229, 0.28);
+
+      --expr-bg: rgba(79, 70, 229, 0.08);
+      --expr-text: #4338ca;
+      --expr-border: rgba(79, 70, 229, 0.24);
+
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.11);
+      --success-border: rgba(5, 150, 105, 0.30);
+
+      --warning: #d97706;
+      --warning-text: #b45309;
+      --warning-soft: rgba(217, 119, 6, 0.11);
+      --warning-border: rgba(217, 119, 6, 0.30);
+
+      --danger: #e11d48;
+      --danger-text: #be123c;
+      --danger-soft: rgba(225, 29, 72, 0.10);
+      --danger-border: rgba(225, 29, 72, 0.28);
+
+      --node-bg: #ffffff;
+      --node-head-bg: #fafbfe;
+      --node-shadow: 0 8px 24px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --panel-shadow: 0 16px 40px rgba(15, 23, 42, 0.11);
+
+      --port-body-text: #6d28d9;
+      --port-done-text: #0f766e;
+      --port-true-text: #047857;
+      --port-false-text: #b45309;
+      --port-error-text: #be123c;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--canvas-bg); color: var(--text);
+      font-family: var(--font-sans); font-size: 13px; line-height: 1.45;
+      overflow: hidden; -webkit-font-smoothing: antialiased;
+    }
+    button, input { font-family: inherit; color: inherit; }
+    svg.ico { width: 14px; height: 14px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    .hidden { display: none !important; }
+    .mono { font-family: var(--font-mono); }
+    .tabular { font-variant-numeric: tabular-nums; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 32px; padding: 0 12px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: var(--surface-elevated);
+      color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn-sm { height: 29px; padding: 0 10px; font-size: 11.5px; border-radius: 7.5px; }
+    .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; border-radius: 6px; }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border); color: var(--text); }
+    .btn-primary {
+      background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+      border-color: rgba(255, 255, 255, 0.12); color: #ffffff; font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-run {
+      background: linear-gradient(180deg, #10b981, #059669);
+      border-color: rgba(255, 255, 255, 0.14); color: #ffffff; font-weight: 600;
+    }
+    .input {
+      width: 100%; height: 34px; padding: 0 11px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 12.5px;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+    /* Chips */
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+      border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border);
+      background: var(--surface-elevated); color: var(--text-secondary); white-space: nowrap;
+    }
+    .chip-ok { color: var(--success); border-color: var(--success-border); background: var(--success-soft); }
+    .chip-warn { color: var(--warning-text); border-color: var(--warning-border); background: var(--warning-soft); }
+    .chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+
+    /* Shared Studio Shell */
+    .dashboard-shell { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+    .dash-sidebar {
+      width: 236px; flex-shrink: 0; background: var(--rail-bg);
+      border-right: 1px solid var(--border); display: flex; flex-direction: column;
+      padding: 16px 12px; gap: 16px;
+    }
+    .dash-brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px; }
+    .brand-logo {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      display: flex; align-items: center; justify-content: center;
+      color: #ffffff; font-weight: 800; font-size: 13px; letter-spacing: -0.04em;
+      box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35); flex-shrink: 0;
+    }
+    .brand-name { font-weight: 700; font-size: 15px; letter-spacing: -0.025em; }
+    .brand-tag {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border);
+      border-radius: 999px; padding: 1.5px 7px;
+    }
+    .dash-nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .dash-nav-label { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); padding: 8px 10px 4px; }
+    .dash-nav-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+      padding: 9px 10px; border-radius: 9px; border: 1px solid transparent; background: transparent;
+      color: var(--text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+    .dash-nav-item:hover { background: var(--surface-elevated); color: var(--text); }
+    .dash-nav-item.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+    .dash-nav-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .dash-nav-count {
+      font-family: var(--font-mono); font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+      background: var(--surface-elevated); border: 1px solid var(--border); color: var(--muted);
+    }
+    .dash-nav-item.active .dash-nav-count { background: var(--accent); border-color: transparent; color: #ffffff; }
+    .dash-sidebar-footer { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--divider); }
+    .bridge-card { padding: 9px 10px; border-radius: 10px; background: var(--surface-elevated); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+    .bridge-card-top { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; }
+    .bridge-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; color: var(--success); }
+    .bridge-card-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+
+    /* Main Pane */
+    .dash-main {
+      flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto;
+      padding: 26px 34px 40px; gap: 18px;
+      background-image: radial-gradient(ellipse 65% 40% at 50% 0%, var(--canvas-glow), transparent 72%);
+      animation: pane-fade-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes pane-fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .dash-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .dash-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.03em; }
+    .dash-subtitle { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+    .dash-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Workflows Dashboard Cards */
+    .stat-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 960px) { .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .stat-card {
+      padding: 14px 16px; border-radius: 13px; background: var(--surface-solid);
+      border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+    }
+    .stat-label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .stat-val { font-size: 23px; font-weight: 700; letter-spacing: -0.03em; }
+    .wf-list { display: flex; flex-direction: column; gap: 10px; }
+    .wf-card {
+      background: var(--surface-solid); border: 1px solid var(--border); border-radius: 14px;
+      padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      cursor: pointer; transition: border-color 0.15s ease, transform 0.14s ease, box-shadow 0.15s ease;
+    }
+    .wf-card:hover { border-color: var(--accent-border); transform: translateY(-1px); box-shadow: var(--node-shadow); }
+    .wf-card-main { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .wf-card-top { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .wf-card-name { font-size: 14.5px; font-weight: 700; }
+    .wf-card-desc { font-size: 12px; color: var(--text-secondary); }
+
+    /* Clean Grouped Nodes Page */
+    .nodes-title-row { display: flex; align-items: center; gap: 10px; }
+    .nodes-count-pill {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border);
+      border-radius: 999px; padding: 2px 9px;
+    }
+    .nodes-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .nodes-search-wrap { position: relative; flex: 1 1 240px; max-width: 340px; }
+    .nodes-search-ico { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+    .nodes-search-input { height: 36px; padding-left: 33px; border-radius: 10px; }
+
+    .nodes-cat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .nodes-cat-pill {
+      display: inline-flex; align-items: center; gap: 7px; height: 33px; padding: 0 12px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--surface-solid);
+      color: var(--text-secondary); font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+    }
+    .nodes-cat-pill:hover { border-color: var(--border-strong); background: var(--surface-elevated); color: var(--text); transform: translateY(-1px); }
+    .nodes-cat-pill.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+    .nodes-cat-dot { width: 7px; height: 7px; border-radius: 50%; }
+    .nodes-cat-count { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); padding: 1px 6px; border-radius: 999px; background: var(--surface-elevated); }
+    .nodes-cat-pill.active .nodes-cat-count { background: var(--accent); color: #ffffff; }
+
+    .nodes-group-list { display: flex; flex-direction: column; gap: 14px; padding-bottom: 20px; }
+    .node-group {
+      background: var(--surface-solid); border: 1px solid var(--border); border-radius: 16px;
+      overflow: hidden; transition: border-color 0.18s ease;
+    }
+    .node-group:hover { border-color: var(--border-strong); }
+    .node-group-head {
+      width: 100%; padding: 13px 18px; border: none; background: transparent;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      cursor: pointer; text-align: left; transition: background 0.14s ease;
+    }
+    .node-group-head:hover { background: var(--surface-elevated); }
+    .node-group-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .node-group-badge {
+      width: 28px; height: 28px; border-radius: 8px;
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid transparent;
+    }
+    .node-group-title-wrap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .node-group-name { font-size: 14.5px; font-weight: 700; letter-spacing: -0.02em; }
+    .node-group-tagline { font-size: 12px; color: var(--muted); }
+    .node-group-right { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .node-group-count {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+      color: var(--text-secondary); background: var(--surface-elevated); border: 1px solid var(--border);
+      border-radius: 999px; padding: 2px 9px;
+    }
+    .node-group-chevron { width: 16px; height: 16px; color: var(--muted); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+    .node-group.collapsed .node-group-chevron { transform: rotate(-90deg); }
+
+    .node-group-body {
+      display: grid; grid-template-rows: 1fr; opacity: 1;
+      transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+    .node-group.collapsed .node-group-body { grid-template-rows: 0fr; opacity: 0; }
+    .node-group-inner { overflow: hidden; }
+    .node-card-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr));
+      gap: 11px; padding: 14px 16px 16px; border-top: 1px solid var(--divider);
+    }
+
+    .catalog-node-card {
+      position: relative; display: flex; flex-direction: column; gap: 10px;
+      padding: 14px 15px 12px; border-radius: 13px; border: 1px solid var(--border);
+      background: var(--node-bg); text-align: left; cursor: pointer; overflow: hidden;
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.2s ease, background 0.16s ease;
+      animation: card-rise-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+      animation-delay: calc(min(var(--stagger-i, 0), 10) * 26ms);
+    }
+    @keyframes card-rise-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    .catalog-node-card::before {
+      content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+      background: var(--card-accent, var(--accent)); opacity: 0.8; transition: opacity 0.18s ease;
+    }
+    .catalog-node-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--node-shadow); background: var(--surface-elevated); }
+    .catalog-node-card:hover::before { opacity: 1; }
+    .catalog-node-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .catalog-node-name { font-size: 13.5px; font-weight: 700; letter-spacing: -0.015em; }
+    .catalog-node-type {
+      font-family: var(--font-mono); font-size: 10px; color: var(--muted);
+      background: var(--input-bg); border: 1px solid var(--border); border-radius: 6px; padding: 1.5px 6px; white-space: nowrap;
+    }
+    .catalog-node-desc { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.45; min-height: 34px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .catalog-node-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--divider); margin-top: auto; }
+    .catalog-port-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .mini-port-pill {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600;
+      color: var(--muted); padding: 1px 6px; border-radius: 5px; background: var(--surface-elevated); border: 1px solid var(--border);
+    }
+    .mini-port-pill.is-true { color: var(--port-true-text); }
+    .mini-port-pill.is-false { color: var(--port-false-text); }
+    .mini-port-pill.is-body { color: var(--port-body-text); }
+    .mini-port-pill.is-done { color: var(--port-done-text); }
+    .mini-port-pill.is-error { color: var(--port-error-text); }
+    .mini-port-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .catalog-detail-cta { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+    .catalog-detail-arrow { display: inline-block; transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1); }
+    .catalog-node-card:hover .catalog-detail-arrow { transform: translateX(3px); }
+
+    /* Interactive Canvas Editor View (Unified with current UI) */
+    .editor-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; }
+    .topbar {
+      height: 54px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--surface); border-bottom: 1px solid var(--border); backdrop-filter: blur(14px);
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; }
+    .home-back-btn {
+      display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px 0 8px;
+      border-radius: 9px; border: 1px solid var(--border); background: var(--surface-elevated);
+      font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .home-back-btn:hover { background: var(--surface-hover); }
+    .home-back-logo { width: 20px; height: 20px; border-radius: 5px; background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; font-size: 10px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+
+    .editor-stage {
+      position: relative; flex: 1; min-height: 0; overflow: hidden;
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(ellipse 60% 45% at 50% 0%, var(--canvas-glow), transparent 70%), radial-gradient(var(--canvas-dot) 1.25px, transparent 1.25px);
+      background-size: 100% 100%, 24px 24px;
+    }
+    .floating-dock {
+      position: absolute; top: 14px; left: 14px; bottom: 14px; width: 280px; z-index: 20;
+      background: var(--surface-panel); border: 1px solid var(--border-strong); border-radius: 14px;
+      box-shadow: var(--panel-shadow); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .dock-head { padding: 10px 12px; border-bottom: 1px solid var(--divider); display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 12.5px; }
+    .dock-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; }
+    .scroll-area { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+
+    .palette-group-head {
+      display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 6px;
+      border: none; border-radius: 7px; background: transparent; color: var(--muted);
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer;
+    }
+    .palette-group-head:hover { background: var(--surface-elevated); color: var(--text-secondary); }
+    .palette-group-chev { width: 12px; height: 12px; transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+    .palette-group.collapsed .palette-group-chev { transform: rotate(-90deg); }
+    .palette-group-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease; }
+    .palette-group.collapsed .palette-group-body { grid-template-rows: 0fr; opacity: 0; }
+    .palette-group-inner { overflow: hidden; display: flex; flex-direction: column; gap: 6px; padding-top: 3px; }
+    .palette-card {
+      position: relative; display: flex; flex-direction: column; gap: 2px;
+      padding: 8px 10px 8px 13px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-elevated); text-align: left; cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+    }
+    .palette-card::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--item-accent, var(--accent)); }
+    .palette-card:hover { border-color: var(--border-strong); background: var(--surface-hover); transform: translateY(-1px); }
+    .palette-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .palette-card-title { font-size: 12px; font-weight: 600; }
+    .palette-info-btn {
+      width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--surface-solid); color: var(--muted); font-size: 11px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .palette-info-btn:hover { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+    .palette-card-desc { font-size: 11px; color: var(--muted); }
+    .palette-guide-link {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      padding: 8px 10px; border-radius: 9px; border: 1px dashed var(--border-strong);
+      background: transparent; color: var(--text-secondary); font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .palette-guide-link:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+
+    .canvas-nodes-area { position: absolute; inset: 0; left: 300px; overflow: auto; padding: 36px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 22px; }
+    .canvas-node-card {
+      width: 266px; background: var(--node-bg); border: 1px solid var(--border-strong);
+      border-radius: 14px; box-shadow: var(--node-shadow); overflow: hidden;
+      animation: card-rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Slide-Over Detail & Expressions Drawers */
+    .drawer-backdrop {
+      position: fixed; inset: 0; z-index: 135;
+      background: rgba(5, 8, 15, 0.56); backdrop-filter: blur(5px);
+      display: flex; justify-content: flex-end; opacity: 1; transition: opacity 0.2s ease;
+    }
+    .drawer-backdrop.is-entering { opacity: 0; }
+    .detail-drawer {
+      width: min(468px, 95vw); height: 100%; background: var(--surface-panel);
+      border-left: 1px solid var(--border-strong); box-shadow: -18px 0 54px rgba(0, 0, 0, 0.45);
+      display: flex; flex-direction: column; overflow: hidden;
+      transform: translateX(0); transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .detail-drawer-wide { width: min(540px, 95vw); }
+    .drawer-backdrop.is-entering .detail-drawer { transform: translateX(100%); }
+    .detail-drawer-head { padding: 16px 18px 13px; border-bottom: 1px solid var(--divider); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; background: var(--node-head-bg); }
+    .detail-drawer-head-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .detail-drawer-badges { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .nd-cat-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-elevated); color: var(--text-secondary); }
+    .nd-cat-dot { width: 6px; height: 6px; border-radius: 50%; }
+    .nd-type-chip { font-family: var(--font-mono); font-size: 10.5px; color: var(--expr-text); background: var(--expr-bg); border: 1px solid var(--expr-border); border-radius: 6px; padding: 2px 7px; cursor: pointer; }
+    .detail-drawer-title { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.025em; }
+    .detail-drawer-tabs { display: flex; gap: 4px; padding: 8px 18px; border-bottom: 1px solid var(--divider); background: var(--surface-solid); }
+    .nd-tab { border: none; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 11px; border-radius: 7.5px; cursor: pointer; }
+    .nd-tab:hover { color: var(--text); background: var(--surface-elevated); }
+    .nd-tab.active { background: var(--accent-soft); color: var(--text); box-shadow: 0 0 0 1px var(--accent-border) inset; }
+    .detail-drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 14px; }
+    .detail-drawer-foot { padding: 12px 18px; border-top: 1px solid var(--divider); background: var(--node-head-bg); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+    .nd-preview-stage {
+      padding: 16px; border-radius: 12px; border: 1px solid var(--border);
+      background-color: var(--canvas-bg); background-image: radial-gradient(var(--canvas-dot) 1.1px, transparent 1.1px);
+      background-size: 16px 16px; display: flex; justify-content: center;
+    }
+    .nd-mini-node { width: 100%; max-width: 286px; background: var(--node-bg); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--node-shadow); overflow: hidden; }
+    .nd-mini-accent { height: 3.5px; width: 100%; }
+    .nd-mini-head { padding: 9px 12px; background: var(--node-head-bg); border-bottom: 1px solid var(--divider); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .nd-mini-title { font-size: 12.5px; font-weight: 700; }
+    .nd-mini-type { font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+    .nd-mini-params { padding: 8px 12px; border-bottom: 1px solid var(--divider); display: flex; flex-direction: column; gap: 5px; }
+    .nd-mini-param-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+    .nd-mini-ports { padding: 7px 12px; display: flex; justify-content: space-between; gap: 8px; }
+    .nd-mini-port-col { display: flex; flex-direction: column; gap: 3px; }
+    .nd-mini-port-col.right { align-items: flex-end; }
+    .nd-mini-port { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; color: var(--muted); }
+    .nd-mini-port.is-true { color: var(--port-true-text); }
+    .nd-mini-port.is-false { color: var(--port-false-text); }
+    .nd-mini-port.is-body { color: var(--port-body-text); }
+    .nd-mini-port.is-done { color: var(--port-done-text); }
+    .nd-mini-port.is-error { color: var(--port-error-text); }
+    .nd-mini-dot { width: 7px; height: 7px; border-radius: 50%; border: 2px solid currentColor; background: var(--node-bg); }
+
+    .nd-summary { margin: 0; font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
+    .nd-tip { padding: 9px 12px; border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent-border); font-size: 12px; }
+    .nd-section { display: flex; flex-direction: column; gap: 7px; }
+    .nd-section-title { margin: 0; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .nd-item-card { padding: 9px 11px; border-radius: 10px; background: var(--surface-elevated); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+    .nd-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .nd-item-key { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; }
+    .nd-item-badges { display: inline-flex; align-items: center; gap: 5px; }
+    .nd-pill { font-family: var(--font-mono); font-size: 10px; padding: 1.5px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-solid); color: var(--text-secondary); }
+    .nd-pill-expr { background: var(--expr-bg); border-color: var(--expr-border); color: var(--expr-text); }
+    .nd-pill-raw { background: var(--accent-soft); border-color: var(--accent-border); color: var(--expr-text); font-weight: 600; }
+    .nd-pill-err { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+    .nd-pill-ok { background: var(--success-soft); border-color: var(--success-border); color: var(--success); }
+    .nd-pill-warn { background: var(--warning-soft); border-color: var(--warning-border); color: var(--warning-text); }
+    .nd-item-desc { font-size: 11.5px; color: var(--text-secondary); }
+    .nd-copy-btn { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-elevated); text-align: left; cursor: pointer; }
+    .nd-copy-btn:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+    .nd-copy-expr { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--expr-text); }
+    .nd-copy-meta { font-size: 11px; color: var(--muted); }
+    .nd-code-wrap { position: relative; }
+    .nd-code { margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--input-bg); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55; overflow-x: auto; }
+    .nd-code-copy { position: absolute; top: 8px; right: 8px; }
+    .expr-ref-toolbar { padding: 12px 18px; border-bottom: 1px solid var(--divider); background: var(--surface-solid); display: flex; flex-direction: column; gap: 10px; }
+    .expr-syntax-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+    .expr-syntax-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-secondary); background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 7px; padding: 3px 8px; }
+    .expr-syntax-pill .mono { color: var(--expr-text); font-size: 10.5px; }
+
+    .toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 200; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+    .toast { padding: 8px 14px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--accent-border); box-shadow: var(--panel-shadow); font-size: 12px; font-weight: 500; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Unified Studio Shell (Workflows + Clean Grouped Nodes) -->
+  <div id="view-dashboard" class="dashboard-shell">
+    <aside class="dash-sidebar">
+      <div class="dash-brand">
+        <span class="brand-logo">AF</span>
+        <span class="brand-name">AetherFlow</span>
+        <span class="brand-tag">Studio</span>
+      </div>
+
+      <nav class="dash-nav">
+        <div class="dash-nav-label">Workspace</div>
+        <button id="nav-workflows" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Workflows</span>
+          </span>
+          <span class="dash-nav-count tabular">2</span>
+        </button>
+
+        <button id="nav-nodes" class="dash-nav-item active" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Nodes</span>
+          </span>
+          <span id="nav-nodes-count" class="dash-nav-count tabular">16</span>
+        </button>
+
+        <button id="nav-editor" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.8 7.6M16.8 8.2L13 15.8"/></svg>
+            <span>Canvas Editor</span>
+          </span>
+        </button>
+      </nav>
+
+      <div class="dash-sidebar-footer">
+        <div class="bridge-card">
+          <div class="bridge-card-top">
+            <span>Dalamud Bridge</span>
+            <span class="bridge-status"><span class="chip-dot"></span><span>Interactive Preview</span></span>
+          </div>
+          <div class="bridge-card-sub">Synced with live Studio UI</div>
+        </div>
+        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" style="justify-content:flex-start;">Switch to Light Mode</button>
+      </div>
+    </aside>
+
+    <!-- Pane 1A: Existing Workflows Dashboard -->
+    <section id="pane-workflows" class="dash-main hidden">
+      <div class="dash-header">
+        <div>
+          <h1 class="dash-title">Workflows</h1>
+          <p class="dash-subtitle">Existing Workflows workspace shown alongside the new grouped Nodes catalog.</p>
+        </div>
+        <div class="dash-header-actions">
+          <button id="btn-wf-browse-nodes" class="btn btn-sm" type="button">Browse Nodes</button>
+          <button id="btn-wf-open-editor" class="btn btn-primary btn-sm" type="button">Open Canvas Editor</button>
+        </div>
+      </div>
+
+      <div class="stat-strip">
+        <div class="stat-card"><span class="stat-label">Total Workflows</span><span class="stat-val tabular">2</span></div>
+        <div class="stat-card"><span class="stat-label">Valid &amp; Ready</span><span class="stat-val tabular" style="color:var(--success);">2</span></div>
+        <div class="stat-card"><span class="stat-label">With Warnings</span><span class="stat-val tabular" style="color:var(--warning-text);">0</span></div>
+        <div class="stat-card"><span class="stat-label">Invalid</span><span class="stat-val tabular" style="color:var(--danger-text);">0</span></div>
+      </div>
+
+      <div class="wf-list">
+        <div class="wf-card" data-open-editor="1">
+          <div class="wf-card-main">
+            <div class="wf-card-top">
+              <span class="chip chip-ok"><span class="chip-dot"></span>Valid</span>
+              <span class="wf-card-name">Sharlayan Leve Turn-In Loop</span>
+              <span class="catalog-node-type">leve-turnin</span>
+            </div>
+            <div class="wf-card-desc">Repeats HQ item handover and JournalResult completion while allowances remain.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="button">Open Editor</button>
+        </div>
+        <div class="wf-card" data-open-editor="1">
+          <div class="wf-card-main">
+            <div class="wf-card-top">
+              <span class="chip chip-ok"><span class="chip-dot"></span>Valid</span>
+              <span class="wf-card-name">Accept Single Leve (Sub-Workflow)</span>
+              <span class="catalog-node-type">accept-single-leve</span>
+            </div>
+            <div class="wf-card-desc">Reusable helper graph called via core.subWorkflow with isolated variable bindings.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="button">Open Editor</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pane 1B: New Clean Grouped Nodes Catalog -->
+    <section id="pane-nodes" class="dash-main">
+      <div class="dash-header">
+        <div>
+          <div class="nodes-title-row">
+            <h1 class="dash-title">Nodes</h1>
+            <span id="nodes-total-pill" class="nodes-count-pill tabular">16 nodes</span>
+          </div>
+          <p class="dash-subtitle">Grouped building blocks. Select any node for full parameters, outputs, and examples.</p>
+        </div>
+        <div class="dash-header-actions">
+          <button id="btn-future-toggle" class="btn btn-sm" type="button" title="Simulate how future expansion packs group automatically">Preview Future Packs (+6)</button>
+          <button id="btn-open-expr" class="btn btn-ghost btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>Expressions</span>
+          </button>
+          <button id="btn-toggle-all" class="btn btn-sm" type="button">Collapse All</button>
+        </div>
+      </div>
+
+      <div class="nodes-controls">
+        <div class="nodes-search-wrap">
+          <svg class="ico nodes-search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="nodes-search" class="input nodes-search-input" type="search" placeholder="Search nodes, parameters, or errors..." />
+        </div>
+        <div id="nodes-cat-pills" class="nodes-cat-pills" role="tablist"></div>
+      </div>
+
+      <div id="nodes-group-list" class="nodes-group-list"></div>
+    </section>
+  </div>
+
+  <!-- Interactive Canvas Editor Preview (Unified with current UI) -->
+  <div id="view-editor" class="editor-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-back-dash" class="home-back-btn" type="button"><span class="home-back-logo">AF</span><span>Workflows</span></button>
+        <button id="btn-ed-nodes" class="btn btn-ghost btn-sm" type="button">Nodes Catalog</button>
+        <span style="font-weight:700;font-size:13px;">Sharlayan Leve Turn-In Loop</span>
+      </div>
+      <div class="topbar-right">
+        <span class="chip chip-ok"><span class="chip-dot"></span>Valid</span>
+        <button id="btn-theme-ed" class="btn btn-ghost btn-sm" type="button">Light</button>
+      </div>
+    </header>
+    <main class="editor-stage">
+      <aside class="floating-dock">
+        <div class="dock-head">
+          <span>Nodes Palette</span>
+          <span id="palette-count" class="mono" style="font-size:11px;color:var(--muted);">15</span>
+        </div>
+        <div class="dock-body">
+          <input id="palette-search" class="input" type="search" placeholder="Search nodes..." style="height:31px;" />
+          <div id="palette-list" class="scroll-area"></div>
+          <button id="btn-palette-guide" class="palette-guide-link" type="button">
+            <span>Browse Full Nodes Catalog</span>
+            <span>→</span>
+          </button>
+        </div>
+      </aside>
+      <div id="canvas-nodes-area" class="canvas-nodes-area"></div>
+    </main>
+  </div>
+
+  <!-- Slide-Over Node Detail Drawer -->
+  <div id="nd-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
+    <aside class="detail-drawer">
+      <div class="detail-drawer-head">
+        <div class="detail-drawer-head-info">
+          <div class="detail-drawer-badges">
+            <span id="nd-cat-badge" class="nd-cat-badge"></span>
+            <button id="nd-type-copy" class="nd-type-chip" type="button"></button>
+          </div>
+          <h2 id="nd-title" class="detail-drawer-title">Node Details</h2>
+        </div>
+        <button id="btn-close-nd" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="detail-drawer-tabs" role="tablist">
+        <button class="nd-tab active" data-nd-tab="overview" type="button">Overview</button>
+        <button class="nd-tab" data-nd-tab="outputs" type="button">Outputs &amp; Errors</button>
+        <button class="nd-tab" data-nd-tab="json" type="button">JSON</button>
+      </div>
+      <div id="nd-body" class="detail-drawer-body"></div>
+      <div class="detail-drawer-foot">
+        <button id="btn-nd-copy" class="btn btn-sm" type="button">Copy Type ID</button>
+        <button id="btn-nd-add" class="btn btn-primary btn-sm" type="button">+ Add to Canvas</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Slide-Over Expressions Reference Drawer -->
+  <div id="expr-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
+    <aside class="detail-drawer detail-drawer-wide">
+      <div class="detail-drawer-head">
+        <div class="detail-drawer-head-info">
+          <div class="detail-drawer-badges">
+            <span class="nd-cat-badge"><span class="nd-cat-dot" style="background:var(--accent);"></span>Off-Thread Pratt Parser</span>
+          </div>
+          <h2 class="detail-drawer-title">Expressions Reference</h2>
+        </div>
+        <button id="btn-close-expr" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="expr-ref-toolbar">
+        <div class="expr-syntax-strip">
+          <span class="expr-syntax-pill"><span class="mono">{{ vars.name }}</span> Template</span>
+          <span class="expr-syntax-pill"><span class="mono">nodes.id.key</span> Prior Output</span>
+          <span class="expr-syntax-pill"><span class="mono">&amp;&amp; || !</span> Short-Circuit</span>
+        </div>
+        <input id="expr-search" class="input" type="search" placeholder="Filter 20 built-in functions..." />
+      </div>
+      <div id="expr-list" class="detail-drawer-body"></div>
+    </aside>
+  </div>
+
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script>
+    const BUILTIN_NODES = [
+      { typeId: 'core.start', displayName: 'Start', category: 'Control Flow', accent: '#22c55e', shortDesc: 'Single entry point that begins a workflow run.', desc: 'Every valid workflow contains one core.start node and records the UTC run start timestamp.', tip: 'Every runnable graph needs exactly one Start node.', execInputs: [], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Fires when the run begins.' }], params: [], outputs: [{ key: 'startedAtUtc', type: 'string', desc: 'ISO-8601 UTC start time.' }], errors: [], example: {} },
+      { typeId: 'core.if', displayName: 'If / Else', category: 'Control Flow', accent: '#3b82f6', shortDesc: 'Routes to True or False using an off-thread expression.', desc: 'Branches execution off the FFXIV game thread based on a boolean expression.', tip: 'Put lock-free checks before itemCount() so && short-circuits cleanly.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Enters check.' }], execOutputs: [{ id: 'exec.true', label: 'True', desc: 'Condition is true.' }, { id: 'exec.false', label: 'False', desc: 'Condition is false.' }, { id: 'exec.error', label: 'OnError', desc: 'Expression faulted.' }], params: [{ key: 'condition', type: 'Expression', expr: 'raw', def: 'true', desc: 'Raw boolean expression (no {{ }}).' }], outputs: [{ key: 'result', type: 'bool', desc: 'Evaluated boolean result.' }], errors: ['EXPRESSION_ERROR', 'TIMEOUT'], example: { condition: 'leveAllowances() > 0 && itemCount(vars.itemId, true) >= 3' } },
+      { typeId: 'core.while', displayName: 'While Loop', category: 'Control Flow', accent: '#8b5cf6', shortDesc: 'Repeats while true, guarded by a maxIterations cap.', desc: 'Re-evaluates condition each loop and exits via Done once false or capped.', tip: 'Bind maxIterations to {{ vars.maxLoops }} to adjust limits from the in-game HUD.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Entry + loop return.' }], execOutputs: [{ id: 'exec.body', label: 'Body', desc: 'Runs one iteration.' }, { id: 'exec.done', label: 'Done', desc: 'Loop finished.' }, { id: 'exec.error', label: 'OnError', desc: 'Condition faulted.' }], params: [{ key: 'condition', type: 'Expression', expr: 'raw', def: 'leveAllowances() >= 1', desc: 'Raw condition expression.' }, { key: 'maxIterations', type: 'Int', expr: 'template', def: '50', desc: 'Safety cap (min 1).' }], outputs: [{ key: 'iteration', type: 'int', desc: '1-based iteration (Body).' }, { key: 'iterations', type: 'int', desc: 'Total count (Done).' }, { key: 'stoppedByCap', type: 'bool', desc: 'Hit maxIterations (Done).' }], errors: ['EXPRESSION_ERROR', 'TIMEOUT'], example: { condition: 'leveAllowances() >= 1', maxIterations: 50 } },
+      { typeId: 'core.for', displayName: 'For Loop', category: 'Control Flow', accent: '#8b5cf6', shortDesc: 'Iterates a numeric range and updates an index variable.', desc: 'Counts from start up to exclusive end in positive steps, writing vars.<indexVar>.', tip: 'Step must be > 0.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Entry + return wire.' }], execOutputs: [{ id: 'exec.body', label: 'Body', desc: 'Current < to.' }, { id: 'exec.done', label: 'Done', desc: 'Range completed.' }, { id: 'exec.error', label: 'OnError', desc: 'Invalid step.' }], params: [{ key: 'from', type: 'Int', expr: 'template', def: '0', desc: 'Inclusive start.' }, { key: 'to', type: 'Int', expr: 'template', def: '5', desc: 'Exclusive end.' }, { key: 'step', type: 'Int', expr: 'template', def: '1', desc: 'Increment (> 0).' }, { key: 'indexVar', type: 'String', expr: 'fixed', def: 'i', desc: 'Variable name.' }], outputs: [{ key: 'index', type: 'int', desc: 'Current value.' }, { key: 'iterations', type: 'int', desc: 'Total runs.' }], errors: ['INVALID_STEP', 'EXPRESSION_ERROR', 'TIMEOUT'], example: { from: 0, to: 5, step: 1, indexVar: 'i' } },
+      { typeId: 'core.delay', displayName: 'Delay', category: 'Control Flow', accent: '#64748b', shortDesc: 'Pauses off-thread for a fixed duration (0–600,000 ms).', desc: 'Waits asynchronously off the FFXIV game thread without blocking frames.', tip: 'Raise node timeoutMs above durationMs for waits longer than 10s.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts wait.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Fires after delay.' }], params: [{ key: 'durationMs', type: 'Int', expr: 'template', def: '300', desc: 'Milliseconds to wait.' }], outputs: [{ key: 'waitedMs', type: 'int', desc: 'Actual waited ms.' }], errors: ['EXPRESSION_ERROR', 'TIMEOUT'], example: { durationMs: 300 } },
+      { typeId: 'core.waitUntil', displayName: 'Wait Until Condition', category: 'Control Flow', accent: '#06b6d4', shortDesc: 'Polls a condition off-thread until it turns true.', desc: 'Checks the lock-free GameStateSnapshot every pollIntervalMs until matched.', tip: 'Pair with Resilience timeoutMs so a missed state never hangs.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts polling.' }], execOutputs: [{ id: 'exec.out', label: 'Matched', desc: 'Condition became true.' }, { id: 'exec.error', label: 'OnError', desc: 'Timed out or faulted.' }], params: [{ key: 'condition', type: 'Expression', expr: 'raw', def: '!isOccupied()', desc: 'Polled expression.' }, { key: 'pollIntervalMs', type: 'Int', expr: 'template', def: '100', desc: '20–5000 ms interval.' }], outputs: [{ key: 'polls', type: 'int', desc: 'Poll count.' }], errors: ['TIMEOUT', 'EXPRESSION_ERROR'], example: { condition: '!isOccupied() && !isBetweenAreas()', pollIntervalMs: 100 } },
+      { typeId: 'core.subWorkflow', displayName: 'Call Sub-Workflow', category: 'Control Flow', accent: '#6366f1', shortDesc: 'Calls another workflow with isolated scope and bindings.', desc: 'Executes a child workflow by ID with static cycle validation and input/output bindings.', tip: 'Use comma-separated key=value pairs or JSON objects for bindings.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Invokes child.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Child completed.' }, { id: 'exec.error', label: 'OnError', desc: 'Child or binding fault.' }], params: [{ key: 'workflowId', type: 'String', expr: 'template', def: '', desc: 'Target workflow ID.' }, { key: 'inputBindings', type: 'String', expr: 'template', def: '', desc: 'childVar=expr pairs or JSON.' }, { key: 'outputBindings', type: 'String', expr: 'fixed', def: '', desc: 'parentVar=childVar pairs or JSON.' }], outputs: [{ key: 'workflowId', type: 'string', desc: 'Invoked workflow ID.' }], errors: ['INVALID_SUBWORKFLOW', 'SUBWORKFLOW_NOT_FOUND', 'CALL_DEPTH_EXCEEDED', 'TIMEOUT'], example: { workflowId: 'accept-single-leve', inputBindings: 'npcDataId=vars.npcDataId' } },
+      { typeId: 'core.setVariable', displayName: 'Set Variable', category: 'State & Data', accent: '#f59e0b', shortDesc: 'Evaluates an expression and writes to vars.<name>.', desc: 'Computes a typed value off-thread and assigns it into workflow variables.', tip: 'Declare defaults in the Variables tab so counters never start null.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Assigns variable.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Variable updated.' }, { id: 'exec.error', label: 'OnError', desc: 'Empty name or fault.' }], params: [{ key: 'name', type: 'String', expr: 'fixed', def: 'counter', desc: 'Variable name.' }, { key: 'expression', type: 'Expression', expr: 'raw', def: 'vars.counter + 1', desc: 'Value expression.' }], outputs: [{ key: '<name>', copyKey: 'counter', type: 'any', desc: 'Assigned value.' }], errors: ['INVALID_VAR', 'EXPRESSION_ERROR'], example: { name: 'counter', expression: 'vars.counter + 1' } },
+      { typeId: 'core.log', displayName: 'Log Message', category: 'State & Data', accent: '#64748b', shortDesc: 'Writes a formatted message to Console and Runner HUD.', desc: 'Logs a structured INFO/WARN/ERROR entry off-thread with {{ expr }} interpolation.', tip: 'Use {{ vars.lastErrorCode }} inside OnError recovery logs.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Writes log.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Always continues.' }], params: [{ key: 'level', type: 'Select (INFO|WARN|ERROR)', expr: 'fixed', def: 'INFO', desc: 'Severity badge.' }, { key: 'message', type: 'String', expr: 'template', def: 'Step reached', desc: 'Message template.' }], outputs: [{ key: 'message', type: 'string', desc: 'Rendered text.' }], errors: ['EXPRESSION_ERROR'], example: { level: 'INFO', message: 'Leves left: {{ leveAllowances() }}' } },
+      { typeId: 'game.interactNpc', displayName: 'Interact NPC', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Targets and interacts with the nearest NPC by DataId.', desc: 'Finds nearest matching NPC by BaseId, dismounts if enabled, interacts, and waits for expectedAddon.', tip: 'Set expectedAddon (e.g. SelectString) and wire OnError to Close Addons.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts interaction.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Interaction settled.' }, { id: 'exec.error', label: 'OnError', desc: 'NPC missing or timeout.' }], params: [{ key: 'dataId', type: 'NpcPicker', expr: 'template', def: '0', desc: 'Stable NPC DataId.' }, { key: 'maxDistance', type: 'Float', expr: 'template', def: '6.0', desc: 'Max range in yalms.' }, { key: 'dismount', type: 'Bool', expr: 'template', def: 'true', desc: 'Dismount first.' }, { key: 'expectedAddon', type: 'AddonPicker', expr: 'template', def: '', desc: 'Optional addon to wait for.' }, { key: 'settleMs', type: 'Int', expr: 'template', def: '250', desc: 'Post-action delay.' }], outputs: [{ key: 'dataId', type: 'int', desc: 'Interacted DataId.' }, { key: 'expectedAddon', type: 'string', desc: 'Addon waited for.' }], errors: ['INVALID_NPC', 'NPC_INTERACT_FAILED', 'TIMEOUT'], example: { dataId: '{{ vars.npcDataId }}', expectedAddon: 'SelectString', settleMs: 250 } },
+      { typeId: 'game.talkAdvance', displayName: 'Advance Talk Dialog', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Advances Talk dialog pages until closed (TextAdvance safe).', desc: 'Clicks through Talk pages until closed; succeeds cleanly if already skipped.', tip: 'Keep skipIfClosed enabled when using TextAdvance.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Advances Talk.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Talk closed.' }, { id: 'exec.error', label: 'OnError', desc: 'Closed unexpectedly.' }], params: [{ key: 'skipIfClosed', type: 'Bool', expr: 'template', def: 'true', desc: 'Tolerate auto-skip.' }, { key: 'settleMs', type: 'Int', expr: 'template', def: '250', desc: 'Delay per click.' }], outputs: [{ key: 'advances', type: 'int', desc: 'Clicks performed.' }], errors: ['TALK_NOT_OPEN', 'TIMEOUT'], example: { skipIfClosed: true, settleMs: 250 } },
+      { typeId: 'game.selectMenu', displayName: 'Select Menu Option', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Clicks an option in SelectString or SelectIconString.', desc: 'Matches menu label via regex/text pattern with optional fallback index.', tip: 'Set fallbackIndex to -1 to enforce strict regex text matching.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Selects menu row.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Row clicked.' }, { id: 'exec.error', label: 'OnError', desc: 'No match or timeout.' }], params: [{ key: 'addonName', type: 'Select', expr: 'fixed', def: 'SelectString', desc: 'Menu addon.' }, { key: 'textPattern', type: 'String', expr: 'template', def: '', desc: 'Regex/text match.' }, { key: 'fallbackIndex', type: 'Int', expr: 'template', def: '0', desc: '0-based fallback (-1 disables).' }, { key: 'settleMs', type: 'Int', expr: 'template', def: '280', desc: 'Post-click settle.' }], outputs: [{ key: 'matchedText', type: 'string', desc: 'Clicked label.' }, { key: 'matchedIndex', type: 'int', desc: '0-based index.' }], errors: ['MENU_SELECT_FAILED', 'TIMEOUT'], example: { addonName: 'SelectString', textPattern: 'Tradecraft Leves', fallbackIndex: -1 } },
+      { typeId: 'game.selectYesNo', displayName: 'Confirm Yes / No', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Clicks Yes or No on SelectYesno (YesAlready safe).', desc: 'Confirms or cancels SelectYesno with optional prompt text guard.', tip: 'Set promptContains to guard against confirming the wrong popup.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Handles popup.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Confirmed.' }, { id: 'exec.error', label: 'OnError', desc: 'Prompt mismatch.' }], params: [{ key: 'accept', type: 'Bool', expr: 'template', def: 'true', desc: 'True = Yes, False = No.' }, { key: 'promptContains', type: 'String', expr: 'template', def: '', desc: 'Required text guard.' }, { key: 'skipIfClosed', type: 'Bool', expr: 'template', def: 'true', desc: 'Tolerate YesAlready.' }], outputs: [{ key: 'accepted', type: 'bool', desc: 'Chosen answer.' }], errors: ['YESNO_FAILED', 'TIMEOUT'], example: { accept: true, promptContains: '', skipIfClosed: true } },
+      { typeId: 'game.leveAction', displayName: 'Leve Action', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Accepts, completes, or closes a levequest window.', desc: 'Runs accept in GuildLeve, complete in JournalResult, or closes GuildLeve.', tip: 'Use mode="complete" right after Hand Over Item to finish turn-ins.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Runs leve action.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Action succeeded.' }, { id: 'exec.error', label: 'OnError', desc: 'Action failed.' }], params: [{ key: 'mode', type: 'Select (accept|complete|close)', expr: 'fixed', def: 'accept', desc: 'Leve action mode.' }, { key: 'leveId', type: 'Int', expr: 'template', def: '0', desc: 'Optional Leve ID.' }, { key: 'titleContains', type: 'String', expr: 'template', def: '', desc: 'Optional title filter.' }], outputs: [{ key: 'mode', type: 'string', desc: 'Mode run.' }, { key: 'leveId', type: 'int', desc: 'Leve ID.' }], errors: ['LEVE_ACTION_FAILED', 'TIMEOUT'], example: { mode: 'complete', leveId: 0 } },
+      { typeId: 'game.handOverItem', displayName: 'Hand Over Item (Request)', category: 'NPC & UI', accent: '#ec4899', shortDesc: 'Submits HQ/NQ items into the Request turn-in addon.', desc: 'Waits for Request addon, submits matching item ID and quantity, and clicks Hand Over.', tip: 'Verify itemCount(vars.itemId, true) in a preceding While/If check.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Submits items.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Handover done.' }, { id: 'exec.error', label: 'OnError', desc: 'Handover failed.' }], params: [{ key: 'itemId', type: 'ItemPicker', expr: 'template', def: '0', desc: 'FFXIV Item ID.' }, { key: 'hqOnly', type: 'Bool', expr: 'template', def: 'true', desc: 'Require HQ.' }, { key: 'quantity', type: 'Int', expr: 'template', def: '1', desc: 'Quantity.' }], outputs: [{ key: 'itemId', type: 'int', desc: 'Item ID.' }, { key: 'quantity', type: 'int', desc: 'Quantity.' }], errors: ['HANDOVER_FAILED', 'TIMEOUT'], example: { itemId: '{{ vars.itemId }}', hqOnly: true, quantity: 3 } },
+      { typeId: 'game.closeAddons', displayName: 'Close Addons', category: 'NPC & UI', accent: '#ef4444', shortDesc: 'Closes comma-separated UI addons for clean error recovery.', desc: 'Closes any currently open addons from a comma-separated list.', tip: 'Wire risky NPC nodes’ OnError port here to avoid stuck menus.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Closes addons.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Always continues.' }], params: [{ key: 'addonNames', type: 'AddonPicker', expr: 'template', def: 'GuildLeve,Request,SelectString,Talk', desc: 'Comma-separated addon names.' }], outputs: [{ key: 'closedCount', type: 'int', desc: 'Addons closed.' }], errors: ['EXPRESSION_ERROR', 'TIMEOUT'], example: { addonNames: 'GuildLeve,Request,SelectString,Talk' } }
+    ];
+
+    // Simulated future Tier 1/2/3 extension pack nodes to demonstrate grouped scalability
+    const FUTURE_PACK_NODES = [
+      { typeId: 'vnav.pathfindTo', displayName: 'Pathfind To Point', category: 'Movement & Travel', accent: '#06b6d4', shortDesc: 'Walks or flies to target coordinates using vnavmesh.', desc: 'Future Tier 1 IPC pack node: requests a navmesh path and waits until arrival.', tip: 'Wire OnError to unstuck or retry.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts movement.' }], execOutputs: [{ id: 'exec.out', label: 'Arrived', desc: 'Within stop radius.' }, { id: 'exec.error', label: 'OnError', desc: 'Path failed.' }], params: [{ key: 'x', type: 'Float', expr: 'template', def: '0', desc: 'Target X.' }, { key: 'y', type: 'Float', expr: 'template', def: '0', desc: 'Target Y.' }, { key: 'z', type: 'Float', expr: 'template', def: '0', desc: 'Target Z.' }, { key: 'fly', type: 'Bool', expr: 'template', def: 'true', desc: 'Allow flying.' }], outputs: [{ key: 'distance', type: 'double', desc: 'Final distance.' }], errors: ['NAV_UNAVAILABLE', 'TIMEOUT'], example: { x: 62.4, y: -14.0, z: -108.2, fly: true } },
+      { typeId: 'lifestream.aetheryte', displayName: 'Aetheryte Teleport', category: 'Movement & Travel', accent: '#06b6d4', shortDesc: 'Teleports or aethernet-hops via Lifestream IPC.', desc: 'Future Tier 1 IPC pack node: invokes Lifestream to travel across zones or cities.', tip: 'Follow with Wait Until !isBetweenAreas().', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts teleport.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Teleport finished.' }, { id: 'exec.error', label: 'OnError', desc: 'Travel failed.' }], params: [{ key: 'destination', type: 'String', expr: 'template', def: 'Old Sharlayan', desc: 'Aetheryte or aethernet name.' }], outputs: [{ key: 'territoryId', type: 'int', desc: 'Destination zone ID.' }], errors: ['TELEPORT_FAILED', 'TIMEOUT'], example: { destination: 'Old Sharlayan' } },
+      { typeId: 'vnav.mount', displayName: 'Mount / Dismount', category: 'Movement & Travel', accent: '#06b6d4', shortDesc: 'Summons Mount Roulette or dismounts safely.', desc: 'Future Tier 1 pack node to mount before travel or dismount before NPC interaction.', tip: 'No-ops cleanly if already in target state.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Runs action.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'State matched.' }], params: [{ key: 'mounted', type: 'Bool', expr: 'template', def: 'true', desc: 'True to mount, false to dismount.' }], outputs: [{ key: 'isMounted', type: 'bool', desc: 'Current state.' }], errors: ['MOUNT_BLOCKED'], example: { mounted: true } },
+      { typeId: 'craft.artisanRun', displayName: 'Craft Recipe (Artisan)', category: 'Crafting & Gathering', accent: '#10b981', shortDesc: 'Queues a recipe craft count through Artisan IPC.', desc: 'Future Tier 1 IPC pack node to craft required turn-in items automatically.', tip: 'Check inventory space before queuing large batches.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Starts craft.' }], execOutputs: [{ id: 'exec.out', label: 'Done', desc: 'Batch finished.' }, { id: 'exec.error', label: 'OnError', desc: 'Missing mats or failed.' }], params: [{ key: 'recipeId', type: 'Int', expr: 'template', def: '0', desc: 'Recipe ID.' }, { key: 'count', type: 'Int', expr: 'template', def: '1', desc: 'Craft count.' }], outputs: [{ key: 'crafted', type: 'int', desc: 'Items crafted.' }], errors: ['MISSING_MATS', 'TIMEOUT'], example: { recipeId: 5342, count: 9 } },
+      { typeId: 'gather.findNode', displayName: 'Locate Gathering Node', category: 'Crafting & Gathering', accent: '#10b981', shortDesc: 'Finds the nearest active gathering point in range.', desc: 'Future Tier 1 pack node returning coordinates for the nearest matching gathering node.', tip: 'Feed outputs into Pathfind To Point.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Scans nearby.' }], execOutputs: [{ id: 'exec.out', label: 'Found', desc: 'Node located.' }, { id: 'exec.error', label: 'OnError', desc: 'None found.' }], params: [{ key: 'nameContains', type: 'String', expr: 'template', def: 'Mature Tree', desc: 'Node name filter.' }], outputs: [{ key: 'x', type: 'double', desc: 'Node X.' }, { key: 'y', type: 'double', desc: 'Node Y.' }, { key: 'z', type: 'double', desc: 'Node Z.' }], errors: ['NODE_NOT_FOUND'], example: { nameContains: 'Mature Tree' } },
+      { typeId: 'script.evalJs', displayName: 'Run JS Snippet (Jint)', category: 'Community Scripts', accent: '#a855f7', shortDesc: 'Runs a sandboxed Tier 2 JS transform off-thread.', desc: 'Future Tier 2 Jint node for custom calculations, JSON parsing, or routing logic.', tip: 'Always runs off the FFXIV game thread with strict timeout limits.', execInputs: [{ id: 'exec.in', label: 'In', desc: 'Runs script.' }], execOutputs: [{ id: 'exec.out', label: 'Out', desc: 'Returned result.' }, { id: 'exec.error', label: 'OnError', desc: 'Script error.' }], params: [{ key: 'code', type: 'String', expr: 'fixed', def: 'return { ok: true };', desc: 'Sandboxed JS body.' }], outputs: [{ key: 'result', type: 'any', desc: 'Returned JSON value.' }], errors: ['SCRIPT_ERROR', 'TIMEOUT'], example: { code: 'return { batches: Math.floor(vars.items / 3) };' } }
+    ];
+
+    const EXPRESSIONS = [
+      { sig: 'itemCount(itemId[, hqOnly])', ret: 'int', mode: 'Micro-Dispatched', desc: 'Inventory count for an item ID.', ex: 'itemCount(36116, true) >= 3' },
+      { sig: 'leveAllowances()', ret: 'int', mode: 'Snapshot', desc: 'Remaining levequest allowances.', ex: 'leveAllowances() >= 1' },
+      { sig: 'acceptedLeves()', ret: 'int', mode: 'Snapshot', desc: 'Currently accepted levequests.', ex: 'acceptedLeves() < 16' },
+      { sig: 'gil()', ret: 'int', mode: 'Snapshot', desc: 'Player Gil balance.', ex: 'gil() >= 10000' },
+      { sig: 'territoryId()', ret: 'int', mode: 'Snapshot', desc: 'Current zone TerritoryType ID.', ex: 'territoryId() == 962' },
+      { sig: 'isLoggedIn()', ret: 'bool', mode: 'Snapshot', desc: 'True when logged into a character.', ex: 'isLoggedIn()' },
+      { sig: 'isBetweenAreas()', ret: 'bool', mode: 'Snapshot', desc: 'True during loading screens.', ex: '!isBetweenAreas()' },
+      { sig: 'isDead()', ret: 'bool', mode: 'Snapshot', desc: 'True while KO’d.', ex: '!isDead()' },
+      { sig: 'isInCombat()', ret: 'bool', mode: 'Snapshot', desc: 'True while in combat.', ex: '!isInCombat()' },
+      { sig: 'isMounted()', ret: 'bool', mode: 'Snapshot', desc: 'True while mounted.', ex: '!isMounted()' },
+      { sig: 'isOccupied()', ret: 'bool', mode: 'Snapshot', desc: 'True during NPC events or cutscenes.', ex: '!isOccupied()' },
+      { sig: 'targetDataId()', ret: 'int', mode: 'Snapshot', desc: 'Current target BaseId.', ex: 'targetDataId() == vars.npcDataId' },
+      { sig: 'targetName()', ret: 'string', mode: 'Snapshot', desc: 'Current target display name.', ex: 'contains(targetName(), "Grigge")' },
+      { sig: 'addonVisible(name)', ret: 'bool', mode: 'Snapshot', desc: 'True if UI addon is open.', ex: 'addonVisible("SelectString")' },
+      { sig: 'hasCondition(flagName)', ret: 'bool', mode: 'Snapshot', desc: 'True if ConditionFlag is active.', ex: 'hasCondition("OccupiedInQuestEvent")' },
+      { sig: 'distanceTo(x, y, z)', ret: 'double', mode: 'Snapshot', desc: '3D distance in yalms.', ex: 'distanceTo(62.4, -14.0, -108.2) < 5.0' },
+      { sig: 'len(value)', ret: 'int', mode: 'Pure', desc: 'Length of string, array, or object.', ex: 'len(vars.lastErrorCode) > 0' },
+      { sig: 'contains(haystack, needle)', ret: 'bool', mode: 'Pure', desc: 'Case-insensitive substring check.', ex: 'contains(nodes.n_menu.matchedText, "Leve")' },
+      { sig: 'min(a, b)', ret: 'number', mode: 'Pure', desc: 'Smaller of two numbers.', ex: 'min(leveAllowances(), vars.maxLoops)' },
+      { sig: 'max(a, b)', ret: 'number', mode: 'Pure', desc: 'Larger of two numbers.', ex: 'max(vars.retryDelay, 250)' }
+    ];
+
+    const CAT_INFO = {
+      'Control Flow': { accent: '#8b5cf6', tagline: 'Branching, loops, timing, and sub-workflows' },
+      'State & Data': { accent: '#f59e0b', tagline: 'Variables and structured console logging' },
+      'NPC & UI': { accent: '#ec4899', tagline: 'Safe FFXIV NPC, menu, leve, and addon actions' },
+      'Movement & Travel': { accent: '#06b6d4', tagline: 'Future pack: navmesh pathing & teleports' },
+      'Crafting & Gathering': { accent: '#10b981', tagline: 'Future pack: Artisan & gathering nodes' },
+      'Community Scripts': { accent: '#a855f7', tagline: 'Future pack: sandboxed Jint JS nodes' }
+    };
+
+    const state = {
+      view: 'nodes',
+      includeFuture: false,
+      search: '',
+      category: 'all',
+      collapsed: new Set(),
+      paletteCollapsed: new Set(),
+      detailId: null,
+      detailTab: 'overview',
+      exprSearch: '',
+      canvasNodes: ['core.start', 'core.while', 'game.interactNpc', 'game.handOverItem']
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const activeNodes = () => state.includeFuture ? [...BUILTIN_NODES, ...FUTURE_PACK_NODES] : BUILTIN_NODES;
+    const portTone = (id) => ({ 'exec.true': 'is-true', 'exec.false': 'is-false', 'exec.body': 'is-body', 'exec.done': 'is-done', 'exec.error': 'is-error' }[id] || '');
+
+    function toast(msg) {
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = msg;
+      $('toast-stack').appendChild(el);
+      setTimeout(() => el.remove(), 2200);
+    }
+
+    function copy(text) {
+      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+      toast(`Copied ${text.length > 42 ? 'to clipboard' : text}`);
+    }
+
+    function switchView(v) {
+      state.view = v;
+      const inEd = v === 'editor';
+      $('view-dashboard').classList.toggle('hidden', inEd);
+      $('view-editor').classList.toggle('hidden', !inEd);
+      if (!inEd) {
+        $('pane-workflows').classList.toggle('hidden', v !== 'workflows');
+        $('pane-nodes').classList.toggle('hidden', v !== 'nodes');
+        $('nav-workflows').classList.toggle('active', v === 'workflows');
+        $('nav-nodes').classList.toggle('active', v === 'nodes');
+      } else {
+        renderPalette();
+        renderCanvasPreview();
+      }
+    }
+
+    function renderNodes() {
+      const list = activeNodes();
+      $('nav-nodes-count').textContent = String(list.length);
+      const cats = [...new Set(list.map((n) => n.category))];
+      if (state.category !== 'all' && !cats.includes(state.category)) state.category = 'all';
+
+      const q = state.search.trim().toLowerCase();
+      const filtered = list.filter((n) => {
+        if (state.category !== 'all' && n.category !== state.category) return false;
+        if (!q) return true;
+        return `${n.typeId} ${n.displayName} ${n.category} ${n.shortDesc} ${n.desc} ${n.params.map((p) => p.key).join(' ')} ${n.errors.join(' ')}`.toLowerCase().includes(q);
+      });
+
+      $('nodes-total-pill').textContent = `${filtered.length}${filtered.length !== list.length ? ` / ${list.length}` : ''} nodes`;
+
+      // Category pills
+      const pillHost = $('nodes-cat-pills');
+      pillHost.innerHTML = '';
+      const pillItems = [{ id: 'all', name: 'All', count: list.length, accent: null }, ...cats.map((c) => ({ id: c, name: c, count: list.filter((n) => n.category === c).length, accent: (CAT_INFO[c] || {}).accent || '#6366f1' }))];
+      for (const p of pillItems) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `nodes-cat-pill${state.category === p.id ? ' active' : ''}`;
+        b.innerHTML = `${p.accent ? `<span class="nodes-cat-dot" style="background:${p.accent};"></span>` : ''}<span>${esc(p.name)}</span><span class="nodes-cat-count tabular">${p.count}</span>`;
+        b.addEventListener('click', () => { state.category = p.id; renderNodes(); });
+        pillHost.appendChild(b);
+      }
+
+      const visibleCats = cats.filter((c) => filtered.some((n) => n.category === c));
+      const allCollapsed = visibleCats.length > 0 && visibleCats.every((c) => state.collapsed.has(c));
+      $('btn-toggle-all').textContent = allCollapsed ? 'Expand All' : 'Collapse All';
+
+      const host = $('nodes-group-list');
+      host.innerHTML = '';
+      if (!visibleCats.length) {
+        host.innerHTML = `<div style="text-align:center;padding:30px;color:var(--muted);">No nodes match "${esc(state.search)}".</div>`;
+        return;
+      }
+
+      for (const cat of visibleCats) {
+        const items = filtered.filter((n) => n.category === cat);
+        const info = CAT_INFO[cat] || { accent: '#6366f1', tagline: 'Extension pack nodes' };
+        const isCol = !q && state.collapsed.has(cat);
+
+        const sec = document.createElement('section');
+        sec.className = `node-group${isCol ? ' collapsed' : ''}`;
+        sec.innerHTML = `
+          <button type="button" class="node-group-head" aria-expanded="${!isCol}">
+            <span class="node-group-left">
+              <span class="node-group-badge" style="color:${info.accent};background:${info.accent}24;border-color:${info.accent}4d;">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+              </span>
+              <span class="node-group-title-wrap">
+                <span class="node-group-name">${esc(cat)}</span>
+                <span class="node-group-tagline">${esc(info.tagline)}</span>
+              </span>
+            </span>
+            <span class="node-group-right">
+              <span class="node-group-count tabular">${items.length}</span>
+              <svg class="ico node-group-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+          </button>
+          <div class="node-group-body"><div class="node-group-inner"><div class="node-card-grid"></div></div></div>
+        `;
+        sec.querySelector('.node-group-head').addEventListener('click', () => {
+          if (state.collapsed.has(cat)) state.collapsed.delete(cat);
+          else state.collapsed.add(cat);
+          const nowCol = state.collapsed.has(cat);
+          sec.classList.toggle('collapsed', nowCol);
+          $('btn-toggle-all').textContent = visibleCats.every((c) => state.collapsed.has(c)) ? 'Expand All' : 'Collapse All';
+        });
+
+        const grid = sec.querySelector('.node-card-grid');
+        items.forEach((n, idx) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'catalog-node-card';
+          card.style.setProperty('--card-accent', n.accent);
+          card.style.setProperty('--stagger-i', String(idx));
+          const ports = n.execOutputs.slice(0, 3).map((p) => `<span class="mini-port-pill ${portTone(p.id)}"><span class="mini-port-dot"></span>${esc(p.label)}</span>`).join('');
+          card.innerHTML = `
+            <div class="catalog-node-head">
+              <span class="catalog-node-name">${esc(n.displayName)}</span>
+              <span class="catalog-node-type">${esc(n.typeId)}</span>
+            </div>
+            <p class="catalog-node-desc">${esc(n.shortDesc)}</p>
+            <div class="catalog-node-foot">
+              <div class="catalog-port-pills">${ports}</div>
+              <span class="catalog-detail-cta">Details <span class="catalog-detail-arrow">→</span></span>
+            </div>
+          `;
+          card.addEventListener('click', () => openDetail(n.typeId));
+          grid.appendChild(card);
+        });
+        host.appendChild(sec);
+      }
+    }
+
+    function miniNodeHtml(n) {
+      const params = n.params.slice(0, 3).map((p) => {
+        const val = n.example[p.key] !== undefined ? String(n.example[p.key]) : p.def;
+        const isE = p.expr === 'raw' || val.includes('{{');
+        return `<div class="nd-mini-param-row"><span style="color:var(--muted);">${esc(p.key)}</span><span class="${isE ? 'nd-pill nd-pill-expr' : 'mono'}">${esc(val || '""')}</span></div>`;
+      }).join('');
+      const ins = n.execInputs.map((p) => `<span class="nd-mini-port"><span class="nd-mini-dot"></span>${esc(p.label)}</span>`).join('') || '<span style="font-size:10px;color:var(--muted);">Entry</span>';
+      const outs = n.execOutputs.map((p) => `<span class="nd-mini-port ${portTone(p.id)}">${esc(p.label)}<span class="nd-mini-dot"></span></span>`).join('');
+      return `
+        <div class="nd-mini-node">
+          <div class="nd-mini-accent" style="background:${n.accent};"></div>
+          <div class="nd-mini-head"><div><div class="nd-mini-title">${esc(n.displayName)}</div><div class="nd-mini-type">${esc(n.typeId)}</div></div><span class="nd-cat-badge">${esc(n.category)}</span></div>
+          ${params ? `<div class="nd-mini-params">${params}</div>` : ''}
+          <div class="nd-mini-ports"><div class="nd-mini-port-col">${ins}</div><div class="nd-mini-port-col right">${outs}</div></div>
+        </div>
+      `;
+    }
+
+    function openDetail(typeId) {
+      state.detailId = typeId;
+      state.detailTab = 'overview';
+      renderDetail();
+      const bd = $('nd-backdrop');
+      bd.classList.remove('hidden');
+      bd.classList.add('is-entering');
+      requestAnimationFrame(() => requestAnimationFrame(() => bd.classList.remove('is-entering')));
+    }
+
+    function closeDetail() { $('nd-backdrop').classList.add('hidden'); }
+
+    function renderDetail() {
+      const n = activeNodes().find((x) => x.typeId === state.detailId);
+      if (!n) return closeDetail();
+      $('nd-cat-badge').innerHTML = `<span class="nd-cat-dot" style="background:${n.accent};"></span>${esc(n.category)}`;
+      $('nd-type-copy').textContent = n.typeId;
+      $('nd-title').textContent = n.displayName;
+      $('btn-nd-add').classList.toggle('hidden', n.typeId === 'core.start');
+      document.querySelectorAll('[data-nd-tab]').forEach((b) => b.classList.toggle('active', b.dataset.ndTab === state.detailTab));
+
+      const body = $('nd-body');
+      body.innerHTML = '';
+      if (state.detailTab === 'overview') {
+        const exprBadge = (m) => m === 'raw' ? '<span class="nd-pill nd-pill-raw">Raw Expr</span>' : (m === 'template' ? '<span class="nd-pill nd-pill-expr">{{ }}</span>' : '<span class="nd-pill">Fixed</span>');
+        body.innerHTML = `
+          <div class="nd-preview-stage">${miniNodeHtml(n)}</div>
+          <p class="nd-summary">${esc(n.desc)}</p>
+          ${n.tip ? `<div class="nd-tip"><strong>Tip:</strong> ${esc(n.tip)}</div>` : ''}
+          <div class="nd-section">
+            <h3 class="nd-section-title">Parameters (${n.params.length})</h3>
+            ${n.params.length ? n.params.map((p) => `
+              <div class="nd-item-card">
+                <div class="nd-item-top"><span class="nd-item-key">${esc(p.key)}</span><span class="nd-item-badges">${exprBadge(p.expr)}<span class="nd-pill">${esc(p.type)}</span></span></div>
+                <div class="nd-item-desc">${esc(p.desc)}</div>
+              </div>`).join('') : '<div class="nd-item-desc">No configurable parameters.</div>'}
+          </div>
+          <div class="nd-section">
+            <h3 class="nd-section-title">Execution Ports</h3>
+            ${[...n.execInputs.map((p) => ({ d: 'In', ...p })), ...n.execOutputs.map((p) => ({ d: 'Out', ...p }))].map((p) => `
+              <div class="nd-item-card">
+                <div class="nd-item-top"><span class="nd-mini-port ${portTone(p.id)}"><span class="nd-mini-dot"></span>${esc(p.label)}</span><span class="nd-item-badges"><span class="nd-pill">${p.d}</span><span class="nd-pill">${esc(p.id)}</span></span></div>
+                <div class="nd-item-desc">${esc(p.desc)}</div>
+              </div>`).join('')}
+          </div>
+        `;
+      } else if (state.detailTab === 'outputs') {
+        const sid = 'n_' + n.typeId.split('.')[1].toLowerCase();
+        const outSec = document.createElement('div');
+        outSec.className = 'nd-section';
+        outSec.innerHTML = '<h3 class="nd-section-title">Runtime Outputs (Click to Copy)</h3>';
+        for (const o of n.outputs) {
+          const expr = `{{ nodes.${sid}.${o.copyKey || o.key} }}`;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'nd-copy-btn';
+          btn.innerHTML = `<span class="nd-copy-expr">${esc(expr)}</span><span class="nd-copy-meta">${esc(o.type)} · ${esc(o.desc)}</span>`;
+          btn.addEventListener('click', () => copy(expr));
+          outSec.appendChild(btn);
+        }
+        body.appendChild(outSec);
+        const errSec = document.createElement('div');
+        errSec.className = 'nd-section';
+        errSec.innerHTML = `<h3 class="nd-section-title">Error Codes</h3><div style="display:flex;flex-wrap:wrap;gap:6px;">${n.errors.length ? n.errors.map((e) => `<span class="nd-pill nd-pill-err">${esc(e)}</span>`).join('') : '<span class="nd-pill nd-pill-ok">No runtime faults</span>'}</div>`;
+        body.appendChild(errSec);
+      } else {
+        const sid = 'n_' + n.typeId.split('.')[1].toLowerCase();
+        const json = JSON.stringify({ id: sid, type: n.typeId, label: n.displayName, config: n.example }, null, 2);
+        body.innerHTML = `<div class="nd-section"><h3 class="nd-section-title">Example Node JSON</h3><div class="nd-code-wrap"><pre class="nd-code">${esc(json)}</pre><button id="nd-copy-json" class="btn btn-xs nd-code-copy" type="button">Copy</button></div></div>`;
+        $('nd-copy-json').addEventListener('click', () => copy(json));
+      }
+      body.scrollTop = 0;
+    }
+
+    function renderPalette() {
+      const q = $('palette-search').value.trim().toLowerCase();
+      const addable = activeNodes().filter((n) => n.typeId !== 'core.start' && (!q || `${n.displayName} ${n.typeId} ${n.category} ${n.shortDesc}`.toLowerCase().includes(q)));
+      $('palette-count').textContent = String(addable.length);
+      const cats = [...new Set(addable.map((n) => n.category))];
+      const host = $('palette-list');
+      host.innerHTML = '';
+      for (const cat of cats) {
+        const items = addable.filter((n) => n.category === cat);
+        const info = CAT_INFO[cat] || { accent: '#6366f1' };
+        const isCol = !q && state.paletteCollapsed.has(cat);
+        const grp = document.createElement('div');
+        grp.className = `palette-group${isCol ? ' collapsed' : ''}`;
+        grp.innerHTML = `
+          <button type="button" class="palette-group-head">
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:${info.accent};"></span>${esc(cat)}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="mono">${items.length}</span><svg class="ico palette-group-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg></span>
+          </button>
+          <div class="palette-group-body"><div class="palette-group-inner"></div></div>
+        `;
+        grp.querySelector('.palette-group-head').addEventListener('click', () => {
+          if (state.paletteCollapsed.has(cat)) state.paletteCollapsed.delete(cat);
+          else state.paletteCollapsed.add(cat);
+          grp.classList.toggle('collapsed', state.paletteCollapsed.has(cat));
+        });
+        const inner = grp.querySelector('.palette-group-inner');
+        for (const n of items) {
+          const card = document.createElement('div');
+          card.className = 'palette-card';
+          card.style.setProperty('--item-accent', n.accent);
+          card.innerHTML = `<div class="palette-card-head"><span class="palette-card-title">${esc(n.displayName)}</span><button type="button" class="palette-info-btn" title="View node details">?</button></div><div class="palette-card-desc">${esc(n.shortDesc)}</div>`;
+          card.addEventListener('click', (e) => {
+            if (e.target.closest('.palette-info-btn')) return;
+            state.canvasNodes.push(n.typeId);
+            renderCanvasPreview();
+            toast(`Added "${n.displayName}" to preview canvas`);
+          });
+          card.querySelector('.palette-info-btn').addEventListener('click', (e) => { e.stopPropagation(); openDetail(n.typeId); });
+          inner.appendChild(card);
+        }
+        host.appendChild(grp);
+      }
+    }
+
+    function renderCanvasPreview() {
+      const host = $('canvas-nodes-area');
+      host.innerHTML = '';
+      for (const tid of state.canvasNodes) {
+        const n = activeNodes().find((x) => x.typeId === tid) || BUILTIN_NODES[0];
+        const wrap = document.createElement('div');
+        wrap.className = 'canvas-node-card';
+        wrap.innerHTML = miniNodeHtml(n).replace('class="nd-mini-node"', 'style="border:none;box-shadow:none;"');
+        wrap.style.cursor = 'pointer';
+        wrap.title = 'Click to open Node Details drawer';
+        wrap.addEventListener('click', () => openDetail(n.typeId));
+        host.appendChild(wrap);
+      }
+    }
+
+    function renderExprList() {
+      const q = state.exprSearch.trim().toLowerCase();
+      const rows = EXPRESSIONS.filter((f) => !q || `${f.sig} ${f.ret} ${f.mode} ${f.desc} ${f.ex}`.toLowerCase().includes(q));
+      const host = $('expr-list');
+      host.innerHTML = '';
+      for (const f of rows) {
+        const mc = f.mode === 'Micro-Dispatched' ? 'nd-pill-warn' : (f.mode === 'Pure' ? 'nd-pill-expr' : 'nd-pill-ok');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'nd-copy-btn';
+        b.innerHTML = `<div class="nd-item-top" style="width:100%;"><span class="nd-item-key">${esc(f.sig)}</span><span class="nd-item-badges"><span class="nd-pill">${esc(f.ret)}</span><span class="nd-pill ${mc}">${esc(f.mode)}</span></span></div><div class="nd-item-desc">${esc(f.desc)}</div><span class="nd-copy-expr">${esc(f.ex)}</span>`;
+        b.addEventListener('click', () => copy(f.ex));
+        host.appendChild(b);
+      }
+    }
+
+    function toggleTheme() {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      $('btn-theme').textContent = next === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+      $('btn-theme-ed').textContent = next === 'dark' ? 'Light' : 'Dark';
+    }
+
+    $('nav-workflows').addEventListener('click', () => switchView('workflows'));
+    $('nav-nodes').addEventListener('click', () => switchView('nodes'));
+    $('nav-editor').addEventListener('click', () => switchView('editor'));
+    $('btn-back-dash').addEventListener('click', () => switchView('workflows'));
+    $('btn-ed-nodes').addEventListener('click', () => switchView('nodes'));
+    $('btn-palette-guide').addEventListener('click', () => switchView('nodes'));
+    $('btn-wf-browse-nodes').addEventListener('click', () => switchView('nodes'));
+    $('btn-wf-open-editor').addEventListener('click', () => switchView('editor'));
+    document.querySelectorAll('[data-open-editor]').forEach((el) => el.addEventListener('click', () => switchView('editor')));
+
+    $('btn-theme').addEventListener('click', toggleTheme);
+    $('btn-theme-ed').addEventListener('click', toggleTheme);
+    $('nodes-search').addEventListener('input', (e) => { state.search = e.target.value; renderNodes(); });
+    $('palette-search').addEventListener('input', renderPalette);
+
+    $('btn-future-toggle').addEventListener('click', () => {
+      state.includeFuture = !state.includeFuture;
+      $('btn-future-toggle').textContent = state.includeFuture ? 'Showing Future Packs (22)' : 'Preview Future Packs (+6)';
+      $('btn-future-toggle').classList.toggle('btn-primary', state.includeFuture);
+      renderNodes();
+      renderPalette();
+    });
+
+    $('btn-toggle-all').addEventListener('click', () => {
+      const cats = [...new Set(activeNodes().map((n) => n.category))];
+      const allCol = cats.every((c) => state.collapsed.has(c));
+      if (allCol) state.collapsed.clear();
+      else cats.forEach((c) => state.collapsed.add(c));
+      renderNodes();
+    });
+
+    document.querySelectorAll('[data-nd-tab]').forEach((b) => b.addEventListener('click', () => { state.detailTab = b.dataset.ndTab; renderDetail(); }));
+    $('btn-close-nd').addEventListener('click', closeDetail);
+    $('nd-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('nd-backdrop')) closeDetail(); });
+    $('nd-type-copy').addEventListener('click', () => copy(state.detailId));
+    $('btn-nd-copy').addEventListener('click', () => copy(state.detailId));
+    $('btn-nd-add').addEventListener('click', () => {
+      if (!state.detailId || state.detailId === 'core.start') return;
+      state.canvasNodes.push(state.detailId);
+      closeDetail();
+      switchView('editor');
+      toast(`Added "${state.detailId}" to Canvas Editor`);
+    });
+
+    $('btn-open-expr').addEventListener('click', () => {
+      renderExprList();
+      const bd = $('expr-backdrop');
+      bd.classList.remove('hidden');
+      bd.classList.add('is-entering');
+      requestAnimationFrame(() => requestAnimationFrame(() => bd.classList.remove('is-entering')));
+      $('expr-search').focus();
+    });
+    $('btn-close-expr').addEventListener('click', () => $('expr-backdrop').classList.add('hidden'));
+    $('expr-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('expr-backdrop')) $('expr-backdrop').classList.add('hidden'); });
+    $('expr-search').addEventListener('input', (e) => { state.exprSearch = e.target.value; renderExprList(); });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeDetail();
+        $('expr-backdrop').classList.add('hidden');
+      }
+    });
+
+    renderNodes();
+  </script>
+</body>
+</html>

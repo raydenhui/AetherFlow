@@ -6,7 +6,8 @@ AetherFlow ships an embedded browser studio served directly from the plugin bina
 
 ### 1. Dual-View Workspace: Dashboard First, Canvas Second
 Players manage many automation loops, drafts, and helpers. Borrowing from n8n's workflow studio, the web UI separates workspace management from graph editing:
-- **Workflows Dashboard (`#view-dashboard`)** gives an immediate overview of every saved workflow. Summary cards show total, valid, warning, and invalid counts. Players can filter, sort, switch between List and Grid layouts, duplicate, import, export, delete, or jump straight into Run or Canvas Edit.
+- **Workflows Dashboard (`#view-dashboard` / `#dash-pane-workflows`)** gives an immediate overview of every saved workflow. Summary cards show total, valid, warning, and invalid counts. Players can filter, sort, switch between List and Grid layouts, duplicate, import, export, delete, or jump straight into Run or Canvas Edit.
+- **Nodes Catalog (`#dash-pane-nodes`)** keeps node browsing minimal and grouped by category with collapsible animated accordions, search, and category pills built dynamically from `registry.getNodeSchemas` so future Node Packs appear automatically. Deeper parameters, runtime outputs, error codes, JSON snippets, and the 20 built-in expression functions stay tucked inside slide-over detail drawers (`#node-detail-drawer`, `#expr-ref-drawer`) until actively requested, and are also reachable via `?` buttons inside the Canvas palette and Inspector.
 - **Canvas Editor (`#view-editor`)** clears away management chrome so the node graph owns the viewport. A slim top bar carries workflow switching, save state, run controls, connection health, validation status, settings, and theme toggle.
 
 ### 2. Progressive Disclosure for Node Editing
@@ -41,7 +42,8 @@ All web assets live under `src/AetherFlow.Plugin/Resources/Web/` and compile int
 | `index.html` | Dual-view markup shell (`#view-dashboard`, `#view-editor`), floating docks, console drawer, edge customizer, context menu host, and modals. Zero external URLs. |
 | `styles.css` | Semantic dark/light design tokens, layout geometry, node cards, SVG wire styles, drawers, and modals. |
 | `graph-store.js` | Pure, zero-DOM ES module owning `GraphStore` state, bounded undo/redo, copy/paste/duplicate, variable CRUD, wire updates, DFS back-edge detection, edge routing geometry, collision-free Tidy layout, settings normalization, and dashboard filtering/sorting. |
-| `app.js` | Browser controller importing `./graph-store.js`. Manages WebSocket JSON-RPC, exponential backoff reconnect, live DOM rendering, incremental run-state patching, and user interactions. |
+| `node-catalog.js` | Pure, zero-DOM ES module owning dynamic node grouping, category filtering, search, supplemental guide metadata, expression function reference, and JSON snippet generation for both built-in and future extension pack nodes. |
+| `app.js` | Browser controller importing `./graph-store.js` and `./node-catalog.js`. Manages WebSocket JSON-RPC, exponential backoff reconnect, live DOM rendering, incremental run-state patching, grouped Nodes UI, slide-over detail drawers, and user interactions. |
 | `favicon.svg` | Embedded SVG icon served locally so browsers never emit `/favicon.ico` 404 errors under strict CSP. |
 
 `Plugin.LoadEmbeddedWebAssets()` reads these embedded streams once at startup into an in-memory dictionary served by `LocalWebBridge` with `Cache-Control: no-store`, `Content-Security-Policy`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
