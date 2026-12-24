@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using AetherFlow.Core.Expressions;
+using AetherFlow.Core.Nodes;
 
 namespace AetherFlow.Tests;
 
@@ -32,7 +34,17 @@ public sealed class WebUiContractTests
             "studio-backdrop",
             "settings-backdrop",
             "dialog-backdrop",
-            "toast-stack"
+            "toast-stack",
+            "nav-dash-nodes",
+            "dash-pane-nodes",
+            "nodes-search",
+            "nodes-cat-pills",
+            "nodes-group-list",
+            "node-detail-backdrop",
+            "node-detail-drawer",
+            "expr-ref-backdrop",
+            "btn-insp-help",
+            "btn-palette-open-guide"
         ];
 
         foreach (var id in requiredIds)
@@ -40,10 +52,11 @@ public sealed class WebUiContractTests
             Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
         }
 
-        // Local embedded SVG favicon prevents browser 404 /favicon.ico errors under strict CSP
+        // Local embedded plugin icon favicon & brand logo prevent browser 404 /favicon.ico errors under strict CSP
         Assert.Contains("rel=\"icon\"", html, StringComparison.Ordinal);
-        Assert.Contains("href=\"/favicon.svg\"", html, StringComparison.Ordinal);
-        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "favicon.svg")));
+        Assert.Contains("href=\"/icon.png\"", html, StringComparison.Ordinal);
+        Assert.Contains("src=\"/icon.png\"", html, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "icon.png")));
     }
 
     [Fact]
@@ -66,6 +79,28 @@ public sealed class WebUiContractTests
         Assert.DoesNotMatch(@"\bwindow\.", js);
         Assert.DoesNotMatch(@"\blocalStorage\b", js);
         Assert.DoesNotMatch(@"\bHTMLElement\b", js);
+    }
+
+    [Fact]
+    public void NodeCatalogJs_HasZeroDomReferencesAndSyncsWithBuiltInRegistryAndExpressions()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "node-catalog.js"));
+
+        Assert.DoesNotMatch(@"\bdocument\.", js);
+        Assert.DoesNotMatch(@"\bwindow\.", js);
+        Assert.DoesNotMatch(@"\blocalStorage\b", js);
+        Assert.DoesNotMatch(@"\bHTMLElement\b", js);
+
+        var registry = new BuiltInNodeRegistry();
+        foreach (var def in registry.GetDefinitions())
+        {
+            Assert.Contains($"'{def.TypeId}'", js, StringComparison.Ordinal);
+        }
+
+        foreach (var fn in ExpressionEvaluator.BuiltInFunctionNames)
+        {
+            Assert.Contains($"name: '{fn}'", js, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
