@@ -221,12 +221,13 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 var entries = master.Entries;
                 return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
             }
-            else
+            if (string.Equals(addonName, "SelectString", StringComparison.OrdinalIgnoreCase))
             {
                 var master = new AddonMaster.SelectString(addon);
                 var entries = master.Entries;
                 return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
             }
+            return new MenuSelectResult(false, Error: $"Unsupported menu addon '{addonName}'.");
         }, ct);
 
     private static MenuSelectResult SelectEntry(List<(int Index, string Text, Action Select)> entries, string? pattern, int? fallbackIndex)
@@ -477,6 +478,10 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 else if (string.Equals(name, "JournalAccept", StringComparison.OrdinalIgnoreCase))
                 {
                     new AddonMaster.JournalAccept(addon).Decline();
+                }
+                else if (string.Equals(name, "Talk", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.Talk(addon).Click();
                 }
                 else
                 {

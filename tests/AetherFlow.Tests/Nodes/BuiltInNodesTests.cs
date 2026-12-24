@@ -622,4 +622,41 @@ public sealed class BuiltInNodesTests
         Assert.Equal("decline", decRes.Outputs!["action"].AsString());
         Assert.Equal("JournalResult", decRes.Outputs["addon"].AsString());
     }
+
+    [Fact]
+    public async Task SelectMenuRejectsUnsupportedAddonNameWithoutCallingGateway()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        gw.OpenAddon("GuildLeve");
+        var handler = new SelectMenuNodeHandler();
+
+        var fault = await handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "m_bad_addon",
+            Type = "game.selectMenu",
+            Config = new() { ["addonName"] = WorkflowValue.FromString("GuildLeve"), ["settleMs"] = WorkflowValue.FromInt(0) }
+        }, gw, clock), CancellationToken.None);
+
+        Assert.Equal(NodeOutcomeKind.Fault, fault.Kind);
+        Assert.Equal("MENU_SELECT_FAILED", fault.ErrorCode);
+        Assert.Equal(0, gw.SelectMenuCalls);
+    }
+
+    [Fact]
+    public void CloseWindowsOrdersModalConfirmationsBeforeParentAddons()
+    {
+        var list = CloseAddonsNodeHandler.DefaultCloseableAddons.ToList();
+        var yesNoIdx = list.IndexOf("SelectYesno");
+        var guildLeveIdx = list.IndexOf("GuildLeve");
+        var requestIdx = list.IndexOf("Request");
+        var selectStringIdx = list.IndexOf("SelectString");
+        var talkIdx = list.IndexOf("Talk");
+
+        Assert.True(yesNoIdx >= 0 && guildLeveIdx >= 0 && requestIdx >= 0 && selectStringIdx >= 0 && talkIdx >= 0);
+        Assert.True(yesNoIdx < guildLeveIdx);
+        Assert.True(yesNoIdx < requestIdx);
+        Assert.True(guildLeveIdx < selectStringIdx);
+        Assert.True(selectStringIdx < talkIdx);
+    }
 }

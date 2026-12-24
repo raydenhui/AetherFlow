@@ -82,7 +82,7 @@ Pick the right tool for each subsystem:
    - Verify no errors in `/xllog`, a dev session log appears under `<PluginConfigDir>/logs/`, and FPS stays smooth while idle or running a loop.
 2. **Loopback Web Studio (Windows & Linux/Wine):**
    - Run `/af` and click **Open Web Studio** in the sidebar.
-   - Verify the browser loads `http://127.0.0.1:<port>/?token=...`, opens the **Workflows** dashboard showing `Connected` and workflow health badges, and switches cleanly into the **Canvas Editor** with all 16 built-in nodes.
+   - Verify the browser loads `http://127.0.0.1:<port>/?token=...`, opens the **Workflows** dashboard showing `Connected` and workflow health badges, and switches cleanly into the **Canvas Editor** with all 17 built-in nodes.
    - Verify custom right-click menus (dashboard, canvas, nodes, wires), per-wire customization (routing, loop side, above-nodes, color, label, bend), zero-overlap **Tidy**, left-side **Console & Diagnostics**, **Game State** live snapshot panel, **Plugin & Studio Settings** modal, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`), Save (`Ctrl+S`), and inline modals without browser prompts.
    - Verify opening `ws://127.0.0.1:<port>/ws?token=invalid` is rejected with `401` and zero `/favicon.ico` 404 errors occur.
 3. **Standalone In-Game ImGui Editor (`/af`) & Live Two-Way Sync:**

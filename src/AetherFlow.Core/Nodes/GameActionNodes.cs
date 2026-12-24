@@ -166,14 +166,29 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                 await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
             }
         }
-        else
+        else if (string.Equals(addonName, "SelectString", StringComparison.OrdinalIgnoreCase))
         {
-            resolvedAddon = addonName;
+            resolvedAddon = "SelectString";
             while (!await ctx.Game.IsAddonReadyAsync(resolvedAddon, ct).ConfigureAwait(false))
             {
                 ct.ThrowIfCancellationRequested();
                 await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
             }
+        }
+        else if (string.Equals(addonName, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedAddon = "SelectIconString";
+            while (!await ctx.Game.IsAddonReadyAsync(resolvedAddon, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            return NodeResult.Fault(
+                "MENU_SELECT_FAILED",
+                $"Unsupported menu addon '{addonName}'. Use 'auto', 'SelectString', or 'SelectIconString'.");
         }
 
         var result = await ctx.Game.SelectMenuAsync(
@@ -495,18 +510,18 @@ public sealed class HandOverItemNodeHandler : INodeHandler
 
 public sealed class CloseAddonsNodeHandler : INodeHandler
 {
-    public const int MaxClosePasses = 8;
+    public const int MaxClosePasses = 12;
 
     /// <summary>
-    /// Child windows come before parent selection menus so cascading closes exit cleanly.
+    /// Modal confirmations and child windows come before parent selection menus so cascading closes exit cleanly.
     /// </summary>
     public static readonly IReadOnlyList<string> DefaultCloseableAddons =
     [
+        "SelectYesno",
         "GuildLeve",
         "JournalResult",
         "JournalAccept",
         "Request",
-        "SelectYesno",
         "SelectString",
         "SelectIconString",
         "Shop",
@@ -540,7 +555,7 @@ public sealed class CloseAddonsNodeHandler : INodeHandler
                 "Comma-separated UI addon names to close.",
                 VisibleWhen: new ParameterCondition("mode", ["specific"])),
             new ParameterDefinition("closeNested", "Close Nested Parent Menus", ParameterFieldType.Bool, WorkflowValue.FromBool(true), true, "Wait briefly and close parent prompts that reopen (e.g. GuildLeve returning to SelectString)."),
-            new ParameterDefinition("settleMs", "Quiet Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(350), true, "How long windows must stay closed before continuing.")
+            new ParameterDefinition("settleMs", "Quiet Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450), true, "How long windows must stay closed before continuing.")
         ]);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
@@ -575,7 +590,7 @@ public sealed class CloseAddonsNodeHandler : INodeHandler
         }
 
         var closeNested = await ctx.GetBoolParamAsync("closeNested", true, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 350, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 3000);
 
         var (closed, passes) = await ExecuteCloseLoopAsync(ctx, names, closeNested, settleMs, ct).ConfigureAwait(false);
 

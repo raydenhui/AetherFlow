@@ -273,7 +273,7 @@ export const NODE_GUIDE_META = {
       { key: 'mode', type: 'string', desc: 'Executed close mode (all or specific).' }
     ],
     errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
-    exampleConfig: { mode: 'all', closeNested: true, settleMs: 350 }
+    exampleConfig: { mode: 'all', closeNested: true, settleMs: 450 }
   },
   'game.leveAction': {
     shortDesc: 'Waits for GuildLeve and accepts a levequest by ID or title.',

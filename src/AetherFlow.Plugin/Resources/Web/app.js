@@ -1886,29 +1886,33 @@ function buildInlineQuickEditor(node, schema) {
     wrap.appendChild(note);
   } else {
     const inlineFields = [];
-    const syncInlineVisibility = () => {
+    const syncInlineVisibility = (rerenderEdgesOnResize = false) => {
+      const card = wrap.closest('.node-card');
+      const prevH = card ? card.offsetHeight : 0;
       const latest = store.getNode(node.id);
       const cfg = (latest && latest.config) || node.config || {};
       for (const entry of inlineFields) {
         entry.el.classList.toggle('hidden', !isParameterVisible(entry.param, cfg, schema.parameters || []));
       }
+      if (rerenderEdgesOnResize && card && card.offsetHeight !== prevH) renderEdges();
     };
     for (const p of (schema.parameters || []).slice(0, 4)) {
       const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
       const field = document.createElement('div');
       field.className = 'inline-field';
+      field.dataset.inlineParamField = p.key;
       if (p.fieldType === 'bool') {
         field.innerHTML = `<label class="switch-row" style="font-size:11.5px;color:var(--text-secondary);"><span>${escapeHtml(p.label)}</span><span class="switch"><input type="checkbox" data-inline-param="${escapeHtml(p.key)}" ${val ? 'checked' : ''} /><span class="switch-track"></span></span></label>`;
         field.querySelector('input').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.checked } });
-          syncInlineVisibility();
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       } else if (p.fieldType === 'select' && p.options) {
         field.innerHTML = `<label>${escapeHtml(p.label)}</label><select class="inline-field-input" data-inline-param="${escapeHtml(p.key)}">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
         field.querySelector('select').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.value } });
-          syncInlineVisibility();
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       } else {
@@ -1919,14 +1923,14 @@ function buildInlineQuickEditor(node, schema) {
           const exprNow = String(e.target.value).includes('{{') || p.fieldType === 'expression';
           e.target.classList.toggle('is-expr', exprNow);
           field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
-          syncInlineVisibility();
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       }
       inlineFields.push({ param: p, el: field });
       wrap.appendChild(field);
     }
-    syncInlineVisibility();
+    syncInlineVisibility(false);
   }
 
   const foot = document.createElement('div');
@@ -1964,6 +1968,7 @@ function updateNodeCardInPlace(nodeId) {
   }
 
   if (state.inlineEditNodeId === node.id) {
+    const prevH = card.offsetHeight;
     const inlineTitle = card.querySelector('.inline-title-input');
     if (inlineTitle && document.activeElement !== inlineTitle) inlineTitle.value = node.label || '';
     card.querySelectorAll('[data-inline-param]').forEach((ctrl) => {
@@ -1982,6 +1987,16 @@ function updateNodeCardInPlace(nodeId) {
         }
       }
     });
+    if (schema && Array.isArray(schema.parameters)) {
+      card.querySelectorAll('[data-inline-param-field]').forEach((fieldEl) => {
+        const key = fieldEl.dataset.inlineParamField;
+        const param = schema.parameters.find((p) => p.key === key);
+        if (param) {
+          fieldEl.classList.toggle('hidden', !isParameterVisible(param, node.config || {}, schema.parameters));
+        }
+      });
+    }
+    if (card.offsetHeight !== prevH) renderEdges();
   } else {
     const prevH = card.offsetHeight;
     const oldParams = card.querySelector('.node-params');

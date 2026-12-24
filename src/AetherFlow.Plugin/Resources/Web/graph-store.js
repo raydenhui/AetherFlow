@@ -799,7 +799,10 @@ export function isParameterVisible(param, config = {}, allParams = []) {
     actual = '';
   }
 
-  const normalized = String(actual ?? '').trim().toLowerCase();
+  const rawStr = String(actual ?? '').trim();
+  if (rawStr.includes('{{')) return true;
+
+  const normalized = rawStr.toLowerCase();
   return values.some((v) => String(v ?? '').trim().toLowerCase() === normalized);
 }
 
@@ -973,6 +976,12 @@ export class GraphStore {
       }
       if (!node.config || typeof node.config !== 'object' || Array.isArray(node.config)) {
         node.config = {};
+      }
+      // Normalize legacy game.closeAddons nodes so UI controls match runtime 'specific' mode.
+      if (node.type === 'game.closeAddons' &&
+          (!Object.prototype.hasOwnProperty.call(node.config, 'mode') || node.config.mode === undefined) &&
+          Object.prototype.hasOwnProperty.call(node.config, 'addonNames')) {
+        node.config.mode = 'specific';
       }
       if (!node.resilience || typeof node.resilience !== 'object' || Array.isArray(node.resilience)) {
         node.resilience = { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };

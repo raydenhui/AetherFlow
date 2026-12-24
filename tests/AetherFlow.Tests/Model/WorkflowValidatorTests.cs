@@ -271,22 +271,31 @@ public sealed class WorkflowValidatorTests
                 new WorkflowNode { Id = "s", Type = "core.start" },
                 new WorkflowNode { Id = "l1", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("complete") } },
                 new WorkflowNode { Id = "l2", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("close") } },
+                new WorkflowNode { Id = "l3", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("explode") } },
                 new WorkflowNode { Id = "ct", Type = "game.completeTurnIn", Config = new() { ["action"] = WorkflowValue.FromString("badAction") } },
-                new WorkflowNode { Id = "cw", Type = "game.closeAddons", Config = new() { ["mode"] = WorkflowValue.FromString("badMode") } }
+                new WorkflowNode { Id = "cw", Type = "game.closeAddons", Config = new() { ["mode"] = WorkflowValue.FromString("badMode") } },
+                new WorkflowNode { Id = "sm", Type = "game.selectMenu", Config = new() { ["addonName"] = WorkflowValue.FromString("GuildLeve") } },
+                new WorkflowNode { Id = "sm_ok", Type = "game.selectMenu", Config = new() { ["addonName"] = WorkflowValue.FromString("auto") } }
             ],
             Edges =
             [
                 new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "l1", ToPort = "exec.in" },
                 new WorkflowEdge { Id = "e2", FromNode = "l1", FromPort = "exec.out", ToNode = "l2", ToPort = "exec.in" },
-                new WorkflowEdge { Id = "e3", FromNode = "l2", FromPort = "exec.out", ToNode = "ct", ToPort = "exec.in" },
-                new WorkflowEdge { Id = "e4", FromNode = "ct", FromPort = "exec.out", ToNode = "cw", ToPort = "exec.in" }
+                new WorkflowEdge { Id = "e3", FromNode = "l2", FromPort = "exec.out", ToNode = "l3", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e4", FromNode = "l3", FromPort = "exec.out", ToNode = "ct", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e5", FromNode = "ct", FromPort = "exec.out", ToNode = "cw", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e6", FromNode = "cw", FromPort = "exec.out", ToNode = "sm", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e7", FromNode = "sm", FromPort = "exec.out", ToNode = "sm_ok", ToPort = "exec.in" }
             ]
         };
 
         var issues = WorkflowValidator.ValidateForRun(wf, _registry);
         Assert.Contains(issues, i => i.NodeId == "l1" && i.Code == "DEPRECATED_LEVE_ACTION_MODE" && i.Severity == ValidationSeverity.Warning);
         Assert.Contains(issues, i => i.NodeId == "l2" && i.Code == "DEPRECATED_LEVE_ACTION_MODE" && i.Severity == ValidationSeverity.Warning);
+        Assert.Contains(issues, i => i.NodeId == "l3" && i.Code == "INVALID_LEVE_ACTION_MODE" && i.Severity == ValidationSeverity.Error);
         Assert.Contains(issues, i => i.NodeId == "ct" && i.Code == "INVALID_JOURNAL_ACTION" && i.Severity == ValidationSeverity.Error);
         Assert.Contains(issues, i => i.NodeId == "cw" && i.Code == "INVALID_CLOSE_MODE" && i.Severity == ValidationSeverity.Error);
+        Assert.Contains(issues, i => i.NodeId == "sm" && i.Code == "INVALID_MENU_ADDON" && i.Severity == ValidationSeverity.Error);
+        Assert.DoesNotContain(issues, i => i.NodeId == "sm_ok");
     }
 }
