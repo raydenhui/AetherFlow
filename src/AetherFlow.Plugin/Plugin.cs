@@ -1,0 +1,173 @@
+using AetherFlow.Core.Nodes;
+using AetherFlow.Core.Runtime;
+using AetherFlow.Core.Storage;
+using AetherFlow.Core.Web;
+using AetherFlow.Plugin.Game;
+using AetherFlow.Plugin.UI;
+
+namespace AetherFlow.Plugin;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    private const string PrimaryCommand = "/af";
+    private const string AliasCommand = "/aetherflow";
+
+    [PluginService] public static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    [PluginService] public static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] public static IFramework Framework { get; private set; } = null!;
+    [PluginService] public static IClientState ClientState { get; private set; } = null!;
+    [PluginService] public static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] public static ITargetManager TargetManager { get; private set; } = null!;
+    [PluginService] public static ICondition Condition { get; private set; } = null!;
+    [PluginService] public static IGameGui GameGui { get; private set; } = null!;
+    [PluginService] public static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
+    [PluginService] public static IKeyState KeyState { get; private set; } = null!;
+    [PluginService] public static IPluginLog Log { get; private set; } = null!;
+
+    private readonly Configuration _config;
+    private readonly WindowSystem _windowSystem = new("AetherFlow");
+    private readonly BuiltInNodeRegistry _registry;
+    private readonly WorkflowRepository _repository;
+    private readonly ECommonsGameGateway _gateway;
+    private readonly WorkflowRunner _runner;
+    private readonly GlobalSafetySupervisor _supervisor;
+    private readonly LocalWebBridge _webBridge;
+    private readonly RunnerHudWindow _hudWindow;
+    private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
+    private long _lastGameStatusPushTimestamp;
+
+    public Plugin()
+    {
+        ECommonsMain.Init(PluginInterface, this);
+
+        _config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        _embeddedWebAssets = LoadEmbeddedWebAssets();
+
+        var workflowsDir = Path.Combine(PluginInterface.GetPluginConfigDirectory(), "workflows");
+        _repository = new WorkflowRepository(workflowsDir);
+        _repository.EnsureStarterWorkflow();
+
+        _registry = new BuiltInNodeRegistry();
+        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, Log);
+        _runner = new WorkflowRunner(_registry, _gateway);
+        _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
+        _webBridge = new LocalWebBridge(_runner, _repository, _registry, _gateway, ResolveWebAsset);
+
+        if (_config.AutoStartWebServer)
+        {
+            try
+            {
+                _webBridge.Start(_config.WebServerPort);
+                Log.Information($"AetherFlow local web editor listening at http://127.0.0.1:{_webBridge.BoundPort}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Failed to start AetherFlow local web bridge.");
+            }
+        }
+
+        _hudWindow = new RunnerHudWindow(_config, _repository, _runner, _webBridge);
+        _windowSystem.AddWindow(_hudWindow);
+
+        PluginInterface.UiBuilder.Draw += DrawUi;
+        PluginInterface.UiBuilder.OpenMainUi += ToggleHud;
+        PluginInterface.UiBuilder.OpenConfigUi += ToggleHud;
+        Framework.Update += OnFrameworkUpdate;
+
+        var cmdInfo = new CommandInfo(OnCommand)
+        {
+            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af stop, /af web"
+        };
+        CommandManager.AddHandler(PrimaryCommand, cmdInfo);
+        CommandManager.AddHandler(AliasCommand, cmdInfo);
+    }
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        // Strictly bounded (< 0.5ms): publishes lock-free GameStateSnapshot and drains <= 2 micro-ops.
+        var snapshot = _gateway.TickMainThread();
+        _supervisor.Check(snapshot);
+
+        // Push lightweight game status to any connected Web Editor at 2 Hz
+        var now = Stopwatch.GetTimestamp();
+        if (_webBridge.IsRunning && Stopwatch.GetElapsedTime(_lastGameStatusPushTimestamp, now).TotalMilliseconds >= 500)
+        {
+            _lastGameStatusPushTimestamp = now;
+            _webBridge.BroadcastGameStatus(snapshot);
+        }
+    }
+
+    private void DrawUi() => _windowSystem.Draw();
+
+    private void ToggleHud() => _hudWindow.Toggle();
+
+    private void OnCommand(string command, string args)
+    {
+        var trimmed = args.Trim().ToLowerInvariant();
+        if (trimmed == "stop")
+        {
+            _runner.Stop("Stopped via /af stop");
+            return;
+        }
+
+        if (trimmed == "web")
+        {
+            if (!_webBridge.IsRunning)
+                _webBridge.Start(_config.WebServerPort);
+            try { Process.Start(new ProcessStartInfo(_webBridge.EditorUrl) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Warning(ex, "Could not launch browser."); }
+            return;
+        }
+
+        ToggleHud();
+    }
+
+    private (byte[] Bytes, string ContentType)? ResolveWebAsset(string path)
+        => _embeddedWebAssets.TryGetValue(path, out var asset) ? asset : null;
+
+    private static Dictionary<string, (byte[] Bytes, string ContentType)> LoadEmbeddedWebAssets()
+    {
+        var map = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.OrdinalIgnoreCase);
+        var asm = typeof(Plugin).Assembly;
+        const string prefix = "AetherFlow.Plugin.Resources.Web.";
+
+        foreach (var resName in asm.GetManifestResourceNames())
+        {
+            if (!resName.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var fileName = resName[prefix.Length..];
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream is null) continue;
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            map[fileName] = (ms.ToArray(), GuessContentType(fileName));
+        }
+
+        return map;
+    }
+
+    private static string GuessContentType(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch
+    {
+        ".html" => "text/html; charset=utf-8",
+        ".js" => "application/javascript; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".svg" => "image/svg+xml",
+        ".json" => "application/json; charset=utf-8",
+        _ => "application/octet-stream"
+    };
+
+    public void Dispose()
+    {
+        CommandManager.RemoveHandler(PrimaryCommand);
+        CommandManager.RemoveHandler(AliasCommand);
+        Framework.Update -= OnFrameworkUpdate;
+        PluginInterface.UiBuilder.Draw -= DrawUi;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleHud;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleHud;
+
+        _windowSystem.RemoveAllWindows();
+        _webBridge.Dispose();
+        _runner.Dispose();
+        _gateway.Dispose();
+        ECommonsMain.Dispose();
+    }
+}

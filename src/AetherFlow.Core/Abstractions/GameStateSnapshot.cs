@@ -1,0 +1,43 @@
+namespace AetherFlow.Core.Abstractions;
+
+public readonly record struct Vec3(float X, float Y, float Z)
+{
+    public float DistanceTo(Vec3 other)
+    {
+        var dx = X - other.X;
+        var dy = Y - other.Y;
+        var dz = Z - other.Z;
+        return MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+}
+
+/// <summary>
+/// Immutable, lightweight game-state snapshot published via Volatile.Write on IFramework.Update
+/// so the off-thread async workflow runner can evaluate conditions without blocking FFXIV.
+/// </summary>
+public sealed record GameStateSnapshot
+{
+    public static readonly GameStateSnapshot Disconnected = new();
+
+    public DateTimeOffset CapturedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public bool IsLoggedIn { get; init; }
+    public bool IsBetweenAreas { get; init; }
+    public bool IsDead { get; init; }
+    public bool IsInCombat { get; init; }
+    public bool IsMounted { get; init; }
+    public bool IsOccupied { get; init; }
+    public uint TerritoryType { get; init; }
+    public Vec3 PlayerPosition { get; init; }
+    public long Gil { get; init; }
+    public int LeveAllowances { get; init; }
+    public int AcceptedLeveQuests { get; init; }
+    public uint TargetDataId { get; init; }
+    public string TargetName { get; init; } = string.Empty;
+    public float TargetDistance { get; init; }
+    public IReadOnlySet<string> VisibleAddons { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlySet<string> ActiveConditions { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed record CapturedNpcInfo(uint DataId, string Name, float Distance, Vec3 Position);
+
+public sealed record MenuSelectResult(bool Success, string? MatchedText = null, int MatchedIndex = -1, string? Error = null);

@@ -1,0 +1,21 @@
+## Build results
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+## Rider / VS Code
+.idea/
+*.sln.iml
+.vscode/
+
+## Test output
+TestResults/
+*.trx
+
+## Local tooling & dev outputs
+*.log
+*.tmp
+.dev/
+node_modules/

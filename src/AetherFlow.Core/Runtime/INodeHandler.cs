@@ -1,0 +1,40 @@
+using AetherFlow.Core.Model;
+
+namespace AetherFlow.Core.Runtime;
+
+public enum NodeOutcomeKind
+{
+    Next,
+    Fault
+}
+
+public readonly record struct NodeResult(
+    NodeOutcomeKind Kind,
+    string? ExecOutPort = null,
+    IReadOnlyDictionary<string, WorkflowValue>? Outputs = null,
+    string? ErrorCode = null,
+    string? ErrorMessage = null)
+{
+    public static NodeResult Next(string port = "exec.out", IReadOnlyDictionary<string, WorkflowValue>? outputs = null)
+        => new(NodeOutcomeKind.Next, ExecOutPort: port, Outputs: outputs);
+
+    public static NodeResult Fault(string code, string message, IReadOnlyDictionary<string, WorkflowValue>? outputs = null)
+        => new(NodeOutcomeKind.Fault, Outputs: outputs, ErrorCode: code, ErrorMessage: message);
+}
+
+public interface INodeHandler
+{
+    string TypeId { get; }
+    NodeDefinition Definition { get; }
+
+    /// <summary>
+    /// Executes completely off FFXIV's main thread. All game mutations must go through ctx.Game async methods.
+    /// </summary>
+    Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct);
+}
+
+public interface INodeRegistry
+{
+    bool TryGet(string typeId, out INodeHandler handler);
+    IReadOnlyList<NodeDefinition> GetDefinitions();
+}

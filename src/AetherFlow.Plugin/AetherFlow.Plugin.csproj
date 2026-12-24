@@ -1,0 +1,47 @@
+<Project Sdk="Dalamud.NET.SDK/15.0.0">
+  <PropertyGroup>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>AetherFlow</AssemblyName>
+    <RootNamespace>AetherFlow.Plugin</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
+    <ExcludeRestorePackageImports Condition="'$(SkipDalamudPackager)' == 'true'">true</ExcludeRestorePackageImports>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>0.1.0.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Description>n8n-style visual node workflow automation framework for FFXIV with an async off-thread execution engine and embedded localhost graph editor.</Description>
+    <Company>raydenhui</Company>
+    <Copyright>raydenhui 2026</Copyright>
+    <PackageProjectUrl>https://github.com/raydenhui/AetherFlow</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/raydenhui/AetherFlow</RepositoryUrl>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>ffxiv;Dalamud;plugin;workflow;automation;nodes</PackageTags>
+    <NoWarn>$(NoWarn);IDE0003;CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ECommons" Version="3.2.1.31" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Web\**\*.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="AetherFlow.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AetherFlow.Core\AetherFlow.Core.csproj" />
+  </ItemGroup>
+</Project>

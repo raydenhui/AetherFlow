@@ -1,0 +1,114 @@
+using AetherFlow.Core.Abstractions;
+
+namespace AetherFlow.Tests;
+
+internal sealed class FakeGameGateway : IGameGateway
+{
+    private readonly Dictionary<(uint ItemId, bool Hq), int> _items = new();
+    private readonly HashSet<string> _readyAddons = new(StringComparer.OrdinalIgnoreCase);
+
+    public GameStateSnapshot LatestSnapshot { get; set; } = new()
+    {
+        IsLoggedIn = true,
+        TerritoryType = 962,
+        Gil = 500_000,
+        LeveAllowances = 3,
+        PlayerPosition = new Vec3(10, 0, 10)
+    };
+
+    public bool FailNextInteract { get; set; }
+    public int InteractCalls { get; private set; }
+    public int HandOverCalls { get; private set; }
+    public int LeveCompleteCalls { get; private set; }
+    public List<string> ClosedAddons { get; } = [];
+    public CapturedNpcInfo? TargetNpc { get; set; } = new(1037282, "Grigge", 2.1f, new Vec3(10, 0, 12));
+
+    public void SetItemCount(uint itemId, bool hq, int count) => _items[(itemId, hq)] = count;
+    public void OpenAddon(string name) => _readyAddons.Add(name);
+    public void CloseAddon(string name) => _readyAddons.Remove(name);
+
+    public Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct)
+    {
+        if (hqOnly)
+            return Task.FromResult(_items.TryGetValue((itemId, true), out var hq) ? hq : 0);
+
+        var nq = _items.TryGetValue((itemId, false), out var n) ? n : 0;
+        var h = _items.TryGetValue((itemId, true), out var q) ? q : 0;
+        return Task.FromResult(nq + h);
+    }
+
+    public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, bool dismountFirst, CancellationToken ct)
+    {
+        InteractCalls++;
+        if (FailNextInteract)
+        {
+            FailNextInteract = false;
+            return Task.FromResult(false);
+        }
+
+        _readyAddons.Add("SelectString");
+        _readyAddons.Add("Request");
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> IsAddonReadyAsync(string addonName, CancellationToken ct)
+        => Task.FromResult(_readyAddons.Contains(addonName));
+
+    public Task<bool> AdvanceTalkAsync(bool skipIfAlreadyClosed, CancellationToken ct)
+    {
+        _readyAddons.Remove("Talk");
+        return Task.FromResult(true);
+    }
+
+    public Task<MenuSelectResult> SelectMenuAsync(string addonName, string? textPattern, int? fallbackIndex, CancellationToken ct)
+    {
+        _readyAddons.Remove(addonName);
+        return Task.FromResult(new MenuSelectResult(true, textPattern ?? "Option 0", fallbackIndex ?? 0));
+    }
+
+    public Task<bool> SelectYesNoAsync(bool accept, string? promptContains, bool skipIfAlreadyClosed, CancellationToken ct)
+    {
+        _readyAddons.Remove("SelectYesno");
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct)
+    {
+        if (string.Equals(mode, "complete", StringComparison.OrdinalIgnoreCase))
+        {
+            LeveCompleteCalls++;
+            LatestSnapshot = LatestSnapshot with { LeveAllowances = Math.Max(0, LatestSnapshot.LeveAllowances - 1) };
+            _readyAddons.Remove("JournalResult");
+            return Task.FromResult(true);
+        }
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
+    {
+        var key = (itemId, hqOnly);
+        var current = _items.TryGetValue(key, out var c) ? c : 0;
+        if (current < quantity) return Task.FromResult(false);
+        _items[key] = current - quantity;
+        HandOverCalls++;
+        _readyAddons.Remove("Request");
+        _readyAddons.Add("JournalResult");
+        return Task.FromResult(true);
+    }
+
+    public Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct)
+    {
+        var count = 0;
+        foreach (var name in addonNames)
+        {
+            ClosedAddons.Add(name);
+            if (_readyAddons.Remove(name)) count++;
+        }
+        return Task.FromResult(count);
+    }
+
+    public Task<CapturedNpcInfo?> CaptureTargetNpcAsync(CancellationToken ct) => Task.FromResult(TargetNpc);
+
+    public Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct)
+        => Task.FromResult<IReadOnlyList<string>>(_readyAddons.ToArray());
+}
