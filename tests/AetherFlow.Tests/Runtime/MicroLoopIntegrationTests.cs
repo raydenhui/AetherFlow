@@ -8,19 +8,30 @@ namespace AetherFlow.Tests;
 public sealed class MicroLoopIntegrationTests
 {
     [Fact]
-    public async Task ExecutesStarterLeveTurnInLoopEndToEnd()
+    public async Task ExecutesStarterLeveTurnInLoopEndToEndWithDeterministicTime()
     {
+        var clock = new ManualTimeProvider();
         var gw = new FakeGameGateway();
         gw.SetItemCount(36116, hq: true, count: 9); // Enough for 3 turn-ins of 3 HQ items
 
         var starter = WorkflowRepository.CreateStarterLeveTurnInWorkflow();
-        // Zero settle delays for instantaneous deterministic test run
-        foreach (var n in starter.Nodes)
-            if (n.Config.ContainsKey("settleMs") || n.Type.StartsWith("game.", StringComparison.Ordinal))
-                n.Config["settleMs"] = WorkflowValue.FromInt(50);
+        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw, time: clock);
 
-        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw);
-        await runner.StartAsync(starter);
+        var runTask = runner.StartAsync(starter);
+
+        // Drive all settleMs delays deterministically via ManualTimeProvider (zero real-time sleep).
+        // Each game node has 2 active timers while settling: resilience timeoutCts + Task.Delay(settleMs).
+        for (var step = 0; step < 50 && !runTask.IsCompleted; step++)
+        {
+            var timerWait = clock.WaitForActiveTimersAsync(2);
+            var winner = await Task.WhenAny(runTask, timerWait).WaitAsync(TimeSpan.FromSeconds(5));
+            if (ReferenceEquals(winner, runTask))
+                break;
+
+            clock.AdvanceMilliseconds(350);
+        }
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
         Assert.Equal(3, gw.InteractCalls);
@@ -33,6 +44,7 @@ public sealed class MicroLoopIntegrationTests
     [Fact]
     public async Task RoutesNpcFaultToCloseAddonsRecoveryBranch()
     {
+        var clock = new ManualTimeProvider();
         var gw = new FakeGameGateway { FailNextInteract = true };
         gw.SetItemCount(36116, hq: true, count: 9);
         gw.OpenAddon("GuildLeve");
@@ -42,8 +54,8 @@ public sealed class MicroLoopIntegrationTests
         var idx = starter.Nodes.IndexOf(npcNode);
         starter.Nodes[idx] = npcNode with { Resilience = new() { TimeoutMs = 2000, MaxRetries = 0, RetryDelayMs = 50 } };
 
-        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw);
-        await runner.StartAsync(starter);
+        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw, time: clock);
+        await runner.StartAsync(starter).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
         Assert.Contains("GuildLeve", gw.ClosedAddons);
