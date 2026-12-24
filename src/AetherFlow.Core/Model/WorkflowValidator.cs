@@ -492,6 +492,68 @@ public static class WorkflowValidator
             }
         }
 
+        // Deprecation guidance for legacy game.leveAction modes moved to dedicated nodes.
+        if (string.Equals(node.Type, "game.leveAction", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("mode", out var legacyModeVal) &&
+            legacyModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(legacyModeVal.StringValue) &&
+            !legacyModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalized = legacyModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalized == "complete")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'complete'. Replace it with 'Complete Turn-In' (game.completeTurnIn).",
+                    NodeId: node.Id));
+            }
+            else if (normalized == "close")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'close'. Replace it with 'Close Windows' (game.closeAddons).",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Action validation on game.completeTurnIn.
+        if (string.Equals(node.Type, "game.completeTurnIn", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("action", out var journalActionVal) &&
+            journalActionVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(journalActionVal.StringValue) &&
+            !journalActionVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedAction = journalActionVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedAction is not ("complete" or "accept" or "decline"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_JOURNAL_ACTION",
+                    $"Node '{node.Id}' has invalid action '{journalActionVal.StringValue}'. Use 'complete', 'accept', or 'decline'.",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Mode validation on game.closeAddons.
+        if (string.Equals(node.Type, "game.closeAddons", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("mode", out var closeModeVal) &&
+            closeModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(closeModeVal.StringValue) &&
+            !closeModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedClose = closeModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedClose is not ("all" or "specific"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_CLOSE_MODE",
+                    $"Node '{node.Id}' has invalid close mode '{closeModeVal.StringValue}'. Use 'all' or 'specific'.",
+                    NodeId: node.Id));
+            }
+        }
+
         // Sub-workflow reference & cycle validation.
         if (string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
         {

@@ -20,6 +20,10 @@ public sealed record PortDefinition(
 
 public sealed record ParameterOption(string Value, string Label);
 
+public sealed record ParameterCondition(
+    string ParamKey,
+    IReadOnlyList<string> Values);
+
 public sealed record ParameterDefinition(
     string Key,
     string Label,
@@ -27,7 +31,8 @@ public sealed record ParameterDefinition(
     WorkflowValue DefaultValue,
     bool AllowExpression = true,
     string? Description = null,
-    IReadOnlyList<ParameterOption>? Options = null);
+    IReadOnlyList<ParameterOption>? Options = null,
+    ParameterCondition? VisibleWhen = null);
 
 public sealed record NodeDefinition(
     string TypeId,

@@ -24,6 +24,8 @@ public interface IGameGateway
 
     Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct);
 
+    Task<bool> JournalActionAsync(string action, CancellationToken ct);
+
     Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct);
 
     Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct);

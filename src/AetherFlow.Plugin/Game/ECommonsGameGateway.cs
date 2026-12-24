@@ -28,6 +28,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         "GuildLeve",
         "Request",
         "JournalResult",
+        "JournalAccept",
         "Shop",
         "GrandCompanySupplyList"
     ];
@@ -311,6 +312,39 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             }
         }, ct);
 
+    public Task<bool> JournalActionAsync(string action, CancellationToken ct)
+        => DispatchAsync(() =>
+        {
+            switch (action.Trim().ToLowerInvariant())
+            {
+                case "complete":
+                    if (!TryGetReadyAddon("JournalResult", out var jrComplete)) return false;
+                    new AddonMaster.JournalResult(jrComplete).Complete();
+                    return true;
+
+                case "accept":
+                    if (!TryGetReadyAddon("JournalAccept", out var jaAccept)) return false;
+                    new AddonMaster.JournalAccept(jaAccept).Accept();
+                    return true;
+
+                case "decline":
+                    if (TryGetReadyAddon("JournalResult", out var jrDecline))
+                    {
+                        new AddonMaster.JournalResult(jrDecline).Decline();
+                        return true;
+                    }
+                    if (TryGetReadyAddon("JournalAccept", out var jaDecline))
+                    {
+                        new AddonMaster.JournalAccept(jaDecline).Decline();
+                        return true;
+                    }
+                    return false;
+
+                default:
+                    return false;
+            }
+        }, ct);
+
     public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
         => DispatchAsync(() =>
         {
@@ -420,11 +454,36 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             var closed = 0;
             foreach (var name in addonNames)
             {
-                if (TryGetReadyAddon(name, out var addon))
+                if (!TryGetReadyAddon(name, out var addon))
+                    continue;
+
+                if (string.Equals(name, "SelectString", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+                {
+                    ECommons.Automation.Callback.Fire(addon, true, -1);
+                }
+                else if (string.Equals(name, "Request", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.Request(addon).Cancel();
+                }
+                else if (string.Equals(name, "SelectYesno", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.SelectYesno(addon).No();
+                }
+                else if (string.Equals(name, "JournalResult", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.JournalResult(addon).Decline();
+                }
+                else if (string.Equals(name, "JournalAccept", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.JournalAccept(addon).Decline();
+                }
+                else
                 {
                     addon->Close(true);
-                    closed++;
                 }
+
+                closed++;
             }
             return closed;
         }, ct);

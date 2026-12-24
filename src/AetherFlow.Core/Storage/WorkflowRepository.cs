@@ -348,23 +348,23 @@ public sealed class WorkflowRepository : IWorkflowResolver
             new WorkflowNode
             {
                 Id = "n_complete",
-                Type = "game.leveAction",
-                Label = "Complete Leve",
+                Type = "game.completeTurnIn",
+                Label = "Complete Turn-In",
                 Position = new(1020, 60),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["mode"] = WorkflowValue.FromString("complete")
+                    ["action"] = WorkflowValue.FromString("complete")
                 }
             },
             new WorkflowNode
             {
                 Id = "n_recover",
                 Type = "game.closeAddons",
-                Label = "OnError: Close UI",
+                Label = "OnError: Close Windows",
                 Position = new(640, 260),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["addonNames"] = WorkflowValue.FromString("GuildLeve,Request,SelectString,Talk")
+                    ["mode"] = WorkflowValue.FromString("all")
                 }
             },
             new WorkflowNode

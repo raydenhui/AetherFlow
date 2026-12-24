@@ -39,9 +39,10 @@ public sealed class BuiltInNodeRegistry : INodeRegistry
             new TalkAdvanceNodeHandler(),
             new SelectMenuNodeHandler(),
             new SelectYesNoNodeHandler(),
+            new CloseAddonsNodeHandler(),
             new LeveActionNodeHandler(),
             new HandOverItemNodeHandler(),
-            new CloseAddonsNodeHandler()
+            new CompleteTurnInNodeHandler()
         ]);
 
         _snapshot = BuildSnapshotLocked();
