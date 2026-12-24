@@ -12,6 +12,8 @@ public interface IGameGateway
 
     Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct);
 
+    Task<DismountState> TryDismountAsync(CancellationToken ct);
+
     Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, bool dismountFirst, CancellationToken ct);
 
     Task<bool> IsAddonReadyAsync(string addonName, CancellationToken ct);

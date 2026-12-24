@@ -116,9 +116,10 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         lock (_addonLock)
             addonsCopy = new HashSet<string>(_visibleAddons, StringComparer.OrdinalIgnoreCase);
 
+        var isMounted = IsPlayerMounted();
         var activeConditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (_condition[ConditionFlag.InCombat]) activeConditions.Add("InCombat");
-        if (_condition[ConditionFlag.Mounted]) activeConditions.Add("Mounted");
+        if (isMounted) activeConditions.Add("Mounted");
         if (_condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51]) activeConditions.Add("BetweenAreas");
         if (_condition[ConditionFlag.OccupiedInQuestEvent] || _condition[ConditionFlag.OccupiedInEvent]) activeConditions.Add("Occupied");
         if (_condition[ConditionFlag.Crafting]) activeConditions.Add("Crafting");
@@ -131,7 +132,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             IsBetweenAreas = _condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51],
             IsDead = _condition[ConditionFlag.Unconscious] || player.CurrentHp == 0,
             IsInCombat = _condition[ConditionFlag.InCombat],
-            IsMounted = _condition[ConditionFlag.Mounted],
+            IsMounted = isMounted,
             IsOccupied = _condition[ConditionFlag.OccupiedInQuestEvent] || _condition[ConditionFlag.OccupiedInEvent] || _condition[ConditionFlag.OccupiedInCutSceneEvent],
             TerritoryType = _clientState.TerritoryType,
             PlayerPosition = new Vec3(pos.X, pos.Y, pos.Z),
@@ -161,18 +162,43 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             return inv->GetInventoryItemCount(itemId, isHq: false) + inv->GetInventoryItemCount(itemId, isHq: true);
         }, ct);
 
+    private bool IsPlayerMounted()
+        => _condition[ConditionFlag.Mounted] || _condition[ConditionFlag.RidingPillion];
+
+    public Task<DismountState> TryDismountAsync(CancellationToken ct)
+        => DispatchAsync(() =>
+        {
+            if (!IsPlayerMounted())
+            {
+                return _condition[ConditionFlag.MountOrOrnamentTransition]
+                    ? DismountState.Dismounting
+                    : DismountState.NotMounted;
+            }
+
+            if (_condition[ConditionFlag.MountOrOrnamentTransition])
+                return DismountState.Dismounting;
+
+            var actionManager = ActionManager.Instance();
+            if (actionManager == null)
+                return DismountState.Blocked;
+
+            return actionManager->UseAction(ActionType.GeneralAction, 23)
+                ? DismountState.Dismounting
+                : DismountState.Blocked;
+        }, ct);
+
     public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, bool dismountFirst, CancellationToken ct)
         => DispatchAsync(() =>
         {
             var player = _objectTable.LocalPlayer;
             if (player is null) return false;
 
-            if (dismountFirst && _condition[ConditionFlag.Mounted])
+            if (dismountFirst && IsPlayerMounted())
             {
                 var actionManager = ActionManager.Instance();
                 if (actionManager == null) return false;
                 actionManager->UseAction(ActionType.GeneralAction, 23); // Dismount
-                return false; // Retry loop will interact once dismounted
+                return false;
             }
 
             Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;

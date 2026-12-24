@@ -105,7 +105,7 @@ All MVP nodes are standalone and require no external plugins.
 | | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by ID with isolated variables, optional input/output bindings, and call-depth protection. |
 | **State & Data** | `core.setVariable` | `exec.out`, `exec.error` | Evaluates an expression and writes `vars.<name>`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
-| **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), dismounts if configured, interacts, optionally waits for `expectedAddon`, then settles. |
+| **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), dismounts and waits until unmounted if configured, interacts, optionally waits for `expectedAddon`, then settles. |
 | | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip. |
 | | `game.selectMenu` | `exec.out`, `exec.error` | Clicks `SelectString` or `SelectIconString` by regex match or `fallbackIndex`. |
 | | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard; tolerates `YesAlready`. |
