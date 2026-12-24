@@ -4,14 +4,18 @@ namespace AetherFlow.Plugin;
 
 /// <summary>
 /// Thread-safe bridge between Dalamud's <see cref="Configuration"/> and <see cref="IPluginSettingsStore"/>
-/// so changes made in the in-game ImGui UI or the Web Studio persist immediately and broadcast live.
+/// so changes made in the in-game ImGui UI or the Web Studio apply immediately in memory,
+/// persist asynchronously off the game thread, and broadcast live.
 /// </summary>
-public sealed class PluginSettingsBridge : IPluginSettingsStore
+public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
 {
     private readonly Configuration _config;
     private readonly string _sessionLogPath;
     private readonly Action _saveAction;
     private readonly object _gate = new();
+    private int _savePending;
+    private int _saveRunning;
+    private int _disposed;
 
     public PluginSettingsBridge(Configuration config, string? sessionLogPath, Action? saveAction = null)
     {
@@ -38,7 +42,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore
             ApplyLocked(next);
         }
 
-        _saveAction();
+        SaveConfigAsync();
         RaiseChanged(next);
         return next;
     }
@@ -52,9 +56,70 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore
             ApplyLocked(next);
         }
 
-        _saveAction();
+        SaveConfigAsync();
         RaiseChanged(next);
         return next;
+    }
+
+    /// <summary>
+    /// Queues a coalesced asynchronous persistence of <see cref="Configuration"/> off the game thread
+    /// so UI Draw loops never perform synchronous disk I/O.
+    /// </summary>
+    public void SaveConfigAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        Interlocked.Exchange(ref _savePending, 1);
+        if (Interlocked.CompareExchange(ref _saveRunning, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(DrainConfigSavesLoop);
+    }
+
+    private void DrainConfigSavesLoop()
+    {
+        try
+        {
+            while (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _savePending, 0) != 0)
+            {
+                lock (_gate)
+                    _saveAction();
+            }
+        }
+        catch
+        {
+            // Never crash the background save pump on transient filesystem errors.
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _saveRunning, 0);
+            if (Volatile.Read(ref _disposed) == 0 &&
+                Volatile.Read(ref _savePending) != 0 &&
+                Interlocked.CompareExchange(ref _saveRunning, 1, 0) == 0)
+            {
+                _ = Task.Run(DrainConfigSavesLoop);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        if (Interlocked.Exchange(ref _savePending, 0) != 0)
+        {
+            try
+            {
+                lock (_gate)
+                    _saveAction();
+            }
+            catch
+            {
+                // Best-effort final flush on plugin unload.
+            }
+        }
     }
 
     /// <summary>

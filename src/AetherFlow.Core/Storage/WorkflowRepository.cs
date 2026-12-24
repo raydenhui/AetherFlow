@@ -107,6 +107,76 @@ public sealed class WorkflowRepository : IWorkflowResolver
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
     }
 
+    /// <summary>
+    /// Creates a brand-new workflow file atomically, throwing if an existing workflow already uses the same ID.
+    /// </summary>
+    public WorkflowGraph CreateNew(WorkflowGraph workflow)
+    {
+        var errors = WorkflowValidator.ValidateForSave(workflow)
+            .Where(static i => i.Severity == ValidationSeverity.Error)
+            .Select(static i => i.Message)
+            .ToList();
+        if (errors.Count > 0)
+            throw new InvalidOperationException("Cannot create invalid workflow: " + string.Join("; ", errors));
+
+        var stamped = workflow with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var path = GetSafePath(stamped.Id);
+        var json = WorkflowJson.Serialize(stamped);
+
+        lock (_lock)
+        {
+            Directory.CreateDirectory(_directory);
+            if (File.Exists(path))
+                throw new InvalidOperationException($"Workflow '{stamped.Id}' already exists.");
+            WriteAtomicLocked(path, json);
+        }
+
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
+        return stamped;
+    }
+
+    /// <summary>
+    /// Atomically saves an edited workflow under a new ID and removes the previous file, emitting one Renamed event.
+    /// </summary>
+    public WorkflowGraph SaveAndRename(string oldId, WorkflowGraph updated)
+    {
+        ArgumentNullException.ThrowIfNull(updated);
+
+        var errors = WorkflowValidator.ValidateForSave(updated)
+            .Where(static i => i.Severity == ValidationSeverity.Error)
+            .Select(static i => i.Message)
+            .ToList();
+        if (errors.Count > 0)
+            throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
+
+        var oldPath = GetSafePath(oldId);
+        var stamped = updated with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var newPath = GetSafePath(stamped.Id);
+        var json = WorkflowJson.Serialize(stamped);
+
+        lock (_lock)
+        {
+            Directory.CreateDirectory(_directory);
+            if (!File.Exists(oldPath))
+                throw new InvalidOperationException($"Workflow '{oldId}' not found.");
+
+            var pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            var samePath = string.Equals(oldPath, newPath, pathComparison);
+            if (!samePath && File.Exists(newPath))
+                throw new InvalidOperationException($"Workflow '{stamped.Id}' already exists.");
+
+            WriteAtomicLocked(newPath, json);
+
+            if (!samePath && File.Exists(oldPath))
+                File.Delete(oldPath);
+        }
+
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Renamed, stamped.Id, oldId));
+        return stamped;
+    }
+
     public WorkflowGraph Duplicate(string sourceId, string? newId = null, string? newName = null)
     {
         var existing = Get(sourceId)

@@ -3,52 +3,101 @@ using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
 using AetherFlow.Core.Web;
+using Action = System.Action;
 
 namespace AetherFlow.Plugin.UI;
 
 /// <summary>
-/// Thin, low-maintenance in-game ImGui Runner HUD + Variable Tweaker + History + Settings window.
-/// Performs zero synchronous disk I/O in Draw(): workflow snapshots are loaded asynchronously
-/// on startup, on WorkflowRepository.Changed, or on explicit Refresh and swapped via Volatile.Write.
+/// Sinophone-aligned in-game ImGui interface for AetherFlow (/af).
+/// Provides both the quick Runner HUD and a full standalone list-structured workflow editor
+/// (create, edit nodes/connections/variables, test nodes, import/export JSON) without needing a browser.
+/// Performs zero synchronous disk I/O in Draw(): all repository and file operations run off-thread
+/// and swap snapshots via Volatile.Write / ConcurrentQueue.
 /// </summary>
-public sealed class RunnerHudWindow : Window, IDisposable
+public sealed partial class RunnerHudWindow : Window, IDisposable
 {
+    private enum NavSection
+    {
+        Runner,
+        Workflows,
+        GameState,
+        History,
+        Logs,
+        Settings
+    }
+
+    private enum EditorSubTab
+    {
+        Nodes,
+        Connections,
+        Variables,
+        Overview
+    }
+
     private readonly Configuration _config;
     private readonly WorkflowRepository _repository;
     private readonly INodeRegistry _registry;
+    private readonly IGameGateway _gateway;
     private readonly WorkflowRunner _runner;
     private readonly LocalWebBridge _webBridge;
+    private readonly PluginSettingsBridge _settingsBridge;
+    private readonly IUiBuilder _uiBuilder;
+    private readonly FileDialogManager _fileDialog = new();
+
+    private readonly ConcurrentQueue<Action> _uiThreadCallbacks = new();
+    private readonly ConcurrentQueue<WorkflowRepositoryChangedEventArgs> _pendingRepoEvents = new();
+    private readonly Dictionary<string, string> _variableInputs = new(StringComparer.Ordinal);
+    private readonly List<string> _lastValidationErrors = [];
 
     private IReadOnlyList<WorkflowGraph> _cachedWorkflows = [];
     private IReadOnlyList<WorkflowLoadError> _loadErrors = [];
-    private readonly Dictionary<string, string> _variableInputs = new(StringComparer.Ordinal);
-    private readonly List<string> _lastValidationErrors = [];
     private string? _loadedWorkflowId;
-    private string? _lastUiNotice;
+    private string? _uiFeedbackMessage;
+    private bool _uiFeedbackIsError;
+
+    private NavSection _selectedSection = NavSection.Runner;
+    private string _logLevelFilter = "ALL";
 
     private int _refreshRunning;
     private int _refreshPending;
     private int _disposed;
 
+    private static readonly string[] NavIds = Enum.GetNames<NavSection>()
+        .Select(static name => "af_nav_" + name)
+        .ToArray();
+
+    private IFontHandle IconFont => _uiBuilder.IconFontFixedWidthHandle;
+
     public RunnerHudWindow(
         Configuration config,
         WorkflowRepository repository,
         INodeRegistry registry,
+        IGameGateway gateway,
         WorkflowRunner runner,
-        LocalWebBridge webBridge)
-        : base("AetherFlow##RunnerHud", ImGuiWindowFlags.None)
+        LocalWebBridge webBridge,
+        PluginSettingsBridge settingsBridge,
+        IUiBuilder uiBuilder)
+        : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
         _config = config;
         _repository = repository;
         _registry = registry;
+        _gateway = gateway;
         _runner = runner;
         _webBridge = webBridge;
+        _settingsBridge = settingsBridge;
+        _uiBuilder = uiBuilder;
 
+        Size = new Vector2(960f, 680f);
+        SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(380, 360),
-            MaximumSize = new Vector2(760, 920)
+            MinimumSize = new Vector2(720f, 500f),
+            MaximumSize = new Vector2(float.MaxValue, float.MaxValue)
         };
+        AllowPinning = false;
+        ShowCloseButton = true;
+        RespectCloseHotkey = true;
 
         _repository.Changed += OnRepositoryChanged;
         RequestWorkflowRefresh();
@@ -56,300 +105,207 @@ public sealed class RunnerHudWindow : Window, IDisposable
 
     public override void Draw()
     {
-        if (ImGui.BeginTabBar("##AetherFlowTabs"))
+        DrainUiCallbacks();
+        _fileDialog.Draw();
+
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 5f);
+        try
         {
-            if (ImGui.BeginTabItem("Runner HUD"))
-            {
-                DrawRunnerTab();
-                ImGui.EndTabItem();
-            }
-
-            if (ImGui.BeginTabItem("History"))
-            {
-                DrawHistoryTab();
-                ImGui.EndTabItem();
-            }
-
-            if (ImGui.BeginTabItem("Logs"))
-            {
-                DrawLogsTab();
-                ImGui.EndTabItem();
-            }
-
-            if (ImGui.BeginTabItem("Settings"))
-            {
-                DrawSettingsTab();
-                ImGui.EndTabItem();
-            }
-
-            ImGui.EndTabBar();
+            DrawSidebar();
+            ImGui.SameLine();
+            DrawContentArea();
+        }
+        finally
+        {
+            ImGui.PopStyleVar(2);
         }
     }
 
-    private void DrawRunnerTab()
+    private void DrawSidebar()
     {
+        if (!ImGui.BeginChild("###afSidebar", new Vector2(UiTheme.SidebarWidth, 0f), true))
+        {
+            ImGui.EndChild();
+            return;
+        }
+
         var snap = _runner.LatestSnapshot;
         var workflows = Volatile.Read(ref _cachedWorkflows);
-        var loadErrors = Volatile.Read(ref _loadErrors);
 
-        // Top bar: Web Editor status & Launch button
-        if (_webBridge.IsRunning)
-        {
-            if (ImGui.Button("Open Visual Editor (Browser)"))
-                OpenBrowser(_webBridge.EditorUrl);
-            ImGui.SameLine();
-            if (ImGui.Button("Copy URL"))
-            {
-                ImGui.SetClipboardText(_webBridge.EditorUrl);
-                _lastUiNotice = "Copied authenticated editor URL to clipboard.";
-            }
-            ImGui.TextDisabled($"Loopback bridge: 127.0.0.1:{_webBridge.BoundPort}");
-        }
-        else
-        {
-            if (ImGui.Button("Start Local Web Editor Server"))
-            {
-                _webBridge.Start(_config.WebServerPort);
-                OpenBrowser(_webBridge.EditorUrl);
-            }
-            ImGui.TextDisabled("Local web editor server is stopped.");
-        }
-
-        ImGui.Separator();
-
-        // Workflow selector (reads immutable in-memory snapshot only)
-        var selected = workflows.FirstOrDefault(w => w.Id == _config.SelectedWorkflowId)
-                       ?? workflows.FirstOrDefault();
-
-        var preview = selected?.Name ?? "(No workflows found)";
-        if (ImGui.BeginCombo("Workflow", preview))
-        {
-            foreach (var wf in workflows)
-            {
-                var isSelected = selected?.Id == wf.Id;
-                if (ImGui.Selectable($"{wf.Name}##{wf.Id}", isSelected))
-                {
-                    _config.SelectedWorkflowId = wf.Id;
-                    _config.Save();
-                    selected = wf;
-                    _lastValidationErrors.Clear();
-                    _lastUiNotice = null;
-                }
-            }
-            ImGui.EndCombo();
-        }
-
-        ImGui.SameLine();
-        if (ImGui.Button("Refresh"))
-            RequestWorkflowRefresh();
-
-        if (loadErrors.Count > 0)
-        {
-            ImGui.TextColored(
-                new Vector4(1.0f, 0.72f, 0.25f, 1.0f),
-                $"Warning: {loadErrors.Count} workflow file(s) failed to load.");
-        }
-
-        if (selected is not null && _loadedWorkflowId != selected.Id)
-            SyncVariableInputs(selected);
-
-        // Exposed variables (editable in-game without opening browser)
-        if (selected is not null)
-        {
-            var exposed = selected.Variables.Where(kv => kv.Value.Exposed).ToList();
-            if (exposed.Count > 0)
-            {
-                ImGui.Spacing();
-                ImGui.TextUnformatted("Quick-Tweak Parameters:");
-                foreach (var (key, def) in exposed)
-                {
-                    var label = string.IsNullOrWhiteSpace(def.Label) ? key : def.Label;
-                    var val = _variableInputs.TryGetValue(key, out var existing) ? existing : def.Default.AsString();
-                    if (ImGui.InputText($"{label}##var_{key}", ref val, 128))
-                        _variableInputs[key] = val;
-                }
-            }
-        }
+        ImGui.TextColored(UiTheme.SectionColor, "AetherFlow");
+        UiTheme.DrawStatusPill(StatusColor(snap.Status), snap.Status.ToString());
+        UiTheme.DrawStatusPill(
+            _webBridge.IsRunning ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
+            _webBridge.IsRunning ? $"Bridge :{_webBridge.BoundPort}" : "Bridge Stopped");
 
         ImGui.Spacing();
         ImGui.Separator();
+        ImGui.Spacing();
 
-        // Controls
+        DrawSidebarItem(NavSection.Runner, FontAwesomeIcon.Play, "Runner");
+        DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, "Workflows", badge: workflows.Count.ToString());
+        DrawSidebarItem(NavSection.GameState, FontAwesomeIcon.Gamepad, "Game State");
+        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, "History", badge: _runner.RecentRuns.Count > 0 ? _runner.RecentRuns.Count.ToString() : null);
+        DrawSidebarItem(NavSection.Logs, FontAwesomeIcon.FileAlt, "Logs");
+        DrawSidebarItem(NavSection.Settings, FontAwesomeIcon.SlidersH, "Settings");
+
+        // Anchor quick controls to bottom of sidebar (matching Sinophone's sidebar layout)
         var isRunning = snap.Status is RunStatus.Running or RunStatus.Paused;
-        if (!isRunning)
+        var footerLines = isRunning ? 3f : 2f;
+        var footerHeight = ImGui.GetFrameHeightWithSpacing() * footerLines + 14f;
+        var remaining = ImGui.GetContentRegionAvail().Y - footerHeight;
+        if (remaining > 0f)
+            ImGui.Dummy(new Vector2(0f, remaining));
+
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (isRunning)
         {
-            if (ImGui.Button("Run") && selected is not null)
-                TryStartSelectedWorkflow(selected, workflows);
+            if (UiTheme.DrawDangerButton("Emergency Stop###sideStop", new Vector2(-1f, 0f)))
+                _runner.Stop("Stopped from sidebar Emergency Stop");
+            ImGui.Spacing();
         }
-        else
+
+        if (UiTheme.DrawAccentButton("Open Web Studio###sideWeb", new Vector2(-1f, 0f)))
         {
-            if (snap.Status == RunStatus.Running)
+            if (_webBridge.IsRunning)
             {
-                if (ImGui.Button("Pause")) _runner.Pause();
+                OpenBrowser(_webBridge.EditorUrl);
             }
             else
             {
-                if (ImGui.Button("Resume")) _runner.Resume();
-                ImGui.SameLine();
-                if (ImGui.Button("Step")) _runner.StepOver();
+                RunBackgroundIo(() =>
+                {
+                    _webBridge.Start(_config.WebServerPort);
+                    return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.";
+                }, onSuccessUi: () => OpenBrowser(_webBridge.EditorUrl));
             }
-
-            ImGui.SameLine();
-            if (ImGui.Button("Emergency Stop"))
-                _runner.Stop("Stopped from Runner HUD");
         }
 
-        ImGui.Spacing();
-        ImGui.TextUnformatted($"Status: {snap.Status}  |  Steps: {snap.StepsExecuted}");
-        if (!string.IsNullOrEmpty(snap.ActiveNodeId))
-            ImGui.TextUnformatted($"Active Node: {snap.ActiveNodeId}");
-
-        if (snap.CallStack is { Count: > 1 } callStack)
+        if (ImGui.Button("Copy Studio URL###sideCopy", new Vector2(-1f, 0f)))
         {
-            var chain = string.Join(" -> ", callStack.Select(static f => string.IsNullOrWhiteSpace(f.WorkflowName) ? f.WorkflowId : f.WorkflowName));
-            ImGui.TextWrapped($"Call Depth: {callStack.Count} ({chain})");
+            if (_webBridge.IsRunning)
+            {
+                ImGui.SetClipboardText(_webBridge.EditorUrl);
+                SetFeedback("Copied authenticated Web Studio URL to clipboard.", isError: false);
+            }
+            else
+            {
+                RunBackgroundIo(() =>
+                {
+                    _webBridge.Start(_config.WebServerPort);
+                    return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort} and copied URL.";
+                }, onSuccessUi: () => ImGui.SetClipboardText(_webBridge.EditorUrl));
+            }
         }
 
-        if (!string.IsNullOrEmpty(snap.StatusReason))
-            ImGui.TextWrapped($"Detail: {snap.StatusReason}");
+        ImGui.EndChild();
+    }
 
-        if (_lastValidationErrors.Count > 0)
+    private void DrawSidebarItem(NavSection section, FontAwesomeIcon icon, string label, string? badge = null)
+    {
+        if (UiTheme.DrawSidebarNavItem(IconFont, NavIds[(int)section], icon, label, _selectedSection == section, badge: badge))
+            _selectedSection = section;
+    }
+
+    private void DrawContentArea()
+    {
+        if (!ImGui.BeginChild("###afContent", Vector2.Zero, false))
         {
+            ImGui.EndChild();
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(_uiFeedbackMessage))
+        {
+            UiTheme.DrawAlertBanner(
+                IconFont,
+                _uiFeedbackIsError ? UiTheme.ErrorColor : UiTheme.ActiveGreenColor,
+                _uiFeedbackIsError ? FontAwesomeIcon.ExclamationCircle : FontAwesomeIcon.CheckCircle,
+                _uiFeedbackMessage,
+                "afFeedbackBanner");
             ImGui.Spacing();
-            ImGui.TextColored(new Vector4(1.0f, 0.38f, 0.38f, 1.0f), "Validation Errors:");
-            foreach (var err in _lastValidationErrors)
-                ImGui.TextWrapped($"- {err}");
         }
 
-        if (!string.IsNullOrEmpty(_lastUiNotice))
-            ImGui.TextWrapped(_lastUiNotice);
-
-        ImGui.Spacing();
-        ImGui.TextDisabled("Global Emergency Stop: Ctrl + Shift + Backspace or /af stop");
-    }
-
-    private void DrawHistoryTab()
-    {
-        var runs = _runner.RecentRuns;
-        if (runs.Count == 0)
+        switch (_selectedSection)
         {
-            ImGui.TextDisabled("No completed runs yet.");
-            return;
+            case NavSection.Runner:
+                DrawRunnerSection();
+                break;
+            case NavSection.Workflows:
+                DrawWorkflowsSection();
+                break;
+            case NavSection.GameState:
+                DrawGameStateSection();
+                break;
+            case NavSection.History:
+                DrawHistorySection();
+                break;
+            case NavSection.Logs:
+                DrawLogsSection();
+                break;
+            case NavSection.Settings:
+                DrawSettingsSection();
+                break;
         }
 
-        if (ImGui.BeginChild("##HistoryScroll", new Vector2(0, 0), true))
-        {
-            for (var i = runs.Count - 1; i >= 0; i--)
-            {
-                var run = runs[i];
-                var title = string.IsNullOrWhiteSpace(run.WorkflowName) ? run.WorkflowId : run.WorkflowName;
-                ImGui.TextUnformatted($"{run.StartedAtUtc:HH:mm:ss}  [{run.Status}]  {title}");
-                ImGui.TextDisabled($"Run {run.RunId}  |  Steps: {run.StepsExecuted}  |  Duration: {run.DurationMs:0} ms");
-                if (!string.IsNullOrWhiteSpace(run.StatusReason))
-                    ImGui.TextWrapped($"Reason: {run.StatusReason}");
-
-                if (i > 0)
-                    ImGui.Separator();
-            }
-        }
         ImGui.EndChild();
     }
 
-    private void DrawLogsTab()
+    private void SetFeedback(string message, bool isError)
     {
-        var logs = _runner.RecentLogs;
-        if (ImGui.BeginChild("##LogScroll", new Vector2(0, 0), true))
-        {
-            for (var i = logs.Count - 1; i >= 0; i--)
-            {
-                var l = logs[i];
-                var nodeTag = string.IsNullOrEmpty(l.NodeId) ? string.Empty : $"[{l.NodeId}] ";
-                ImGui.TextWrapped($"{l.TimestampUtc:HH:mm:ss} [{l.Level}] {nodeTag}{l.Message}");
-            }
-        }
-        ImGui.EndChild();
+        _uiFeedbackMessage = message;
+        _uiFeedbackIsError = isError;
     }
 
-    private void DrawSettingsTab()
+    private void PostUi(Action callback)
     {
-        var port = _config.WebServerPort;
-        if (ImGui.InputInt("Loopback Port (1024-65535)", ref port))
-        {
-            _config.WebServerPort = Math.Clamp(port, Configuration.MinWebServerPort, Configuration.MaxWebServerPort);
-            _config.Save();
-        }
+        if (Volatile.Read(ref _disposed) == 0)
+            _uiThreadCallbacks.Enqueue(callback);
+    }
 
-        var autoStart = _config.AutoStartWebServer;
-        if (ImGui.Checkbox("Auto-start local web editor on plugin load", ref autoStart))
+    private void DrainUiCallbacks()
+    {
+        var count = 0;
+        while (count++ < 32 && _uiThreadCallbacks.TryDequeue(out var cb))
         {
-            _config.AutoStartWebServer = autoStart;
-            _config.Save();
-        }
-
-        if (_webBridge.IsRunning)
-        {
-            if (ImGui.Button("Stop Local Web Server"))
-                _webBridge.Stop();
-        }
-        else
-        {
-            if (ImGui.Button("Start Local Web Server"))
-                _webBridge.Start(_config.WebServerPort);
-        }
-
-        ImGui.Separator();
-        ImGui.TextUnformatted("Global Safety Supervisors");
-
-        var abortLogout = _config.AbortOnLogout;
-        if (ImGui.Checkbox("Abort on logout", ref abortLogout))
-        {
-            _config.AbortOnLogout = abortLogout;
-            _config.Save();
-        }
-
-        var pauseDeath = _config.PauseOnDeath;
-        if (ImGui.Checkbox("Pause on death / unconscious", ref pauseDeath))
-        {
-            _config.PauseOnDeath = pauseDeath;
-            _config.Save();
-        }
-
-        var pauseZone = _config.PauseOnZoneChange;
-        if (ImGui.Checkbox("Pause on unexpected zone change", ref pauseZone))
-        {
-            _config.PauseOnZoneChange = pauseZone;
-            _config.Save();
+            try { cb(); }
+            catch (Exception ex) { SetFeedback(ex.Message, isError: true); }
         }
     }
 
-    private void TryStartSelectedWorkflow(WorkflowGraph selected, IReadOnlyList<WorkflowGraph> cachedWorkflows)
+    private void RunBackgroundIo(Func<string> work, Action? onSuccessUi = null)
     {
-        _lastValidationErrors.Clear();
-        _lastUiNotice = null;
-
-        var resolver = new SnapshotWorkflowResolver(cachedWorkflows);
-        var issues = WorkflowValidator.ValidateForRun(selected, _registry, resolver);
-        foreach (var issue in issues)
-        {
-            if (issue.Severity == ValidationSeverity.Error)
-                _lastValidationErrors.Add(issue.Message);
-        }
-
-        if (_lastValidationErrors.Count > 0)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        try
+        _ = Task.Run(() =>
         {
-            var overrides = BuildVariableOverrides(selected);
-            _ = _runner.StartAsync(selected, overrides);
-        }
-        catch (Exception ex)
-        {
-            _lastUiNotice = ex.Message;
-        }
+            try
+            {
+                var msg = work();
+                PostUi(() =>
+                {
+                    SetFeedback(msg, isError: false);
+                    onSuccessUi?.Invoke();
+                });
+            }
+            catch (Exception ex)
+            {
+                PostUi(() => SetFeedback(ex.Message, isError: true));
+            }
+        });
     }
 
-    private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs _) => RequestWorkflowRefresh();
+    private void SaveConfigAsync() => _settingsBridge.SaveConfigAsync();
+
+    private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
+    {
+        _pendingRepoEvents.Enqueue(args);
+        RequestWorkflowRefresh();
+    }
 
     private void RequestWorkflowRefresh()
     {
@@ -372,6 +328,13 @@ public sealed class RunnerHudWindow : Window, IDisposable
                 var result = _repository.ListWithDiagnostics();
                 Volatile.Write(ref _cachedWorkflows, result.Workflows);
                 Volatile.Write(ref _loadErrors, result.Errors);
+
+                // Drain repo change events only after _cachedWorkflows is updated so the editor sees fresh state.
+                while (_pendingRepoEvents.TryDequeue(out var args))
+                {
+                    var captured = args;
+                    PostUi(() => OnEditorObservedRepositoryChange(captured));
+                }
             }
         }
         catch
@@ -404,13 +367,7 @@ public sealed class RunnerHudWindow : Window, IDisposable
         foreach (var (k, def) in wf.Variables)
         {
             if (!_variableInputs.TryGetValue(k, out var text)) continue;
-            dict[k] = def.Type.ToLowerInvariant() switch
-            {
-                "int" when long.TryParse(text, out var l) => WorkflowValue.FromInt(l),
-                "float" or "double" when double.TryParse(text, out var d) => WorkflowValue.FromDouble(d),
-                "bool" when bool.TryParse(text, out var b) => WorkflowValue.FromBool(b),
-                _ => WorkflowValue.FromString(text)
-            };
+            dict[k] = WorkflowGraphEditor.CoerceVariableDefault(text, def.Type);
         }
         return dict;
     }
@@ -424,9 +381,25 @@ public sealed class RunnerHudWindow : Window, IDisposable
         catch (Exception ex)
         {
             ImGui.SetClipboardText(url);
-            _lastUiNotice = $"Could not launch browser automatically ({ex.Message}); URL copied to clipboard.";
+            SetFeedback($"Could not launch browser ({ex.Message}); URL copied to clipboard.", isError: false);
         }
     }
+
+    private static Vector4 StatusColor(RunStatus status) => status switch
+    {
+        RunStatus.Running => UiTheme.ActiveGreenColor,
+        RunStatus.Completed => UiTheme.ActiveGreenColor,
+        RunStatus.Paused => UiTheme.WarningColor,
+        RunStatus.Faulted or RunStatus.Aborted => UiTheme.ErrorColor,
+        _ => UiTheme.MutedTextColor
+    };
+
+    private static Vector4 HealthColor(WorkflowHealthStatus status) => status switch
+    {
+        WorkflowHealthStatus.Valid => UiTheme.ActiveGreenColor,
+        WorkflowHealthStatus.Warnings => UiTheme.WarningColor,
+        _ => UiTheme.ErrorColor
+    };
 
     public void Dispose()
     {
