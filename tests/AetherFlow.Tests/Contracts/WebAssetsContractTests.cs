@@ -1,0 +1,92 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace AetherFlow.Tests;
+
+public sealed class WebAssetsContractTests
+{
+    private static readonly string[] RequiredAssets =
+    [
+        "index.html",
+        "styles.css",
+        "app.js",
+        "graph-store.js"
+    ];
+
+    [Fact]
+    public void RequiredWebAssetsExistOnDisk()
+    {
+        var webDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web");
+        foreach (var asset in RequiredAssets)
+        {
+            var fullPath = Path.Combine(webDir, asset);
+            Assert.True(File.Exists(fullPath), $"Missing required web editor asset: {fullPath}");
+            Assert.True(new FileInfo(fullPath).Length > 0, $"Web editor asset is empty: {fullPath}");
+        }
+    }
+
+    [Fact]
+    public void IndexHtmlLocalScriptAndStylesheetReferencesResolveToDiskAndUseNoCdns()
+    {
+        var webDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web");
+        var html = File.ReadAllText(Path.Combine(webDir, "index.html"));
+
+        // Must never load external CDN scripts or stylesheets
+        Assert.DoesNotContain("http://", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("https://", html, StringComparison.OrdinalIgnoreCase);
+
+        var scriptMatches = Regex.Matches(html, @"<script\b[^>]*\bsrc\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(scriptMatches);
+        foreach (Match m in scriptMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"index.html references missing script '{rel}'.");
+        }
+
+        var linkMatches = Regex.Matches(html, @"<link\b[^>]*\bhref\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(linkMatches);
+        foreach (Match m in linkMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"index.html references missing stylesheet '{rel}'.");
+        }
+
+        Assert.Contains(@"<script type=""module"" src=""/app.js"">", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginCsprojEmbedsAllWebResources()
+    {
+        var csprojPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "AetherFlow.Plugin.csproj");
+        var doc = XDocument.Load(csprojPath);
+        var embedded = doc.Descendants("EmbeddedResource")
+            .Select(e => e.Attribute("Include")?.Value ?? string.Empty)
+            .ToList();
+
+        Assert.Contains(embedded, inc =>
+            inc.Equals(@"Resources\Web\**\*.*", StringComparison.OrdinalIgnoreCase) ||
+            inc.Equals("Resources/Web/**/*.*", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void AppJsImportsGraphStoreAndUsesNoBrowserPromptOrConfirm()
+    {
+        var appJsPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js");
+        var src = File.ReadAllText(appJsPath);
+
+        Assert.Contains("./graph-store.js", src, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?prompt\s*\(", src);
+        Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?confirm\s*\(", src);
+    }
+
+    [Fact]
+    public void CiWorkflowEnforcesMinimumTestFloorAndNodeJsChecks()
+    {
+        var ciPath = RepoPaths.PathFromRoot(".github", "workflows", "ci.yml");
+        var yml = File.ReadAllText(ciPath);
+
+        Assert.Contains("MINIMUM_VALIDATION_TESTS", yml, StringComparison.Ordinal);
+        Assert.Contains("node --check", yml, StringComparison.Ordinal);
+        Assert.Contains("node --test", yml, StringComparison.Ordinal);
+    }
+}
