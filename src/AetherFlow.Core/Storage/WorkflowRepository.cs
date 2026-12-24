@@ -56,6 +56,12 @@ public sealed class WorkflowRepository : IWorkflowResolver
                         continue;
                     }
 
+                    if (wf.UpdatedAtUtc is null)
+                    {
+                        var lastWrite = File.GetLastWriteTimeUtc(file);
+                        wf = wf with { UpdatedAtUtc = new DateTimeOffset(DateTime.SpecifyKind(lastWrite, DateTimeKind.Utc)) };
+                    }
+
                     list.Add(wf);
                 }
                 catch (Exception ex)
@@ -88,8 +94,9 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
-        var path = GetSafePath(workflow.Id);
-        var json = WorkflowJson.Serialize(workflow);
+        var stamped = workflow with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var path = GetSafePath(stamped.Id);
+        var json = WorkflowJson.Serialize(stamped);
 
         lock (_lock)
         {
@@ -97,7 +104,50 @@ public sealed class WorkflowRepository : IWorkflowResolver
             WriteAtomicLocked(path, json);
         }
 
-        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, workflow.Id));
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
+    }
+
+    public WorkflowGraph Duplicate(string sourceId, string? newId = null, string? newName = null)
+    {
+        var existing = Get(sourceId)
+            ?? throw new InvalidOperationException($"Workflow '{sourceId}' not found.");
+
+        var allIds = ListAll().Select(static w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var targetId = !string.IsNullOrWhiteSpace(newId)
+            ? newId.Trim()
+            : WorkflowGraphEditor.SlugifyId($"{existing.Id}-copy", allIds);
+
+        if (!WorkflowGraph.IsValidId(targetId))
+            throw new InvalidOperationException($"Invalid duplicate workflow id '{targetId}'.");
+        if (allIds.Contains(targetId))
+            throw new InvalidOperationException($"Workflow '{targetId}' already exists.");
+
+        var copy = WorkflowGraphEditor.Clone(existing) with
+        {
+            Id = targetId,
+            Name = string.IsNullOrWhiteSpace(newName) ? $"{existing.Name} (Copy)" : newName.Trim(),
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        };
+
+        Save(copy);
+        return copy;
+    }
+
+    public WorkflowGraph ImportJson(string json, bool overwrite = false)
+    {
+        var existingIds = overwrite ? null : ListAll().Select(static w => w.Id);
+        var result = WorkflowGraphEditor.ImportFromJson(json, existingIds: existingIds, overwrite: overwrite);
+        if (!result.Success || result.Workflow is null)
+            throw new InvalidOperationException(result.Error ?? "Failed to import workflow JSON.");
+
+        Save(result.Workflow);
+        return Get(result.Workflow.Id) ?? result.Workflow;
+    }
+
+    public string ExportJson(string id)
+    {
+        var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
+        return WorkflowJson.Serialize(wf);
     }
 
     public WorkflowGraph Rename(string oldId, string newId, string? newName = null)
@@ -125,7 +175,8 @@ public sealed class WorkflowRepository : IWorkflowResolver
             updated = existing with
             {
                 Id = newId,
-                Name = string.IsNullOrWhiteSpace(newName) ? existing.Name : newName
+                Name = string.IsNullOrWhiteSpace(newName) ? existing.Name : newName,
+                UpdatedAtUtc = DateTimeOffset.UtcNow
             };
 
             var errors = WorkflowValidator.ValidateForSave(updated)
@@ -266,7 +317,18 @@ public sealed class WorkflowRepository : IWorkflowResolver
             new WorkflowEdge { Id = "e2", FromNode = "n_while", FromPort = "exec.body", ToNode = "n_npc", ToPort = "exec.in" },
             new WorkflowEdge { Id = "e3", FromNode = "n_npc", FromPort = "exec.out", ToNode = "n_handover", ToPort = "exec.in" },
             new WorkflowEdge { Id = "e4", FromNode = "n_handover", FromPort = "exec.out", ToNode = "n_complete", ToPort = "exec.in" },
-            new WorkflowEdge { Id = "e5", FromNode = "n_complete", FromPort = "exec.out", ToNode = "n_while", ToPort = "exec.in" },
+            new WorkflowEdge
+            {
+                Id = "e5",
+                FromNode = "n_complete",
+                FromPort = "exec.out",
+                ToNode = "n_while",
+                ToPort = "exec.in",
+                Routing = "step",
+                LoopSide = "top",
+                AboveNodes = true,
+                Label = "Next Iteration"
+            },
             new WorkflowEdge { Id = "e6", FromNode = "n_npc", FromPort = "exec.error", ToNode = "n_recover", ToPort = "exec.in" },
             new WorkflowEdge { Id = "e7", FromNode = "n_while", FromPort = "exec.done", ToNode = "n_done", ToPort = "exec.in" }
         ]

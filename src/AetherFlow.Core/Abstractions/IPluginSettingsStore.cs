@@ -1,0 +1,201 @@
+namespace AetherFlow.Core.Abstractions;
+
+/// <summary>
+/// Unified snapshot of plugin host and studio settings synchronized across
+/// the in-game ImGui UI and the embedded Web Studio over JSON-RPC.
+/// </summary>
+public sealed record PluginSettingsSnapshot
+{
+    public const int DefaultWebServerPort = 38412;
+    public const int MinWebServerPort = 1024;
+    public const int MaxWebServerPort = 65535;
+    public const int MinDefaultTimeoutMs = 0;
+    public const int MaxDefaultTimeoutMs = 300_000;
+    public const int MaxDefaultRetries = 20;
+
+    public int WebServerPort { get; init; } = DefaultWebServerPort;
+    public bool AutoStartWebServer { get; init; } = true;
+    public bool AbortOnLogout { get; init; } = true;
+    public bool PauseOnDeath { get; init; } = true;
+    public bool PauseOnZoneChange { get; init; } = true;
+    public string EmergencyStopHotkey { get; init; } = "Ctrl+Shift+Backspace";
+    public int DefaultNodeTimeoutMs { get; init; } = 10_000;
+    public int DefaultMaxRetries { get; init; } = 0;
+    public string Theme { get; init; } = "dark";
+    public string DefaultEdgeStyle { get; init; } = "bezier";
+    public bool FloatLoopEdgesAboveNodes { get; init; } = true;
+    public bool ShowEdgeArrows { get; init; } = true;
+    public bool SnapToGrid { get; init; } = false;
+    public bool AutoFitOnOpen { get; init; } = true;
+    public string LogLevel { get; init; } = "INFO";
+    public string SessionLogPath { get; init; } = string.Empty;
+
+    public static PluginSettingsSnapshot Default { get; } = new();
+
+    public static PluginSettingsSnapshot Normalize(PluginSettingsSnapshot raw)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+
+        var port = raw.WebServerPort == 0
+            ? DefaultWebServerPort
+            : Math.Clamp(raw.WebServerPort, MinWebServerPort, MaxWebServerPort);
+
+        var timeout = Math.Clamp(raw.DefaultNodeTimeoutMs, MinDefaultTimeoutMs, MaxDefaultTimeoutMs);
+        var retries = Math.Clamp(raw.DefaultMaxRetries, 0, MaxDefaultRetries);
+
+        var theme = string.Equals(raw.Theme, "light", StringComparison.OrdinalIgnoreCase)
+            ? "light"
+            : "dark";
+
+        var edgeStyle = raw.DefaultEdgeStyle?.Trim().ToLowerInvariant() switch
+        {
+            "step" => "step",
+            "straight" => "straight",
+            _ => "bezier"
+        };
+
+        var logLevel = raw.LogLevel?.Trim().ToUpperInvariant() switch
+        {
+            "DEBUG" => "DEBUG",
+            "WARN" => "WARN",
+            _ => "INFO"
+        };
+
+        var hotkey = string.IsNullOrWhiteSpace(raw.EmergencyStopHotkey)
+            ? "Ctrl+Shift+Backspace"
+            : raw.EmergencyStopHotkey.Trim();
+
+        return raw with
+        {
+            WebServerPort = port,
+            DefaultNodeTimeoutMs = timeout,
+            DefaultMaxRetries = retries,
+            Theme = theme,
+            DefaultEdgeStyle = edgeStyle,
+            LogLevel = logLevel,
+            EmergencyStopHotkey = hotkey,
+            SessionLogPath = raw.SessionLogPath ?? string.Empty
+        };
+    }
+}
+
+/// <summary>
+/// Partial settings patch accepted over WebSocket JSON-RPC (`settings.update`).
+/// Null properties keep their current values.
+/// </summary>
+public sealed record PluginSettingsUpdate
+{
+    public int? WebServerPort { get; init; }
+    public bool? AutoStartWebServer { get; init; }
+    public bool? AbortOnLogout { get; init; }
+    public bool? PauseOnDeath { get; init; }
+    public bool? PauseOnZoneChange { get; init; }
+    public int? DefaultNodeTimeoutMs { get; init; }
+    public int? DefaultMaxRetries { get; init; }
+    public string? Theme { get; init; }
+    public string? DefaultEdgeStyle { get; init; }
+    public bool? FloatLoopEdgesAboveNodes { get; init; }
+    public bool? ShowEdgeArrows { get; init; }
+    public bool? SnapToGrid { get; init; }
+    public bool? AutoFitOnOpen { get; init; }
+    public string? LogLevel { get; init; }
+
+    public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+
+        return PluginSettingsSnapshot.Normalize(current with
+        {
+            WebServerPort = WebServerPort ?? current.WebServerPort,
+            AutoStartWebServer = AutoStartWebServer ?? current.AutoStartWebServer,
+            AbortOnLogout = AbortOnLogout ?? current.AbortOnLogout,
+            PauseOnDeath = PauseOnDeath ?? current.PauseOnDeath,
+            PauseOnZoneChange = PauseOnZoneChange ?? current.PauseOnZoneChange,
+            DefaultNodeTimeoutMs = DefaultNodeTimeoutMs ?? current.DefaultNodeTimeoutMs,
+            DefaultMaxRetries = DefaultMaxRetries ?? current.DefaultMaxRetries,
+            Theme = Theme ?? current.Theme,
+            DefaultEdgeStyle = DefaultEdgeStyle ?? current.DefaultEdgeStyle,
+            FloatLoopEdgesAboveNodes = FloatLoopEdgesAboveNodes ?? current.FloatLoopEdgesAboveNodes,
+            ShowEdgeArrows = ShowEdgeArrows ?? current.ShowEdgeArrows,
+            SnapToGrid = SnapToGrid ?? current.SnapToGrid,
+            AutoFitOnOpen = AutoFitOnOpen ?? current.AutoFitOnOpen,
+            LogLevel = LogLevel ?? current.LogLevel
+        });
+    }
+}
+
+/// <summary>
+/// Abstracts reading and mutating persistent plugin settings so both LocalWebBridge
+/// and the in-game ImGui UI stay synchronized without pulling Dalamud into Core.
+/// </summary>
+public interface IPluginSettingsStore
+{
+    event Action<PluginSettingsSnapshot>? SettingsChanged;
+
+    PluginSettingsSnapshot GetSettings();
+
+    PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update);
+
+    PluginSettingsSnapshot ResetSettings();
+}
+
+/// <summary>
+/// Thread-safe in-memory settings store used by offline tests and standalone Core hosts.
+/// </summary>
+public sealed class InMemoryPluginSettingsStore : IPluginSettingsStore
+{
+    private readonly object _gate = new();
+    private PluginSettingsSnapshot _current;
+
+    public InMemoryPluginSettingsStore(PluginSettingsSnapshot? initial = null)
+    {
+        _current = PluginSettingsSnapshot.Normalize(initial ?? PluginSettingsSnapshot.Default);
+    }
+
+    public event Action<PluginSettingsSnapshot>? SettingsChanged;
+
+    public PluginSettingsSnapshot GetSettings()
+    {
+        lock (_gate)
+            return _current;
+    }
+
+    public PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        PluginSettingsSnapshot next;
+        lock (_gate)
+        {
+            next = update.ApplyTo(_current);
+            _current = next;
+        }
+
+        RaiseChanged(next);
+        return next;
+    }
+
+    public PluginSettingsSnapshot ResetSettings()
+    {
+        PluginSettingsSnapshot next;
+        lock (_gate)
+        {
+            next = PluginSettingsSnapshot.Default with { SessionLogPath = _current.SessionLogPath };
+            _current = next;
+        }
+
+        RaiseChanged(next);
+        return next;
+    }
+
+    private void RaiseChanged(PluginSettingsSnapshot snapshot)
+    {
+        var handlers = SettingsChanged;
+        if (handlers is null) return;
+
+        foreach (var d in handlers.GetInvocationList())
+        {
+            try { ((Action<PluginSettingsSnapshot>)d)(snapshot); }
+            catch { /* Isolate listener errors from settings updates. */ }
+        }
+    }
+}

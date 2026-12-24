@@ -34,6 +34,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ECommonsGameGateway _gateway;
     private readonly WorkflowRunner _runner;
     private readonly GlobalSafetySupervisor _supervisor;
+    private readonly PluginSettingsBridge _settingsBridge;
     private readonly LocalWebBridge _webBridge;
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
@@ -61,7 +62,8 @@ public sealed class Plugin : IDalamudPlugin
         _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle);
         _runner = new WorkflowRunner(_registry, _gateway, workflowResolver: _repository);
         _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
-        _webBridge = new LocalWebBridge(_runner, _repository, _registry, _gateway, ResolveWebAsset);
+        _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
+        _webBridge = new LocalWebBridge(_runner, _repository, _registry, _gateway, ResolveWebAsset, _settingsBridge);
 
         if (_config.AutoStartWebServer)
         {

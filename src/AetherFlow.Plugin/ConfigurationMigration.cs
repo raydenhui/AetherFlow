@@ -42,6 +42,53 @@ public static class ConfigurationMigration
             changed = true;
         }
 
+        var normalizedTimeout = Math.Clamp(config.DefaultNodeTimeoutMs, 0, 300_000);
+        if (config.DefaultNodeTimeoutMs != normalizedTimeout)
+        {
+            config.DefaultNodeTimeoutMs = normalizedTimeout;
+            changed = true;
+        }
+
+        var normalizedRetries = Math.Clamp(config.DefaultMaxRetries, 0, 20);
+        if (config.DefaultMaxRetries != normalizedRetries)
+        {
+            config.DefaultMaxRetries = normalizedRetries;
+            changed = true;
+        }
+
+        var normalizedTheme = string.Equals(config.StudioTheme, "light", StringComparison.OrdinalIgnoreCase)
+            ? "light"
+            : "dark";
+        if (!string.Equals(config.StudioTheme, normalizedTheme, StringComparison.Ordinal))
+        {
+            config.StudioTheme = normalizedTheme;
+            changed = true;
+        }
+
+        var normalizedEdge = config.DefaultEdgeStyle?.Trim().ToLowerInvariant() switch
+        {
+            "step" => "step",
+            "straight" => "straight",
+            _ => "bezier"
+        };
+        if (!string.Equals(config.DefaultEdgeStyle, normalizedEdge, StringComparison.Ordinal))
+        {
+            config.DefaultEdgeStyle = normalizedEdge;
+            changed = true;
+        }
+
+        var normalizedLogLevel = config.LogLevel?.Trim().ToUpperInvariant() switch
+        {
+            "DEBUG" => "DEBUG",
+            "WARN" => "WARN",
+            _ => "INFO"
+        };
+        if (!string.Equals(config.LogLevel, normalizedLogLevel, StringComparison.Ordinal))
+        {
+            config.LogLevel = normalizedLogLevel;
+            changed = true;
+        }
+
         return changed;
     }
 }

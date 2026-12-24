@@ -1,0 +1,135 @@
+using System.Text.RegularExpressions;
+
+namespace AetherFlow.Tests;
+
+public sealed class WebUiContractTests
+{
+    [Fact]
+    public void IndexHtml_ContainsAllRedesignedStudioViewsAndPanels()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+
+        string[] requiredIds =
+        [
+            "view-dashboard",
+            "view-editor",
+            "dash-wf-list",
+            "dash-stat-strip",
+            "edge-layer",
+            "edge-overlay-layer",
+            "node-layer",
+            "left-dock",
+            "pane-nodes",
+            "pane-vars",
+            "pane-game",
+            "console-drawer",
+            "console-logs-pane",
+            "console-val-pane",
+            "console-history-pane",
+            "edge-customizer",
+            "inspector-drawer",
+            "context-menu",
+            "studio-backdrop",
+            "settings-backdrop",
+            "dialog-backdrop",
+            "toast-stack"
+        ];
+
+        foreach (var id in requiredIds)
+        {
+            Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void StylesCss_DefinesDarkAndLightThemesWithoutExternalCdnUrls()
+    {
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains(":root", css, StringComparison.Ordinal);
+        Assert.Contains("[data-theme=\"light\"]", css, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"@import\s+(?:url\()?['""]?https?://", css);
+        Assert.DoesNotMatch(@"url\(\s*['""]?https?://", css);
+    }
+
+    [Fact]
+    public void GraphStoreJs_HasZeroDomOrBrowserGlobalReferences()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+
+        Assert.DoesNotMatch(@"\bdocument\.", js);
+        Assert.DoesNotMatch(@"\bwindow\.", js);
+        Assert.DoesNotMatch(@"\blocalStorage\b", js);
+        Assert.DoesNotMatch(@"\bHTMLElement\b", js);
+    }
+
+    [Fact]
+    public void AppJs_WiresAllCriticalBridgeRpcMethodsAndPushEvents()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        string[] requiredRpcs =
+        [
+            "registry.getNodeSchemas",
+            "workflow.list",
+            "workflow.get",
+            "workflow.save",
+            "workflow.rename",
+            "workflow.duplicate",
+            "workflow.delete",
+            "workflow.import",
+            "workflow.export",
+            "workflow.validate",
+            "run.start",
+            "run.pause",
+            "run.resume",
+            "run.step",
+            "run.stop",
+            "run.logs",
+            "run.history",
+            "run.testNode",
+            "logs.clear",
+            "debug.setBreakpoints",
+            "capture.targetNpc",
+            "capture.openAddons",
+            "game.status",
+            "settings.get",
+            "settings.update",
+            "settings.reset"
+        ];
+
+        foreach (var method in requiredRpcs)
+        {
+            Assert.Contains($"'{method}'", js, StringComparison.Ordinal);
+        }
+
+        string[] requiredPushEvents =
+        [
+            "run.state",
+            "run.log",
+            "game.status",
+            "registry.changed",
+            "workflow.changed",
+            "settings.changed"
+        ];
+
+        foreach (var evt in requiredPushEvents)
+        {
+            Assert.Contains($"'{evt}'", js, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
+    {
+        var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
+        Assert.True(File.Exists(docPath), "Missing docs/web-editor.md");
+        var md = File.ReadAllText(docPath);
+
+        Assert.Contains("Design Philosophy", md, StringComparison.Ordinal);
+        Assert.Contains("Website Architecture", md, StringComparison.Ordinal);
+        Assert.Contains("graph-store.js", md, StringComparison.Ordinal);
+        Assert.Contains("LocalWebBridge", md, StringComparison.Ordinal);
+        Assert.Contains("computeTidyLayout", md, StringComparison.Ordinal);
+    }
+}

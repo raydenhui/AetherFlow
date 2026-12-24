@@ -35,11 +35,21 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
       "fromNode": "n_start",
       "fromPort": "exec.out",
       "toNode": "n_while",
-      "toPort": "exec.in"
+      "toPort": "exec.in",
+      "routing": "step",
+      "loopSide": "top",
+      "aboveNodes": true,
+      "color": "#8b5cf6",
+      "label": "Next Iteration",
+      "bend": { "x": 420, "y": 40 }
     }
   ]
 }
 ```
+
+### Optional Metadata Fields
+- **`WorkflowGraph.updatedAtUtc`:** Optional UTC timestamp stamped automatically on save and rename for dashboard sorting.
+- **`WorkflowEdge` visual options:** `routing` (`"bezier"` | `"step"` | `"straight"`), `loopSide` (`"top"` | `"bottom"`), `aboveNodes` (`bool`), `color` (hex CSS color), `label` (wire badge text), and `bend` (`{ x, y }` manual handle point). All visual fields are optional, ignored by `WorkflowRunner`, and omitted from JSON when `null` for full backward compatibility with schema v1 files.
 
 ### Validation Rules (`WorkflowValidator`)
 - `schemaVersion` must be `1`.

@@ -31,6 +31,12 @@ public sealed record WorkflowEdge
     public required string FromPort { get; init; }
     public required string ToNode { get; init; }
     public required string ToPort { get; init; }
+    public string? Routing { get; init; }
+    public string? LoopSide { get; init; }
+    public bool? AboveNodes { get; init; }
+    public string? Color { get; init; }
+    public string? Label { get; init; }
+    public NodePosition? Bend { get; init; }
 }
 
 public sealed partial record WorkflowGraph
@@ -41,6 +47,7 @@ public sealed partial record WorkflowGraph
     public required string Id { get; init; }
     public required string Name { get; init; }
     public string Description { get; init; } = string.Empty;
+    public DateTimeOffset? UpdatedAtUtc { get; init; }
     public List<string> RequiredPacks { get; init; } = ["core.builtin"];
     public Dictionary<string, WorkflowVariable> Variables { get; init; } = new(StringComparer.Ordinal);
     public List<WorkflowNode> Nodes { get; init; } = [];

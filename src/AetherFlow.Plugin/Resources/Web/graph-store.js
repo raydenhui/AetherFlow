@@ -1,13 +1,15 @@
 /**
  * Pure, zero-dependency ES module managing workflow graph state, bounded undo/redo
- * history, copy/paste/duplicate, typed variable CRUD, Ghost Node port inference,
- * config value coercion, and canvas fit-view math.
+ * history, copy/paste/duplicate, typed variable CRUD, wire customization, Ghost Node
+ * port inference, config value coercion, DFS cycle back-edge detection, edge routing
+ * geometry, collision-free Tidy layout, dashboard filtering/sorting, and fit-view math.
  *
  * Intentionally free of any DOM or browser globals so it runs identically in
  * browsers (<script type="module">) and offline `node --test` suites.
  */
 
 const VALID_VAR_TYPES = new Set(['string', 'int', 'float', 'bool']);
+const VALID_ROUTINGS = new Set(['bezier', 'step', 'straight']);
 const OUTPUT_ONLY_PORTS = new Set([
   'exec.out',
   'exec.true',
@@ -27,10 +29,40 @@ const PORT_LABELS = {
   'exec.error': 'OnError'
 };
 
-const DEFAULT_NODE_WIDTH = 215;
-const DEFAULT_NODE_HEIGHT = 110;
+const PORT_RANK = {
+  'exec.out': 0,
+  'exec.body': 0,
+  'exec.true': 0,
+  'exec.false': 1,
+  'exec.done': 1,
+  'exec.error': 2
+};
+
+const DEFAULT_NODE_WIDTH = 284;
+const DEFAULT_START_WIDTH = 210;
+const DEFAULT_NODE_HEIGHT = 180;
+const DEFAULT_START_HEIGHT = 128;
 const MIN_ZOOM = 0.35;
 const MAX_FIT_ZOOM = 1.0;
+
+export const DEFAULT_STUDIO_SETTINGS = {
+  webServerPort: 38412,
+  autoStartWebServer: true,
+  abortOnLogout: true,
+  pauseOnDeath: true,
+  pauseOnZoneChange: true,
+  emergencyStopHotkey: 'Ctrl+Shift+Backspace',
+  defaultNodeTimeoutMs: 10000,
+  defaultMaxRetries: 0,
+  theme: 'dark',
+  defaultEdgeStyle: 'bezier',
+  floatLoopEdgesAboveNodes: true,
+  showEdgeArrows: true,
+  snapToGrid: false,
+  autoFitOnOpen: true,
+  logLevel: 'INFO',
+  sessionLogPath: ''
+};
 
 function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -97,6 +129,71 @@ function normalizeOffset(offset) {
   const dx = offset && Number.isFinite(offset.x) ? Math.round(offset.x) : 40;
   const dy = offset && Number.isFinite(offset.y) ? Math.round(offset.y) : 40;
   return { x: dx, y: dy };
+}
+
+function defaultMeasureNode(node) {
+  const isStart = node && node.type === 'core.start';
+  const w = Number.isFinite(node && node.width) && node.width > 0
+    ? node.width
+    : (isStart ? DEFAULT_START_WIDTH : DEFAULT_NODE_WIDTH);
+  const h = Number.isFinite(node && node.height) && node.height > 0
+    ? node.height
+    : (isStart ? DEFAULT_START_HEIGHT : DEFAULT_NODE_HEIGHT);
+  return { w, h };
+}
+
+/**
+ * Convert a free-form workflow name into a valid safe ID matching `^[a-zA-Z0-9_-]{1,64}$`.
+ */
+export function slugifyWorkflowId(name, fallbackTimestamp = null) {
+  const slug = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  if (slug) return slug;
+  const stamp = Number.isFinite(fallbackTimestamp) ? Math.trunc(fallbackTimestamp) : Date.now();
+  return `wf-${stamp}`;
+}
+
+/**
+ * Normalize plugin & studio settings received from server or user drafts.
+ */
+export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
+  const merged = { ...base, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const port = Number.isFinite(Number(merged.webServerPort))
+    ? Math.min(65535, Math.max(1024, Math.trunc(Number(merged.webServerPort))))
+    : base.webServerPort;
+  const timeout = Number.isFinite(Number(merged.defaultNodeTimeoutMs))
+    ? Math.min(300000, Math.max(0, Math.trunc(Number(merged.defaultNodeTimeoutMs))))
+    : base.defaultNodeTimeoutMs;
+  const retries = Number.isFinite(Number(merged.defaultMaxRetries))
+    ? Math.min(20, Math.max(0, Math.trunc(Number(merged.defaultMaxRetries))))
+    : base.defaultMaxRetries;
+  const theme = String(merged.theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
+  const rawStyle = String(merged.defaultEdgeStyle || '').toLowerCase();
+  const defaultEdgeStyle = VALID_ROUTINGS.has(rawStyle) ? rawStyle : 'bezier';
+  const rawLog = String(merged.logLevel || '').toUpperCase();
+  const logLevel = rawLog === 'DEBUG' || rawLog === 'WARN' ? rawLog : 'INFO';
+
+  return {
+    webServerPort: port,
+    autoStartWebServer: Boolean(merged.autoStartWebServer),
+    abortOnLogout: Boolean(merged.abortOnLogout),
+    pauseOnDeath: Boolean(merged.pauseOnDeath),
+    pauseOnZoneChange: Boolean(merged.pauseOnZoneChange),
+    emergencyStopHotkey: String(merged.emergencyStopHotkey || 'Ctrl+Shift+Backspace'),
+    defaultNodeTimeoutMs: timeout,
+    defaultMaxRetries: retries,
+    theme,
+    defaultEdgeStyle,
+    floatLoopEdgesAboveNodes: Boolean(merged.floatLoopEdgesAboveNodes),
+    showEdgeArrows: Boolean(merged.showEdgeArrows),
+    snapToGrid: Boolean(merged.snapToGrid),
+    autoFitOnOpen: Boolean(merged.autoFitOnOpen),
+    logLevel,
+    sessionLogPath: String(merged.sessionLogPath || '')
+  };
 }
 
 /**
@@ -211,8 +308,8 @@ export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 6
     const pos = node && node.position ? node.position : { x: 0, y: 0 };
     const nx = Number.isFinite(pos.x) ? pos.x : 0;
     const ny = Number.isFinite(pos.y) ? pos.y : 0;
-    const nw = Number.isFinite(node && node.width) && node.width > 0 ? node.width : DEFAULT_NODE_WIDTH;
-    const nh = Number.isFinite(node && node.height) && node.height > 0 ? node.height : DEFAULT_NODE_HEIGHT;
+    const nw = Number.isFinite(node && node.width) && node.width > 0 ? node.width : 215;
+    const nh = Number.isFinite(node && node.height) && node.height > 0 ? node.height : 110;
 
     if (nx < minX) minX = nx;
     if (ny < minY) minY = ny;
@@ -233,6 +330,529 @@ export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 6
   const y = Math.round((viewportHeight - graphH * zoom) / 2 - minY * zoom);
 
   return { x, y, zoom };
+}
+
+/**
+ * Detect true cycle back-edges via deterministic DFS starting at core.start.
+ * Shared by wire loop routing and collision-free Tidy layout.
+ */
+export function computeBackEdgeIds(workflow) {
+  const backIds = new Set();
+  if (!workflow || !Array.isArray(workflow.nodes) || !Array.isArray(workflow.edges) || workflow.nodes.length === 0) {
+    return backIds;
+  }
+
+  const nodeMap = new Map(workflow.nodes.map(n => [n.id, n]));
+  const outEdges = new Map(workflow.nodes.map(n => [n.id, []]));
+  for (const e of workflow.edges) {
+    if (e && outEdges.has(e.fromNode) && nodeMap.has(e.toNode)) {
+      outEdges.get(e.fromNode).push(e);
+    }
+  }
+  for (const list of outEdges.values()) {
+    list.sort((a, b) => (PORT_RANK[a.fromPort] ?? 1) - (PORT_RANK[b.fromPort] ?? 1));
+  }
+
+  const visited = new Set();
+  const onStack = new Set();
+
+  function dfs(id) {
+    visited.add(id);
+    onStack.add(id);
+    for (const e of outEdges.get(id) || []) {
+      if (onStack.has(e.toNode)) {
+        backIds.add(e.id);
+      } else if (!visited.has(e.toNode)) {
+        dfs(e.toNode);
+      }
+    }
+    onStack.delete(id);
+  }
+
+  const startNode = workflow.nodes.find(n => n.type === 'core.start') || workflow.nodes[0];
+  dfs(startNode.id);
+  for (const n of workflow.nodes) {
+    if (!visited.has(n.id)) dfs(n.id);
+  }
+  return backIds;
+}
+
+/**
+ * Build a smooth rounded orthogonal SVG path from polyline points.
+ */
+export function buildRoundedOrthogonalPath(pts, radius = 14) {
+  if (!Array.isArray(pts) || pts.length < 2) return '';
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    const next = pts[i + 1];
+    const v1x = cur.x - prev.x;
+    const v1y = cur.y - prev.y;
+    const v2x = next.x - cur.x;
+    const v2y = next.y - cur.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 0.5 || l2 < 0.5) {
+      d += ` L ${cur.x} ${cur.y}`;
+      continue;
+    }
+    const r = Math.min(radius, l1 / 2, l2 / 2);
+    const p1x = cur.x - (v1x / l1) * r;
+    const p1y = cur.y - (v1y / l1) * r;
+    const p2x = cur.x + (v2x / l2) * r;
+    const p2y = cur.y + (v2y / l2) * r;
+    d += ` L ${p1x} ${p1y} Q ${cur.x} ${cur.y} ${p2x} ${p2y}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x} ${last.y}`;
+  return d;
+}
+
+/**
+ * Compute loop clearance Y channel above or below intervening nodes.
+ */
+export function getLoopClearanceY(a, b, workflow, side = 'top', measureFn = defaultMeasureNode) {
+  let minTop = Math.min(a.y, b.y) - 90;
+  let maxBot = Math.max(a.y, b.y) + 90;
+  if (workflow && Array.isArray(workflow.nodes)) {
+    const leftBound = Math.min(a.x, b.x) - 55;
+    const rightBound = Math.max(a.x, b.x) + 55;
+    for (const n of workflow.nodes) {
+      const { w, h } = measureFn(n);
+      const pos = n.position || { x: 0, y: 0 };
+      if (pos.x + w >= leftBound && pos.x <= rightBound) {
+        minTop = Math.min(minTop, pos.y);
+        maxBot = Math.max(maxBot, pos.y + h);
+      }
+    }
+  }
+  return side === 'bottom' ? maxBot + 56 : minTop - 56;
+}
+
+/**
+ * Determine whether an edge is pinned above nodes (accounting for global loop-float preference).
+ */
+export function isEdgePinnedAbove(edge, isLoopBack, floatLoopEdgesAboveNodes = true) {
+  if (edge && edge.aboveNodes === true) return true;
+  if (edge && edge.aboveNodes === false) return false;
+  return Boolean(isLoopBack && floatLoopEdgesAboveNodes);
+}
+
+/**
+ * Compute SVG path `d` and midpoint/bend-handle coordinates `(hx, hy, mx, my)` for any wire.
+ */
+export function computeEdgeGeometry(rawA, rawB, edge, workflow, options = {}) {
+  const backEdgeIds = options.backEdgeIds || computeBackEdgeIds(workflow);
+  const defaultEdgeStyle = VALID_ROUTINGS.has(options.defaultEdgeStyle) ? options.defaultEdgeStyle : 'bezier';
+  const measureFn = typeof options.measureFn === 'function' ? options.measureFn : defaultMeasureNode;
+
+  const isLoopBack = Boolean(edge && backEdgeIds.has(edge.id));
+  const routing = (edge && edge.routing && VALID_ROUTINGS.has(edge.routing)) ? edge.routing : defaultEdgeStyle;
+  const loopSide = (edge && edge.loopSide === 'bottom') ? 'bottom' : 'top';
+  const bend = edge && edge.bend && Number.isFinite(edge.bend.x) && Number.isFinite(edge.bend.y) ? edge.bend : null;
+
+  const PORT_OUT_PAD = 6.5;
+  const PORT_IN_PAD = 8.5;
+  const a = { x: rawA.x + PORT_OUT_PAD, y: rawA.y };
+  const b = { x: rawB.x - PORT_IN_PAD, y: rawB.y };
+  const isHorizReversed = b.x < a.x + 12;
+
+  if (routing === 'straight') {
+    if (bend) {
+      const pullAlong = (fromPt, toPt, pad) => {
+        const dx = toPt.x - fromPt.x;
+        const dy = toPt.y - fromPt.y;
+        const len = Math.hypot(dx, dy);
+        return len > pad * 2.5 ? { x: toPt.x - (dx / len) * pad, y: toPt.y - (dy / len) * pad } : toPt;
+      };
+      const sA = pullAlong(bend, rawA, PORT_OUT_PAD);
+      const sB = pullAlong(bend, rawB, PORT_IN_PAD);
+      return { d: `M ${sA.x} ${sA.y} L ${bend.x} ${bend.y} L ${sB.x} ${sB.y}`, hx: bend.x, hy: bend.y, mx: bend.x, my: bend.y, isLoopBack };
+    }
+    if (isLoopBack) {
+      const channelY = getLoopClearanceY(rawA, rawB, workflow, loopSide, measureFn);
+      const padX = 28;
+      const d = `M ${a.x} ${a.y} L ${a.x + padX} ${channelY} L ${b.x - padX} ${channelY} L ${b.x} ${b.y}`;
+      const mx = (a.x + b.x) / 2;
+      return { d, hx: mx, hy: channelY, mx, my: channelY, isLoopBack: true };
+    }
+    const dx = rawB.x - rawA.x;
+    const dy = rawB.y - rawA.y;
+    const dist = Math.hypot(dx, dy);
+    const sA = dist > 22 ? { x: rawA.x + (dx / dist) * PORT_OUT_PAD, y: rawA.y + (dy / dist) * PORT_OUT_PAD } : rawA;
+    const sB = dist > 22 ? { x: rawB.x - (dx / dist) * PORT_IN_PAD, y: rawB.y - (dy / dist) * PORT_IN_PAD } : rawB;
+    const mx = (sA.x + sB.x) / 2;
+    const my = (sA.y + sB.y) / 2;
+    return { d: `M ${sA.x} ${sA.y} L ${sB.x} ${sB.y}`, hx: mx, hy: my, mx, my, isLoopBack: false };
+  }
+
+  if (routing === 'step') {
+    if (isLoopBack) {
+      const padX = 32;
+      const channelY = bend ? bend.y : getLoopClearanceY(rawA, rawB, workflow, loopSide, measureFn);
+      const x1 = a.x + padX;
+      const x2 = b.x - padX;
+      const pts = [
+        { x: a.x, y: a.y },
+        { x: x1, y: a.y },
+        { x: x1, y: channelY },
+        { x: x2, y: channelY },
+        { x: x2, y: b.y },
+        { x: b.x, y: b.y }
+      ];
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const hx = bend
+        ? (maxX - minX >= 36 ? Math.max(minX + 18, Math.min(maxX - 18, bend.x)) : (x1 + x2) / 2)
+        : (x1 + x2) / 2;
+      return { d: buildRoundedOrthogonalPath(pts, 16), hx, hy: channelY, mx: hx, my: channelY, isLoopBack: true };
+    }
+    if (bend || isHorizReversed) {
+      const padX = 24;
+      const x1 = a.x + padX;
+      const x2 = b.x - padX;
+      const channelY = bend ? bend.y : Math.round((a.y + b.y) / 2);
+      const pts = [
+        { x: a.x, y: a.y },
+        { x: x1, y: a.y },
+        { x: x1, y: channelY },
+        { x: x2, y: channelY },
+        { x: x2, y: b.y },
+        { x: b.x, y: b.y }
+      ];
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const hx = bend
+        ? (maxX - minX >= 24 ? Math.max(minX + 12, Math.min(maxX - 12, bend.x)) : (x1 + x2) / 2)
+        : (x1 + x2) / 2;
+      return { d: buildRoundedOrthogonalPath(pts, 14), hx, hy: channelY, mx: hx, my: channelY, isLoopBack: false };
+    }
+    const midX = (a.x + b.x) / 2;
+    const pts = [
+      { x: a.x, y: a.y },
+      { x: midX, y: a.y },
+      { x: midX, y: b.y },
+      { x: b.x, y: b.y }
+    ];
+    const my = (a.y + b.y) / 2;
+    return { d: buildRoundedOrthogonalPath(pts, 14), hx: midX, hy: my, mx: midX, my, isLoopBack: false };
+  }
+
+  // Bezier routing
+  if (isLoopBack) {
+    const apexY = bend ? bend.y : getLoopClearanceY(rawA, rawB, workflow, loopSide, measureFn);
+    const ctrlY = Math.round((apexY - 0.125 * (a.y + b.y)) / 0.75);
+    const targetMidX = bend ? bend.x : (a.x + b.x) / 2;
+    const ctrlMidX = (targetMidX - 0.125 * (a.x + b.x)) / 0.75;
+    const halfSpan = Math.max(90, Math.abs(a.x - b.x) * 0.5 + 110);
+    const c1x = Math.round(ctrlMidX + halfSpan);
+    const c1y = ctrlY;
+    const c2x = Math.round(ctrlMidX - halfSpan);
+    const c2y = ctrlY;
+    const mx = Math.round(0.125 * a.x + 0.375 * c1x + 0.375 * c2x + 0.125 * b.x);
+    const my = Math.round(0.125 * a.y + 0.375 * c1y + 0.375 * c2y + 0.125 * b.y);
+    return { d: `M ${a.x} ${a.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${b.x} ${b.y}`, hx: mx, hy: my, mx, my, isLoopBack: true };
+  }
+
+  if (bend) {
+    const ctrlMidX = (bend.x - 0.125 * (a.x + b.x)) / 0.75;
+    const ctrlMidY = (bend.y - 0.125 * (a.y + b.y)) / 0.75;
+    const halfSpan = Math.max(36, Math.min(130, Math.abs(b.x - a.x) * 0.25));
+    const dir = b.x >= a.x ? 1 : -1;
+    const c1x = Math.round(ctrlMidX - dir * halfSpan);
+    const c1y = Math.round(ctrlMidY);
+    const c2x = Math.round(ctrlMidX + dir * halfSpan);
+    const c2y = Math.round(ctrlMidY);
+    const mx = Math.round(0.125 * a.x + 0.375 * c1x + 0.375 * c2x + 0.125 * b.x);
+    const my = Math.round(0.125 * a.y + 0.375 * c1y + 0.375 * c2y + 0.125 * b.y);
+    return { d: `M ${a.x} ${a.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${b.x} ${b.y}`, hx: mx, hy: my, mx, my, isLoopBack: false };
+  }
+
+  if (isHorizReversed) {
+    const midY = (a.y + b.y) / 2;
+    const padX = 36;
+    const pts = [
+      { x: a.x, y: a.y },
+      { x: a.x + padX, y: a.y },
+      { x: a.x + padX, y: midY },
+      { x: b.x - padX, y: midY },
+      { x: b.x - padX, y: b.y },
+      { x: b.x, y: b.y }
+    ];
+    const mx = (a.x + b.x) / 2;
+    return { d: buildRoundedOrthogonalPath(pts, 18), hx: mx, hy: midY, mx, my: midY, isLoopBack: false };
+  }
+
+  const dx = Math.max(56, Math.min(210, Math.abs(b.x - a.x) * 0.5));
+  const c1x = a.x + dx;
+  const c1y = a.y;
+  const c2x = b.x - dx;
+  const c2y = b.y;
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  return { d: `M ${a.x} ${a.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${b.x} ${b.y}`, hx: mx, hy: my, mx, my, isLoopBack: false };
+}
+
+/**
+ * Collision-free, height-aware Sugiyama-inspired layered Tidy layout.
+ * Guarantees zero 2D AABB overlaps even when snapToGrid is enabled.
+ */
+export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, options = {}) {
+  const nodes = (workflow && Array.isArray(workflow.nodes)) ? workflow.nodes : [];
+  const edges = (workflow && Array.isArray(workflow.edges)) ? workflow.edges : [];
+  if (nodes.length === 0) return new Map();
+
+  const snap = Boolean(options.snapToGrid);
+  const nodeMap = new Map(nodes.map(n => [n.id, n]));
+  const dims = new Map(nodes.map(n => [n.id, measureFn(n)]));
+
+  const backEdgeIds = computeBackEdgeIds(workflow);
+  const startNode = nodes.find(n => n.type === 'core.start') || nodes[0];
+
+  const dagEdges = edges.filter(e => e && !backEdgeIds.has(e.id) && nodeMap.has(e.fromNode) && nodeMap.has(e.toNode));
+  const inDeg = new Map(nodes.map(n => [n.id, 0]));
+  const dagOut = new Map(nodes.map(n => [n.id, []]));
+  const dagIn = new Map(nodes.map(n => [n.id, []]));
+  for (const e of dagEdges) {
+    dagOut.get(e.fromNode).push(e);
+    dagIn.get(e.toNode).push(e);
+    inDeg.set(e.toNode, inDeg.get(e.toNode) + 1);
+  }
+
+  const reachable = new Set();
+  const rQueue = [startNode.id];
+  reachable.add(startNode.id);
+  while (rQueue.length) {
+    const cur = rQueue.shift();
+    for (const e of dagOut.get(cur) || []) {
+      if (!reachable.has(e.toNode)) {
+        reachable.add(e.toNode);
+        rQueue.push(e.toNode);
+      }
+    }
+  }
+
+  const layer = new Map();
+  const q = [];
+  for (const n of nodes) {
+    if (inDeg.get(n.id) === 0) {
+      layer.set(n.id, 0);
+      q.push(n.id);
+    }
+  }
+  while (q.length) {
+    const cur = q.shift();
+    const curL = layer.get(cur) || 0;
+    for (const e of dagOut.get(cur) || []) {
+      const nextL = Math.max(layer.get(e.toNode) || 0, curL + 1);
+      layer.set(e.toNode, nextL);
+      const rem = inDeg.get(e.toNode) - 1;
+      inDeg.set(e.toNode, rem);
+      if (rem === 0) q.push(e.toNode);
+    }
+  }
+  for (const n of nodes) {
+    if (!layer.has(n.id)) layer.set(n.id, 0);
+  }
+
+  const cols = new Map();
+  const orphanCols = new Map();
+  for (const n of nodes) {
+    const c = layer.get(n.id);
+    const bucket = reachable.has(n.id) ? cols : orphanCols;
+    if (!bucket.has(c)) bucket.set(c, []);
+    bucket.get(c).push(n);
+  }
+
+  const sortedColKeys = Array.from(cols.keys()).sort((a, b) => a - b);
+  const rowOrderIndex = new Map();
+  for (const colIdx of sortedColKeys) {
+    const list = cols.get(colIdx);
+    list.sort((a, b) => {
+      const score = (node) => {
+        const parents = dagIn.get(node.id) || [];
+        if (parents.length === 0) return ((node.position && node.position.y) || 0) * 0.001;
+        let sum = 0;
+        for (const pe of parents) {
+          const pRow = rowOrderIndex.get(pe.fromNode) ?? 0;
+          const pPort = PORT_RANK[pe.fromPort] ?? 1;
+          sum += pRow * 10 + pPort * 3;
+        }
+        return sum / parents.length;
+      };
+      return score(a) - score(b);
+    });
+    list.forEach((n, idx) => rowOrderIndex.set(n.id, idx));
+  }
+
+  const H_GAP = 108;
+  const V_GAP = 64;
+  const colX = new Map();
+  let cursorX = 56;
+  for (const colIdx of sortedColKeys) {
+    colX.set(colIdx, cursorX);
+    let maxW = 0;
+    for (const n of cols.get(colIdx)) maxW = Math.max(maxW, dims.get(n.id).w);
+    cursorX += maxW + H_GAP;
+  }
+
+  const positions = new Map();
+  const colTotalHeights = new Map();
+  let tallestColH = 0;
+  for (const colIdx of sortedColKeys) {
+    const list = cols.get(colIdx);
+    const totalH = list.reduce((acc, n) => acc + dims.get(n.id).h, 0) + Math.max(0, list.length - 1) * V_GAP;
+    colTotalHeights.set(colIdx, totalH);
+    tallestColH = Math.max(tallestColH, totalH);
+  }
+
+  const BASE_TOP = 90;
+  let maxGraphBottom = BASE_TOP;
+  for (const colIdx of sortedColKeys) {
+    const list = cols.get(colIdx);
+    const totalH = colTotalHeights.get(colIdx);
+    let cursorY = BASE_TOP + Math.round((tallestColH - totalH) * (list.length === 1 ? 0.35 : 0.18));
+    for (const n of list) {
+      const d = dims.get(n.id);
+      positions.set(n.id, { x: Math.round(colX.get(colIdx)), y: Math.round(cursorY) });
+      cursorY += d.h + V_GAP;
+      maxGraphBottom = Math.max(maxGraphBottom, cursorY);
+    }
+  }
+
+  if (orphanCols.size > 0) {
+    const orphanKeys = Array.from(orphanCols.keys()).sort((a, b) => a - b);
+    let ox = 56;
+    const baseOrphanY = Math.round(maxGraphBottom + 36);
+    for (const cKey of orphanKeys) {
+      const list = orphanCols.get(cKey);
+      let oy = baseOrphanY;
+      let maxW = 0;
+      for (const n of list) {
+        const d = dims.get(n.id);
+        positions.set(n.id, { x: ox, y: oy });
+        oy += d.h + V_GAP;
+        maxW = Math.max(maxW, d.w);
+      }
+      ox += maxW + H_GAP;
+    }
+  }
+
+  if (snap) {
+    for (const p of positions.values()) {
+      p.x = Math.round(p.x / 24) * 24;
+      p.y = Math.round(p.y / 24) * 24;
+    }
+  }
+
+  const PAD_X = 36;
+  const PAD_Y = 36;
+  const orderedIds = Array.from(positions.keys());
+  for (let pass = 0; pass < 20; pass++) {
+    let moved = false;
+    for (let i = 0; i < orderedIds.length; i++) {
+      for (let j = i + 1; j < orderedIds.length; j++) {
+        const idA = orderedIds[i];
+        const idB = orderedIds[j];
+        const pA = positions.get(idA);
+        const pB = positions.get(idB);
+        const dA = dims.get(idA);
+        const dB = dims.get(idB);
+        const overlapX = pA.x < pB.x + dB.w + PAD_X && pA.x + dA.w + PAD_X > pB.x;
+        const overlapY = pA.y < pB.y + dB.h + PAD_Y && pA.y + dA.h + PAD_Y > pB.y;
+        if (overlapX && overlapY) {
+          if (pA.y <= pB.y) {
+            const targetY = pA.y + dA.h + PAD_Y;
+            pB.y = snap ? Math.ceil(targetY / 24) * 24 : targetY;
+          } else {
+            const targetY = pB.y + dB.h + PAD_Y;
+            pA.y = snap ? Math.ceil(targetY / 24) * 24 : targetY;
+          }
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+
+  return positions;
+}
+
+/**
+ * Deduplicate and merge validation issues returned by `workflow.validate`.
+ */
+export function mergeValidationIssues(validation) {
+  if (!validation) return [];
+  const runIssues = Array.isArray(validation.runIssues) ? validation.runIssues : [];
+  const saveIssues = Array.isArray(validation.saveIssues) ? validation.saveIssues : [];
+  const seen = new Set();
+  const merged = [];
+
+  for (const issue of [...runIssues, ...saveIssues]) {
+    if (!issue) continue;
+    const key = `${issue.severity}|${issue.code}|${issue.nodeId || ''}|${issue.edgeId || ''}|${issue.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(issue);
+  }
+  return merged;
+}
+
+/**
+ * Filter and sort dashboard workflow list summaries cleanly.
+ */
+export function filterAndSortWorkflows(items, { filter = 'all', search = '', sort = 'updated' } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const q = String(search || '').trim().toLowerCase();
+
+  const filtered = list.filter((w) => {
+    const health = String(w.healthStatus || 'valid').toLowerCase();
+    if (filter === 'valid' && health !== 'valid') return false;
+    if (filter === 'warnings' && health !== 'warnings') return false;
+    if (filter === 'invalid' && health !== 'invalid') return false;
+    if (q) {
+      const hay = `${w.name || ''} ${w.id || ''} ${w.description || ''} ${w.firstIssueMessage || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const sorted = [...filtered];
+  if (sort === 'name') {
+    sorted.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  } else if (sort === 'nodes') {
+    sorted.sort((a, b) => (Number(b.nodeCount) || 0) - (Number(a.nodeCount) || 0));
+  } else if (sort === 'status') {
+    const rank = { invalid: 0, warnings: 1, valid: 2 };
+    sorted.sort((a, b) => (rank[a.healthStatus] ?? 2) - (rank[b.healthStatus] ?? 2));
+  } else {
+    sorted.sort((a, b) => {
+      const ta = a.updatedAtUtc ? Date.parse(a.updatedAtUtc) : 0;
+      const tb = b.updatedAtUtc ? Date.parse(b.updatedAtUtc) : 0;
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    });
+  }
+
+  return sorted;
+}
+
+/**
+ * Format an ISO timestamp into a concise human-readable relative label.
+ */
+export function formatRelativeTime(isoOrDate, nowMs = Date.now()) {
+  if (!isoOrDate) return 'recently';
+  const ts = typeof isoOrDate === 'number' ? isoOrDate : Date.parse(String(isoOrDate));
+  if (!Number.isFinite(ts)) return 'recently';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 45) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return 'Yesterday';
+  return `${diffDays}d ago`;
 }
 
 export class GraphStore {
@@ -371,8 +991,8 @@ export class GraphStore {
   }
 
   /**
-   * Commit a batched drag sequence (created via `moveNode(..., false)`) as a
-   * single undo entry if the position actually changed.
+   * Commit a batched drag sequence (created via `moveNode(..., false)` or `updateEdge(..., false)`)
+   * as a single undo entry if anything actually changed.
    */
   commitSnapshot() {
     const pushed = this._flushPendingDrag();
@@ -426,7 +1046,12 @@ export class GraphStore {
     return this._workflow.nodes.find(n => n.id === id) || null;
   }
 
-  addNode(schema, position = { x: 200, y: 160 }) {
+  getEdge(id) {
+    if (!this._workflow || typeof id !== 'string') return null;
+    return this._workflow.edges.find(e => e.id === id) || null;
+  }
+
+  addNode(schema, position = { x: 200, y: 160 }, resilienceDefaults = null) {
     if (!this._workflow || !schema || typeof schema !== 'object') return null;
     const typeId = typeof schema.typeId === 'string' && schema.typeId.trim() !== ''
       ? schema.typeId.trim()
@@ -451,6 +1076,8 @@ export class GraphStore {
 
     const x = position && Number.isFinite(position.x) ? Math.round(position.x) : 200;
     const y = position && Number.isFinite(position.y) ? Math.round(position.y) : 160;
+    const timeoutMs = resilienceDefaults && Number.isFinite(resilienceDefaults.timeoutMs) ? resilienceDefaults.timeoutMs : 10000;
+    const maxRetries = resilienceDefaults && Number.isFinite(resilienceDefaults.maxRetries) ? resilienceDefaults.maxRetries : 0;
 
     const node = {
       id,
@@ -458,7 +1085,7 @@ export class GraphStore {
       label: typeof schema.displayName === 'string' && schema.displayName.length > 0 ? schema.displayName : typeId,
       position: { x, y },
       config,
-      resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 }
+      resilience: { timeoutMs, maxRetries, retryDelayMs: 500 }
     };
 
     this._workflow.nodes.push(node);
@@ -559,6 +1186,19 @@ export class GraphStore {
     return true;
   }
 
+  disconnectNode(id) {
+    if (!this._workflow || typeof id !== 'string') return false;
+    const hasIncident = this._workflow.edges.some(e => e.fromNode === id || e.toNode === id);
+    if (!hasIncident) return false;
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    this._workflow.edges = this._workflow.edges.filter(e => e.fromNode !== id && e.toNode !== id);
+    this._pushUndo(before);
+    this._notify();
+    return true;
+  }
+
   connect(fromNode, fromPort, toNode, toPort) {
     if (!this._workflow) return null;
     if (
@@ -570,14 +1210,10 @@ export class GraphStore {
       return null;
     }
 
-    // Reject self-loops and reversed/mismatched port directions
     if (fromNode === toNode) return null;
     if (fromPort === 'exec.in' || OUTPUT_ONLY_PORTS.has(toPort)) return null;
-
-    // Both endpoints must exist
     if (!this.getNode(fromNode) || !this.getNode(toNode)) return null;
 
-    // Reject exact duplicates
     const isDuplicate = this._workflow.edges.some(
       e => e.fromNode === fromNode && e.fromPort === fromPort && e.toNode === toNode && e.toPort === toPort
     );
@@ -586,7 +1222,6 @@ export class GraphStore {
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
 
-    // Replace any existing outgoing edge on the same (fromNode, fromPort)
     this._workflow.edges = this._workflow.edges.filter(
       e => !(e.fromNode === fromNode && e.fromPort === fromPort)
     );
@@ -606,6 +1241,41 @@ export class GraphStore {
     return edge;
   }
 
+  updateEdge(edgeId, patch, recordHistory = true) {
+    if (!this._workflow || !patch || typeof patch !== 'object') return null;
+    const edge = this.getEdge(edgeId);
+    if (!edge) return null;
+
+    const applyPatch = () => {
+      for (const [k, v] of Object.entries(patch)) {
+        if (k === 'id' || k === 'fromNode' || k === 'fromPort' || k === 'toNode' || k === 'toPort') continue;
+        if (v === undefined || v === null || v === '') {
+          delete edge[k];
+        } else {
+          edge[k] = deepClone(v);
+        }
+      }
+    };
+
+    if (recordHistory) {
+      this._flushPendingDrag();
+      const before = serializeWorkflow(this._workflow);
+      applyPatch();
+      if (serializeWorkflow(this._workflow) !== before) {
+        this._pushUndo(before);
+        this._notify();
+      }
+    } else {
+      if (this._pendingDragBefore === null) {
+        this._pendingDragBefore = serializeWorkflow(this._workflow);
+      }
+      applyPatch();
+      this._notify();
+    }
+
+    return edge;
+  }
+
   deleteEdge(edgeId) {
     if (!this._workflow || typeof edgeId !== 'string') return false;
     const exists = this._workflow.edges.some(e => e.id === edgeId);
@@ -617,6 +1287,93 @@ export class GraphStore {
     this._pushUndo(before);
     this._notify();
     return true;
+  }
+
+  insertNodeOnEdge(edgeId, schema, position = { x: 200, y: 160 }, resilienceDefaults = null) {
+    if (!this._workflow || !schema || typeof schema !== 'object') return null;
+    const typeId = typeof schema.typeId === 'string' && schema.typeId.trim() !== ''
+      ? schema.typeId.trim()
+      : (typeof schema.type === 'string' ? schema.type.trim() : '');
+    if (!typeId || typeId === 'core.start') return null;
+
+    const edge = this.getEdge(edgeId);
+    if (!edge) return null;
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+
+    const existingNodeIds = new Set(this._workflow.nodes.map(n => n.id));
+    const existingEdgeIds = new Set(this._workflow.edges.map(e => e.id));
+    const config = {};
+    for (const p of Array.isArray(schema.parameters) ? schema.parameters : []) {
+      if (p && typeof p.key === 'string') {
+        config[p.key] = p.defaultValue !== undefined ? deepClone(p.defaultValue) : '';
+      }
+    }
+
+    const timeoutMs = resilienceDefaults && Number.isFinite(resilienceDefaults.timeoutMs) ? resilienceDefaults.timeoutMs : 10000;
+    const maxRetries = resilienceDefaults && Number.isFinite(resilienceDefaults.maxRetries) ? resilienceDefaults.maxRetries : 0;
+
+    const newNode = {
+      id: this._nextUniqueId('n', existingNodeIds),
+      type: typeId,
+      label: typeof schema.displayName === 'string' && schema.displayName.length > 0 ? schema.displayName : typeId,
+      position: {
+        x: position && Number.isFinite(position.x) ? Math.round(position.x) : 200,
+        y: position && Number.isFinite(position.y) ? Math.round(position.y) : 160
+      },
+      config,
+      resilience: { timeoutMs, maxRetries, retryDelayMs: 500 }
+    };
+
+    const inPort = (Array.isArray(schema.execInputs) && schema.execInputs[0] && schema.execInputs[0].id) || 'exec.in';
+    const outPort = (Array.isArray(schema.execOutputs) && schema.execOutputs[0] && schema.execOutputs[0].id) || 'exec.out';
+
+    this._workflow.nodes.push(newNode);
+    this._workflow.edges = this._workflow.edges.filter(e => e.id !== edgeId);
+    this._workflow.edges.push({
+      id: this._nextUniqueId('e', existingEdgeIds),
+      fromNode: edge.fromNode,
+      fromPort: edge.fromPort,
+      toNode: newNode.id,
+      toPort: inPort
+    });
+    this._workflow.edges.push({
+      id: this._nextUniqueId('e', existingEdgeIds),
+      fromNode: newNode.id,
+      fromPort: outPort,
+      toNode: edge.toNode,
+      toPort: edge.toPort
+    });
+
+    this._pushUndo(before);
+    this._notify();
+    return newNode;
+  }
+
+  applyAutoLayout(positionsMap, clearBends = true) {
+    if (!this._workflow || !positionsMap) return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+
+    for (const n of this._workflow.nodes) {
+      const p = positionsMap instanceof Map ? positionsMap.get(n.id) : positionsMap[n.id];
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+        n.position = { x: Math.round(p.x), y: Math.round(p.y) };
+      }
+    }
+    if (clearBends) {
+      for (const e of this._workflow.edges) {
+        if (e.bend) delete e.bend;
+      }
+    }
+
+    if (serializeWorkflow(this._workflow) !== before) {
+      this._pushUndo(before);
+      this._notify();
+      return true;
+    }
+    return false;
   }
 
   copyNodes(nodeIds) {
@@ -803,5 +1560,34 @@ export class GraphStore {
     this._pushUndo(before);
     this._notify();
     return true;
+  }
+
+  renameWorkflow(name) {
+    const next = String(name || '').trim();
+    if (!this._workflow || !next || this._workflow.name === next) return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    this._workflow.name = next;
+    this._pushUndo(before);
+    this._notify();
+    return true;
+  }
+
+  updateWorkflowMeta(patch) {
+    if (!this._workflow || !patch || typeof patch !== 'object') return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    if (typeof patch.name === 'string' && patch.name.trim() !== '') {
+      this._workflow.name = patch.name.trim();
+    }
+    if (typeof patch.description === 'string') {
+      this._workflow.description = patch.description;
+    }
+    if (serializeWorkflow(this._workflow) !== before) {
+      this._pushUndo(before);
+      this._notify();
+      return true;
+    }
+    return false;
   }
 }

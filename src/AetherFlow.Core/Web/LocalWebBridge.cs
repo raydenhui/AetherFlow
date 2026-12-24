@@ -23,7 +23,7 @@ public sealed class LocalWebBridge : IDisposable
 {
     private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private const string ContentSecurityPolicy =
-        "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'";
+        "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
 
     public const int MaxHeaderBytes = 16 * 1024;
     public const int MaxWebSocketMessageBytes = 2 * 1024 * 1024;
@@ -35,6 +35,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly INodeRegistry _registry;
     private readonly IGameGateway _game;
     private readonly Func<string, (byte[] Bytes, string ContentType)?> _assetResolver;
+    private readonly IPluginSettingsStore _settings;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -49,18 +50,22 @@ public sealed class LocalWebBridge : IDisposable
         WorkflowRepository repository,
         INodeRegistry registry,
         IGameGateway game,
-        Func<string, (byte[] Bytes, string ContentType)?> assetResolver)
+        Func<string, (byte[] Bytes, string ContentType)?> assetResolver,
+        IPluginSettingsStore? settings = null)
     {
         _runner = runner;
         _repository = repository;
         _registry = registry;
         _game = game;
         _assetResolver = assetResolver;
+        _settings = settings ?? new InMemoryPluginSettingsStore();
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
         _runner.LogAdded += OnLogAdded;
         _registry.CatalogChanged += OnCatalogChanged;
+        _repository.Changed += OnRepositoryChanged;
+        _settings.SettingsChanged += OnSettingsChanged;
     }
 
     public string SessionToken { get; }
@@ -468,11 +473,14 @@ public sealed class LocalWebBridge : IDisposable
             object? result = req.Method switch
             {
                 "registry.getNodeSchemas" => _registry.GetDefinitions(),
-                "workflow.list" => _repository.ListAll().Select(static w => new { w.Id, w.Name, w.Description, NodeCount = w.Nodes.Count }).ToArray(),
+                "workflow.list" => ListWorkflows(),
                 "workflow.get" => GetWorkflow(req.Params),
                 "workflow.save" => SaveWorkflow(req.Params),
                 "workflow.rename" => RenameWorkflow(req.Params),
+                "workflow.duplicate" => DuplicateWorkflow(req.Params),
                 "workflow.delete" => DeleteWorkflow(req.Params),
+                "workflow.import" => ImportWorkflow(req.Params),
+                "workflow.export" => ExportWorkflow(req.Params),
                 "workflow.validate" => ValidateWorkflow(req.Params),
                 "run.start" => StartWorkflow(req.Params),
                 "run.pause" => PauseWorkflow(),
@@ -481,10 +489,15 @@ public sealed class LocalWebBridge : IDisposable
                 "run.stop" => StopWorkflow(),
                 "run.logs" => _runner.RecentLogs,
                 "run.history" => _runner.RecentRuns,
+                "run.testNode" => await TestSingleNodeAsync(req.Params, ct).ConfigureAwait(false),
+                "logs.clear" => ClearLogs(),
                 "debug.setBreakpoints" => SetBreakpoints(req.Params),
                 "capture.targetNpc" => await _game.CaptureTargetNpcAsync(ct).ConfigureAwait(false),
                 "capture.openAddons" => await _game.CaptureOpenAddonsAsync(ct).ConfigureAwait(false),
                 "game.status" => _game.LatestSnapshot,
+                "settings.get" => _settings.GetSettings(),
+                "settings.update" => UpdateSettings(req.Params),
+                "settings.reset" => _settings.ResetSettings(),
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
 
@@ -494,6 +507,35 @@ public sealed class LocalWebBridge : IDisposable
         {
             return new RpcResponse(req.Id, false, Error: ex.Message);
         }
+    }
+
+    private WorkflowListItem[] ListWorkflows()
+    {
+        var all = _repository.ListAll();
+        var items = new WorkflowListItem[all.Count];
+        for (var i = 0; i < all.Count; i++)
+        {
+            var wf = all[i];
+            var health = WorkflowGraphEditor.EvaluateHealth(wf, _registry, _repository);
+            var exposedCount = wf.Variables.Values.Count(static v => v.Exposed);
+            items[i] = new WorkflowListItem(
+                Id: wf.Id,
+                Name: wf.Name,
+                Description: wf.Description,
+                NodeCount: wf.Nodes.Count,
+                EdgeCount: wf.Edges.Count,
+                ExposedVarCount: exposedCount,
+                RequiredPacks: wf.RequiredPacks,
+                UpdatedAtUtc: wf.UpdatedAtUtc,
+                HealthStatus: health.Status.ToString().ToLowerInvariant(),
+                CanSave: health.CanSave,
+                CanRun: health.CanRun,
+                ErrorCount: health.ErrorCount,
+                WarningCount: health.WarningCount,
+                FirstIssueMessage: health.FirstIssueMessage,
+                FirstIssueSeverity: health.FirstIssueSeverity);
+        }
+        return items;
     }
 
     private WorkflowGraph GetWorkflow(JsonElement? p)
@@ -521,10 +563,34 @@ public sealed class LocalWebBridge : IDisposable
         return new { renamed = true, oldId, id = updated.Id, name = updated.Name, workflow = updated };
     }
 
+    private object DuplicateWorkflow(JsonElement? p)
+    {
+        var sourceId = GetRequiredString(p, "id");
+        var newId = GetOptionalString(p, "newId");
+        var newName = GetOptionalString(p, "newName");
+        var copy = _repository.Duplicate(sourceId, newId, newName);
+        return new { duplicated = true, id = copy.Id, name = copy.Name, workflow = copy };
+    }
+
     private object DeleteWorkflow(JsonElement? p)
     {
         var id = GetRequiredString(p, "id");
         return new { deleted = _repository.Delete(id) };
+    }
+
+    private object ImportWorkflow(JsonElement? p)
+    {
+        var json = GetRequiredString(p, "json");
+        var overwrite = GetOptionalBool(p, "overwrite") ?? false;
+        var imported = _repository.ImportJson(json, overwrite);
+        return new { imported = true, id = imported.Id, name = imported.Name, workflow = imported };
+    }
+
+    private object ExportWorkflow(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var json = _repository.ExportJson(id);
+        return new { id, json };
     }
 
     private WorkflowValidationResponse ValidateWorkflow(JsonElement? p)
@@ -574,6 +640,47 @@ public sealed class LocalWebBridge : IDisposable
     private object ResumeWorkflow() { _runner.Resume(); return new { resumed = true }; }
     private object StepWorkflow() { _runner.StepOver(); return new { stepped = true }; }
     private object StopWorkflow() { _runner.Stop("Stopped from Web Editor"); return new { stopped = true }; }
+    private object ClearLogs() { _runner.ClearLogs(); return new { cleared = true }; }
+
+    private async Task<NodePinSnapshot> TestSingleNodeAsync(JsonElement? p, CancellationToken ct)
+    {
+        var nodeId = GetRequiredString(p, "nodeId");
+        WorkflowGraph? wf = null;
+        if (p is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("workflow", out var wfEl))
+            wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
+        else
+            wf = _repository.Get(GetRequiredString(p, "id"));
+
+        if (wf is null)
+            throw new InvalidOperationException("Workflow not found.");
+
+        Dictionary<string, WorkflowValue>? overrides = null;
+        if (p is { ValueKind: JsonValueKind.Object } varsParent &&
+            varsParent.TryGetProperty("variables", out var varsEl) &&
+            varsEl.ValueKind == JsonValueKind.Object)
+        {
+            overrides = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            foreach (var prop in varsEl.EnumerateObject())
+                overrides[prop.Name] = WorkflowValue.FromJsonElement(prop.Value);
+        }
+
+        return await _runner.TestSingleNodeAsync(wf, nodeId, overrides, ct).ConfigureAwait(false);
+    }
+
+    private PluginSettingsSnapshot UpdateSettings(JsonElement? p)
+    {
+        if (p is not { ValueKind: JsonValueKind.Object } obj)
+            throw new InvalidOperationException("Missing settings payload.");
+
+        var patchEl = obj.TryGetProperty("settings", out var nested) && nested.ValueKind == JsonValueKind.Object
+            ? nested
+            : obj;
+
+        var update = patchEl.Deserialize<PluginSettingsUpdate>(WorkflowJson.Options)
+            ?? throw new InvalidOperationException("Invalid settings payload.");
+
+        return _settings.UpdateSettings(update);
+    }
 
     private object SetBreakpoints(JsonElement? p)
     {
@@ -613,11 +720,33 @@ public sealed class LocalWebBridge : IDisposable
         return null;
     }
 
+    private static bool? GetOptionalBool(JsonElement? p, string name)
+    {
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty(name, out var prop) &&
+            prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return prop.GetBoolean();
+        }
+        return null;
+    }
+
     private void OnSnapshotChanged(RunSnapshot snapshot) => Broadcast(new ServerPushEvent("run.state", snapshot));
 
     private void OnLogAdded(RunLogEntry entry) => Broadcast(new ServerPushEvent("run.log", entry));
 
     private void OnCatalogChanged() => Broadcast(new ServerPushEvent("registry.changed", _registry.GetDefinitions()));
+
+    private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
+        => Broadcast(new ServerPushEvent("workflow.changed", new
+        {
+            kind = args.Kind.ToString().ToLowerInvariant(),
+            workflowId = args.WorkflowId,
+            previousWorkflowId = args.PreviousWorkflowId
+        }));
+
+    private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
+        => Broadcast(new ServerPushEvent("settings.changed", snapshot));
 
     public void BroadcastGameStatus(GameStateSnapshot snapshot) => Broadcast(new ServerPushEvent("game.status", snapshot));
 
@@ -1032,6 +1161,8 @@ public sealed class LocalWebBridge : IDisposable
         _runner.SnapshotChanged -= OnSnapshotChanged;
         _runner.LogAdded -= OnLogAdded;
         _registry.CatalogChanged -= OnCatalogChanged;
+        _repository.Changed -= OnRepositoryChanged;
+        _settings.SettingsChanged -= OnSettingsChanged;
         Stop();
     }
 }

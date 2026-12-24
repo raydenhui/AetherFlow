@@ -74,6 +74,78 @@ public sealed class WorkflowRunner : IDisposable
 
     public IReadOnlyList<RunSummary> RecentRuns => _recentRuns.ToArray();
 
+    public void ClearLogs()
+    {
+        while (_logs.TryDequeue(out _)) { }
+    }
+
+    /// <summary>
+    /// Executes a single node in isolation against the current workflow variable defaults
+    /// (plus any overrides) and returns its live NodePinSnapshot without altering any active run.
+    /// </summary>
+    public async Task<NodePinSnapshot> TestSingleNodeAsync(
+        WorkflowGraph graph,
+        string nodeId,
+        IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (string.IsNullOrWhiteSpace(nodeId))
+            throw new ArgumentException("Node ID is required.", nameof(nodeId));
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var node = graph.Nodes.FirstOrDefault(n => string.Equals(n.Id, nodeId, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"Node '{nodeId}' was not found in workflow '{graph.Id}'.");
+
+        if (!_registry.TryGet(node.Type, out var handler))
+        {
+            var errMsg = $"Unknown or unloaded node type '{node.Type}'.";
+            AppendLog("ERROR", node.Id, $"Test Node failed: {errMsg}", runId: "test");
+            return new NodePinSnapshot(
+                node.Id,
+                "faulted",
+                0,
+                new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+                "UNKNOWN_NODE_TYPE",
+                errMsg);
+        }
+
+        var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+        foreach (var (k, v) in graph.Variables)
+            vars[k] = v.Default;
+        if (variableOverrides is not null)
+        {
+            foreach (var (k, v) in variableOverrides)
+                vars[k] = v;
+        }
+
+        var nodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+        var loopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
+        void LogForTest(string level, string? nid, string message) => AppendLog(level, nid ?? node.Id, message, runId: "test");
+
+        var startTs = _time.GetTimestamp();
+        var result = await ExecuteWithResilienceAsync(
+            handler,
+            new NodeExecutionContext(node, _game, _expressions, _time, vars, nodeOutputs, loopCounters, LogForTest),
+            node.Resilience,
+            LogForTest,
+            ct).ConfigureAwait(false);
+        var elapsedMs = Math.Round(_time.GetElapsedTime(startTs).TotalMilliseconds, 1);
+
+        var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+        if (result.Kind == NodeOutcomeKind.Fault)
+        {
+            var code = result.ErrorCode ?? "FAULT";
+            var msg = result.ErrorMessage ?? code;
+            LogForTest("ERROR", node.Id, $"Test Node '{node.Label ?? node.Type}' faulted ({code}): {msg}");
+            return new NodePinSnapshot(node.Id, "faulted", elapsedMs, outputs, code, msg);
+        }
+
+        LogForTest("INFO", node.Id, $"Test Node '{node.Label ?? node.Type}' completed in {elapsedMs:0.#}ms.");
+        return new NodePinSnapshot(node.Id, "completed", elapsedMs, outputs);
+    }
+
     public Task? ActiveRunTask
     {
         get { lock (_gate) return _runTask; }
