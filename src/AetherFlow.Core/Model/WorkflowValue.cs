@@ -42,7 +42,8 @@ public readonly record struct WorkflowValue(
     public long AsInt(long fallback = 0) => Kind switch
     {
         WorkflowValueKind.Int => IntValue,
-        WorkflowValueKind.Double => (long)DoubleValue,
+        WorkflowValueKind.Double when !double.IsNaN(DoubleValue) && !double.IsInfinity(DoubleValue)
+            && DoubleValue >= long.MinValue && DoubleValue < 9223372036854775808.0 => (long)DoubleValue,
         WorkflowValueKind.Bool => BoolValue ? 1 : 0,
         WorkflowValueKind.String when long.TryParse(StringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
         _ => fallback
@@ -115,7 +116,10 @@ public sealed class WorkflowValueJsonConverter : JsonConverter<WorkflowValue>
                 writer.WriteNumberValue(value.IntValue);
                 break;
             case WorkflowValueKind.Double:
-                writer.WriteNumberValue(value.DoubleValue);
+                if (double.IsNaN(value.DoubleValue) || double.IsInfinity(value.DoubleValue))
+                    writer.WriteNullValue();
+                else
+                    writer.WriteNumberValue(value.DoubleValue);
                 break;
             case WorkflowValueKind.String:
                 writer.WriteStringValue(value.StringValue);
@@ -127,8 +131,15 @@ public sealed class WorkflowValueJsonConverter : JsonConverter<WorkflowValue>
                 }
                 else
                 {
-                    using var doc = JsonDocument.Parse(value.StringValue);
-                    doc.RootElement.WriteTo(writer);
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(value.StringValue);
+                        doc.RootElement.WriteTo(writer);
+                    }
+                    catch (JsonException)
+                    {
+                        writer.WriteStringValue(value.StringValue);
+                    }
                 }
                 break;
         }
