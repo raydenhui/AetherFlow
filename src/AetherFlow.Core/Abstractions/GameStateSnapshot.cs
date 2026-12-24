@@ -41,3 +41,10 @@ public sealed record GameStateSnapshot
 public sealed record CapturedNpcInfo(uint DataId, string Name, float Distance, Vec3 Position);
 
 public sealed record MenuSelectResult(bool Success, string? MatchedText = null, int MatchedIndex = -1, string? Error = null);
+
+public enum DismountState
+{
+    NotMounted,
+    Dismounting,
+    Blocked
+}

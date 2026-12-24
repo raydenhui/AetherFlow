@@ -21,6 +21,8 @@ internal sealed class FakeGameGateway : IGameGateway
 
     public bool FailNextInteract { get; set; }
     public int RemainingInteractFailures { get; set; }
+    public int RemainingBlockedDismounts { get; set; }
+    public bool AutoClearMountOnDismount { get; set; } = true;
     public bool AutoOpenInteractAddons { get; set; } = true;
     public int TalkAdvancesBeforeClose { get; set; } = 1;
     public Func<string, string?, int?, MenuSelectResult>? SelectMenuHandler { get; set; }
@@ -28,7 +30,9 @@ internal sealed class FakeGameGateway : IGameGateway
     public bool LeveActionResult { get; set; } = true;
     public Func<string, int, bool>? IsAddonReadyHandler { get; set; }
     public Func<uint, CancellationToken, Task<bool>>? InteractOverrideAsync { get; set; }
+    public Func<int, CancellationToken, Task<DismountState>>? DismountOverrideAsync { get; set; }
 
+    public int DismountCalls { get; private set; }
     public int InteractCalls { get; private set; }
     public int TalkAdvanceCalls { get; private set; }
     public int SelectMenuCalls { get; private set; }
@@ -59,6 +63,29 @@ internal sealed class FakeGameGateway : IGameGateway
         return Task.FromResult(nq + h);
     }
 
+    public async Task<DismountState> TryDismountAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        DismountCalls++;
+
+        if (DismountOverrideAsync is not null)
+            return await DismountOverrideAsync(DismountCalls, ct).ConfigureAwait(false);
+
+        if (!LatestSnapshot.IsMounted)
+            return DismountState.NotMounted;
+
+        if (RemainingBlockedDismounts > 0)
+        {
+            RemainingBlockedDismounts--;
+            return DismountState.Blocked;
+        }
+
+        if (AutoClearMountOnDismount)
+            LatestSnapshot = LatestSnapshot with { IsMounted = false };
+
+        return DismountState.Dismounting;
+    }
+
     public async Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, bool dismountFirst, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -66,6 +93,9 @@ internal sealed class FakeGameGateway : IGameGateway
 
         if (InteractOverrideAsync is not null)
             return await InteractOverrideAsync(dataId, ct).ConfigureAwait(false);
+
+        if (dismountFirst && LatestSnapshot.IsMounted)
+            return false;
 
         if (FailNextInteract)
         {
