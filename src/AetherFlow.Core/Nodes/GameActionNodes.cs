@@ -292,6 +292,18 @@ public sealed class HandOverItemNodeHandler : INodeHandler
             await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
         }
 
+        if (itemId > 0)
+        {
+            var available = await ctx.Game.GetItemCountAsync(itemId, hqOnly, ct).ConfigureAwait(false);
+            if (available < qty)
+            {
+                var qualityLabel = hqOnly ? "HQ " : string.Empty;
+                return NodeResult.Fault(
+                    "HANDOVER_FAILED",
+                    $"Not enough {qualityLabel}items in inventory for item {itemId} (need {qty}, have {available}).");
+            }
+        }
+
         var ok = await ctx.Game.HandOverItemAsync(itemId, hqOnly, qty, ct).ConfigureAwait(false);
         if (!ok)
             return NodeResult.Fault("HANDOVER_FAILED", $"Failed to hand over item {itemId} (hqOnly={hqOnly}, qty={qty}).");

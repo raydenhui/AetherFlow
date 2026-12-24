@@ -1,5 +1,8 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 
 namespace AetherFlow.Plugin.Game;
 
@@ -311,16 +314,104 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
         => DispatchAsync(() =>
         {
-            if (!TryGetReadyAddon("Request", out var addon)) return false;
-            var master = new AddonMaster.Request(addon);
-            if (!master.IsHandOverEnabled)
-            {
-                // Right-click slot 0 to open ContextIconMenu or hand over pre-filled Request slots
-                ECommons.Automation.Callback.Fire(addon, true, 2, 0, 0, 0);
+            if (!TryGetReadyAddon("Request", out var addon))
                 return false;
+
+            var master = new AddonMaster.Request(addon);
+            if (master.IsHandOverEnabled)
+            {
+                master.HandOver();
+                return true;
             }
-            master.HandOver();
-            return true;
+
+            var uiState = UIState.Instance();
+            var agent = AgentNpcTrade.Instance();
+            if (uiState == null || agent == null || !agent->IsAgentActive())
+                return false;
+
+            var npcTrade = &uiState->NpcTrade;
+            if (npcTrade->Requests.Count == 0 || !npcTrade->CanSatisfyRequests())
+                return false;
+
+            var res = new AtkValue();
+            Span<AtkValue> param = stackalloc AtkValue[4];
+            Span<TurnInOptionCandidate> candidateBuffer = stackalloc TurnInOptionCandidate[140];
+            fixed (AtkValue* paramPtr = param)
+            {
+                // Clear any stale open slot popup before filling slots from scratch.
+                if (agent->SelectedTurnInSlot >= 0)
+                {
+                    param[0].SetInt(-1);
+                    agent->ReceiveEvent(&res, paramPtr, 4, 1);
+                }
+
+                var slotCount = npcTrade->Requests.Count;
+                for (ushort slot = 0; slot < slotCount; slot++)
+                {
+                    var req = npcTrade->Requests.Items[slot];
+                    var effectiveItemId = itemId > 0 && (slotCount == 1 || req.ItemId == itemId)
+                        ? itemId
+                        : req.ItemId;
+                    var effectiveHqOnly = hqOnly || req.WantHQ;
+                    var effectiveQty = itemId > 0 && req.ItemId == itemId
+                        ? Math.Max(req.RequiredQuantity, quantity)
+                        : Math.Max(1, req.RequiredQuantity);
+
+                    agent->SelectTurnInSlot(slot);
+                    if (agent->SelectedTurnInSlot != slot || agent->SelectedTurnInSlotItemOptions <= 0)
+                        return false;
+
+                    var optCount = Math.Min(
+                        Math.Min((int)agent->SelectedTurnInSlotItemOptions, agent->SelectedTurnInSlotItemOptionValues.Length),
+                        candidateBuffer.Length);
+
+                    var candidates = candidateBuffer[..optCount];
+                    candidates.Clear();
+                    for (var opt = 0; opt < optCount; opt++)
+                    {
+                        var invItem = agent->SelectedTurnInSlotItemOptionValues[opt].Value;
+                        if (invItem == null)
+                            continue;
+
+                        candidates[opt] = new TurnInOptionCandidate(
+                            BaseItemId: invItem->GetBaseItemId(),
+                            IsHighQuality: invItem->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality),
+                            Quantity: invItem->Quantity);
+                    }
+
+                    var chosenIndex = TurnInSlotSelector.SelectBestOptionIndex(
+                        candidates,
+                        effectiveItemId,
+                        effectiveHqOnly,
+                        effectiveQty);
+
+                    if (chosenIndex < 0)
+                    {
+                        param[0].SetInt(-1);
+                        agent->ReceiveEvent(&res, paramPtr, 4, 1);
+                        return false;
+                    }
+
+                    param[0].SetInt(0);
+                    param[1].SetInt(chosenIndex);
+                    agent->ReceiveEvent(&res, paramPtr, 4, 1);
+                }
+
+                if (master.IsHandOverEnabled)
+                {
+                    master.HandOver();
+                    return true;
+                }
+
+                // Commit handover directly through AgentNpcTrade when the UI button updates on the next frame.
+                param[0].SetInt(0);
+                var addonId = agent->AddonId;
+                agent->ReceiveEvent(&res, paramPtr, 4, 0);
+                var tradeAddon = RaptureAtkUnitManager.Instance()->GetAddonById((ushort)addonId);
+                if (tradeAddon != null && tradeAddon->IsVisible)
+                    tradeAddon->Close(false);
+                return true;
+            }
         }, ct);
 
     public Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct)
