@@ -288,11 +288,16 @@ public sealed partial class RunnerHudWindow
                     OpenExportJsonFileDialog(wf);
 
                 ImGui.SameLine();
+                var ctrlHeld = ImGui.GetIO().KeyCtrl;
+                ImGui.BeginDisabled(!ctrlHeld);
                 if (UiTheme.DrawDangerButton("Del###rowDel"))
                 {
                     _pendingDeleteWorkflow = wf;
                     _openDeleteWorkflowPopup = true;
                 }
+                ImGui.EndDisabled();
+                if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                    UiTheme.DrawWrappedTooltip("Hold Ctrl to enable Delete.");
 
                 ImGui.PopID();
             }
@@ -375,11 +380,16 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.SameLine();
+        var editorCtrlHeld = ImGui.GetIO().KeyCtrl;
+        ImGui.BeginDisabled(!editorCtrlHeld);
         if (UiTheme.DrawDangerButton("Delete###edDel"))
         {
             _pendingDeleteWorkflow = wf;
             _openDeleteWorkflowPopup = true;
         }
+        ImGui.EndDisabled();
+        if (!editorCtrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            UiTheme.DrawWrappedTooltip("Hold Ctrl to enable Delete.");
 
         if (health.Status != WorkflowHealthStatus.Valid && !string.IsNullOrEmpty(health.FirstIssueMessage))
         {
@@ -1480,9 +1490,13 @@ public sealed partial class RunnerHudWindow
 
         ImGui.TextColored(UiTheme.ErrorColor, $"Delete '{target.Name}' ({target.Id})?");
         ImGui.TextDisabled("This permanently removes the workflow JSON file.");
+        var ctrlHeld = ImGui.GetIO().KeyCtrl;
+        if (!ctrlHeld)
+            ImGui.TextColored(UiTheme.WarningColor, "Hold Ctrl to unlock the Delete button.");
         ImGui.Spacing();
 
-        if (UiTheme.DrawDangerButton("Delete Permanently###delConfirm"))
+        ImGui.BeginDisabled(!ctrlHeld);
+        if (UiTheme.DrawDangerButton(ctrlHeld ? "Delete Permanently###delConfirm" : "Hold Ctrl to Delete###delConfirm"))
         {
             var id = target.Id;
             var name = target.Name;
@@ -1503,6 +1517,7 @@ public sealed partial class RunnerHudWindow
             _pendingDeleteWorkflow = null;
             ImGui.CloseCurrentPopup();
         }
+        ImGui.EndDisabled();
         ImGui.SameLine();
         if (ImGui.Button("Cancel###delCancel"))
         {

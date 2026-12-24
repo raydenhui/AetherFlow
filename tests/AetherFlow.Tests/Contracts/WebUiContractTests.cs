@@ -185,4 +185,14 @@ public sealed class WebUiContractTests
         Assert.Contains("ensureGameStateDom(list)", body, StringComparison.Ordinal);
         Assert.Contains("reconcileChipList(", body, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AppJs_WorkflowDeleteRequiresHoldingCtrl()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        Assert.Contains("function requestDeleteWorkflow(", js, StringComparison.Ordinal);
+        Assert.Contains("!ev.ctrlKey", js, StringComparison.Ordinal);
+        Assert.Contains("requireCtrl: true", js, StringComparison.Ordinal);
+        Assert.Contains("state.dialogRequireCtrl && !state.ctrlHeld", js, StringComparison.Ordinal);
+    }
 }
