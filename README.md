@@ -33,6 +33,14 @@ $env:DALAMUD_HOME = "<path-from-script>"
 pwsh -File scripts/Build.ps1 -Configuration Release
 ```
 
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — Contributor & coding-agent guide (git workflow, boundaries, scripts).
+- [docs/architecture.md](docs/architecture.md) — Threading contract, `ECommonsGameGateway`, loopback WebSocket security, and extensibility roadmap.
+- [docs/workflow-schema.md](docs/workflow-schema.md) — Workflow JSON v1 schema, expression language, and 15 built-in MVP nodes.
+- [docs/testing.md](docs/testing.md) — Offline xUnit suite and manual in-game checklist.
+- [docs/logging-and-performance.md](docs/logging-and-performance.md) — `< 0.5 ms` main-thread budget and Wine/Linux rules.
+
 ## Custom Dalamud Repository
 
 Add the following URL to Dalamud Settings → Experimental → Custom Plugin Repositories once a release tag (`v*`) is published:
