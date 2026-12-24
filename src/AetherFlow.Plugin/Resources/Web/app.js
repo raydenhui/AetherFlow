@@ -1,106 +1,242 @@
 import {
+  DEFAULT_STUDIO_SETTINGS,
   GraphStore,
-  parseConfigValue,
+  computeBackEdgeIds,
+  computeEdgeGeometry,
+  computeTidyLayout,
+  filterAndSortWorkflows,
+  formatRelativeTime,
   inferGhostPorts,
-  computeFitView
+  isEdgePinnedAbove,
+  mergeValidationIssues,
+  normalizeSettings,
+  parseConfigValue,
+  slugifyWorkflowId
 } from './graph-store.js';
 
 const token = new URLSearchParams(window.location.search).get('token') || '';
-const wsUrl = `ws://${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const wsUrl = `${wsProtocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 8000;
+
+const EDGE_COLOR_PALETTE = [
+  { id: '', label: 'Auto', swatch: '#64748b' },
+  { id: '#6366f1', label: 'Indigo', swatch: '#6366f1' },
+  { id: '#8b5cf6', label: 'Violet', swatch: '#8b5cf6' },
+  { id: '#10b981', label: 'Emerald', swatch: '#10b981' },
+  { id: '#06b6d4', label: 'Cyan', swatch: '#06b6d4' },
+  { id: '#f59e0b', label: 'Amber', swatch: '#f59e0b' },
+  { id: '#f43f5e', label: 'Rose', swatch: '#f43f5e' }
+];
 
 const store = new GraphStore({ maxHistory: 100 });
 
 const state = {
   ws: null,
+  connected: false,
   rpcSeq: 1,
   pending: new Map(),
   reconnectDelayMs: BACKOFF_MIN_MS,
   reconnectTimer: null,
+
+  activeView: 'dashboard', // 'dashboard' | 'editor'
+  activeWorkflowId: null,
   schemas: [],
   schemaById: new Map(),
   workflows: [],
-  selectedNodeId: null,
-  clipboard: null,
-  pasteCount: 0,
+  dashFilter: 'all',
+  dashSort: 'updated',
+  dashView: 'list',
+  dashSearch: '',
+
+  settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
+  settingsDraft: null,
+  settingsTab: 'safety',
+
   run: null,
+  history: [],
   game: null,
+  logs: [],
   validation: null,
-  validationCollapsed: false,
+  validationIssues: [],
   validationTimer: null,
   validationSeq: 0,
-  pan: { x: 40, y: 40 },
-  zoom: 1,
+  testPins: {},
+
+  selectedNodeId: null,
+  selectedEdgeId: null,
+  inlineEditNodeId: null,
+  inspectorTab: 'params',
+  focusParamKey: null,
+  activeInputEl: null,
+
+  pan: { x: 80, y: 80 },
+  zoom: 0.9,
   draggingNode: null,
+  draggingEdgeBend: null,
   panning: null,
   connectingFrom: null,
   mouseCanvas: { x: 0, y: 0 },
-  modalHandler: null
+  clipboard: null,
+  pasteCount: 0,
+  breakpoints: new Set(),
+
+  consoleOpen: false,
+  consoleTab: 'logs',
+  dialogSubmit: null
 };
 
+const $ = (id) => document.getElementById(id);
 const els = {
-  wfSelect: document.getElementById('wf-select'),
-  dirtyBadge: document.getElementById('dirty-badge'),
-  btnNew: document.getElementById('btn-new'),
-  btnRenameWf: document.getElementById('btn-rename-wf'),
-  btnDeleteWf: document.getElementById('btn-delete-wf'),
-  btnSave: document.getElementById('btn-save'),
-  btnExport: document.getElementById('btn-export'),
-  btnCopyJson: document.getElementById('btn-copy-json'),
-  btnImport: document.getElementById('btn-import'),
-  btnUndo: document.getElementById('btn-undo'),
-  btnRedo: document.getElementById('btn-redo'),
-  btnRun: document.getElementById('btn-run'),
-  btnPause: document.getElementById('btn-pause'),
-  btnStep: document.getElementById('btn-step'),
-  btnStop: document.getElementById('btn-stop'),
-  btnFit: document.getElementById('btn-fit'),
-  btnAddVar: document.getElementById('btn-add-var'),
-  btnDuplicateNode: document.getElementById('btn-duplicate-node'),
-  btnDeleteNode: document.getElementById('btn-delete-node'),
-  paletteSearch: document.getElementById('palette-search'),
-  paletteList: document.getElementById('palette-list'),
-  varList: document.getElementById('var-list'),
-  canvasWrap: document.getElementById('canvas-wrap'),
-  canvasStage: document.getElementById('canvas-stage'),
-  edgeLayer: document.getElementById('edge-layer'),
-  nodeLayer: document.getElementById('node-layer'),
-  inspHeading: document.getElementById('insp-heading'),
-  inspBody: document.getElementById('inspector-body'),
-  wsPill: document.getElementById('ws-pill'),
-  runPill: document.getElementById('run-pill'),
-  gamePill: document.getElementById('game-pill'),
-  stepCounter: document.getElementById('step-counter'),
-  logList: document.getElementById('log-list'),
-  zoomLabel: document.getElementById('zoom-label'),
-  validationBanner: document.getElementById('validation-banner'),
-  valErrBadge: document.getElementById('val-err-badge'),
-  valWarnBadge: document.getElementById('val-warn-badge'),
-  valOkBadge: document.getElementById('val-ok-badge'),
-  valHint: document.getElementById('val-hint'),
-  btnToggleValidation: document.getElementById('btn-toggle-validation'),
-  validationList: document.getElementById('validation-list'),
-  modalBackdrop: document.getElementById('modal-backdrop'),
-  modalTitle: document.getElementById('modal-title'),
-  modalClose: document.getElementById('modal-close'),
-  modalForm: document.getElementById('modal-form'),
-  modalContent: document.getElementById('modal-content'),
-  modalError: document.getElementById('modal-error'),
-  modalCancel: document.getElementById('modal-cancel'),
-  modalConfirm: document.getElementById('modal-confirm')
+  viewDashboard: $('view-dashboard'),
+  viewEditor: $('view-editor'),
+  navDashWorkflows: $('nav-dash-workflows'),
+  navDashEditor: $('nav-dash-editor'),
+  navDashSettings: $('nav-dash-settings'),
+  navWfCount: $('nav-wf-count'),
+  dashBridgeStatus: $('dash-bridge-status'),
+  dashBridgePort: $('dash-bridge-port'),
+  btnThemeDash: $('btn-theme-dash'),
+  dashBtnRefresh: $('dash-btn-refresh'),
+  dashBtnImport: $('dash-btn-import'),
+  dashBtnNew: $('dash-btn-new'),
+  statTotal: $('stat-total'),
+  statValid: $('stat-valid'),
+  statWarn: $('stat-warn'),
+  statInvalid: $('stat-invalid'),
+  dashSearch: $('dash-search'),
+  dashSort: $('dash-sort'),
+  dashViewList: $('dash-view-list'),
+  dashViewGrid: $('dash-view-grid'),
+  dashWfList: $('dash-wf-list'),
+
+  btnBackDashboard: $('btn-back-dashboard'),
+  wfSelect: $('wf-select'),
+  dirtyPill: $('dirty-pill'),
+  btnWfMenu: $('btn-wf-menu'),
+  wfMenu: $('wf-menu'),
+  btnSave: $('btn-save'),
+  btnRun: $('btn-run'),
+  btnPause: $('btn-pause'),
+  btnPauseLabel: $('btn-pause-label'),
+  btnStep: $('btn-step'),
+  btnStop: $('btn-stop'),
+  runStatusPill: $('run-status-pill'),
+  runStatusText: $('run-status-text'),
+  wsPill: $('ws-pill'),
+  wsPillText: $('ws-pill-text'),
+  valChip: $('val-chip'),
+  valChipText: $('val-chip-text'),
+  btnSettings: $('btn-settings'),
+  btnTheme: $('btn-theme'),
+
+  stageContainer: $('stage-container'),
+  canvasStage: $('canvas-stage'),
+  edgeLayer: $('edge-layer'),
+  edgeOverlayLayer: $('edge-overlay-layer'),
+  nodeLayer: $('node-layer'),
+  leftDock: $('left-dock'),
+  dockReopenBar: $('dock-reopen-bar'),
+  btnDockOpen: $('btn-dock-open'),
+  btnDockOpenVars: $('btn-dock-open-vars'),
+  btnDockOpenGame: $('btn-dock-open-game'),
+  btnDockClose: $('btn-dock-close'),
+  tabNodes: $('tab-nodes'),
+  tabVars: $('tab-vars'),
+  tabGame: $('tab-game'),
+  paneNodes: $('pane-nodes'),
+  paneVars: $('pane-vars'),
+  paneGame: $('pane-game'),
+  paletteSearch: $('palette-search'),
+  paletteList: $('palette-list'),
+  varList: $('var-list'),
+  btnAddVar: $('btn-add-var'),
+  gsStatusBanner: $('gs-status-banner'),
+  gsStatusLabel: $('gs-status-label'),
+  gameStateList: $('game-state-list'),
+  btnGsRefresh: $('btn-gs-refresh'),
+
+  edgeCustomizer: $('edge-customizer'),
+  edgeStyleTabs: $('edge-style-tabs'),
+  edgeLoopSideTabs: $('edge-loop-side-tabs'),
+  btnEdgeAbove: $('btn-edge-above'),
+  edgeColorSwatches: $('edge-color-swatches'),
+  btnEdgeLabel: $('btn-edge-label'),
+  btnEdgeReset: $('btn-edge-reset'),
+  btnEdgeDelete: $('btn-edge-delete'),
+  btnEdgeClose: $('btn-edge-close'),
+
+  inspectorDrawer: $('inspector-drawer'),
+  inspHeading: $('insp-heading'),
+  inspSubtitle: $('insp-subtitle'),
+  inspNodeId: $('insp-node-id'),
+  inspBody: $('insp-body'),
+  btnExpandStudio: $('btn-expand-studio'),
+  btnDupNode: $('btn-dup-node'),
+  btnDelNode: $('btn-del-node'),
+  btnCloseInsp: $('btn-close-insp'),
+
+  btnUndo: $('btn-undo'),
+  btnRedo: $('btn-redo'),
+  btnZoomOut: $('btn-zoom-out'),
+  btnZoomIn: $('btn-zoom-in'),
+  zoomLabel: $('zoom-label'),
+  btnFit: $('btn-fit'),
+  btnAutoLayout: $('btn-auto-layout'),
+
+  consolePill: $('console-pill'),
+  consoleStepCount: $('console-step-count'),
+  consoleLastMsg: $('console-last-msg'),
+  consoleDrawer: $('console-drawer'),
+  ctabLogs: $('ctab-logs'),
+  ctabVal: $('ctab-val'),
+  ctabHistory: $('ctab-history'),
+  drawerStepCounter: $('drawer-step-counter'),
+  btnClearLogs: $('btn-clear-logs'),
+  btnCloseConsole: $('btn-close-console'),
+  consoleLogsPane: $('console-logs-pane'),
+  consoleValPane: $('console-val-pane'),
+  consoleHistoryPane: $('console-history-pane'),
+
+  contextMenu: $('context-menu'),
+  studioBackdrop: $('studio-backdrop'),
+  studioCatPill: $('studio-cat-pill'),
+  studioTitle: $('studio-title'),
+  studioType: $('studio-type'),
+  studioNodeId: $('studio-node-id'),
+  studioContextList: $('studio-context-list'),
+  studioParamsBody: $('studio-params-body'),
+  studioOutputBody: $('studio-output-body'),
+  studioPinStatus: $('studio-pin-status'),
+  btnStudioTest: $('btn-studio-test'),
+  btnStudioClose: $('btn-studio-close'),
+
+  settingsBackdrop: $('settings-backdrop'),
+  settingsContent: $('settings-content'),
+  btnSettingsClose: $('btn-settings-close'),
+  btnSettingsCancel: $('btn-settings-cancel'),
+  btnSettingsSave: $('btn-settings-save'),
+  btnSettingsReset: $('btn-settings-reset'),
+
+  dialogBackdrop: $('dialog-backdrop'),
+  dialogTitle: $('dialog-title'),
+  dialogClose: $('dialog-close'),
+  dialogForm: $('dialog-form'),
+  dialogContent: $('dialog-content'),
+  dialogError: $('dialog-error'),
+  dialogCancel: $('dialog-cancel'),
+  dialogConfirm: $('dialog-confirm'),
+  toastStack: $('toast-stack')
 };
 
-function cssEscape(value) {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(String(value));
-  }
-  return String(value).replace(/([^\w-])/g, '\\$1');
-}
+// =============================================================================
+// 1. Utilities & Toast
+// =============================================================================
 
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({
+  return String(s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
     '<': '&lt;',
     '>': '&gt;',
@@ -109,13 +245,19 @@ function escapeHtml(s) {
   }[c]));
 }
 
-function slugifyWorkflowId(name) {
-  const slug = String(name || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-  return slug || `wf-${Date.now()}`;
+function cssEscape(value) {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(String(value));
+  }
+  return String(value).replace(/([^\w-])/g, '\\$1');
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '#6366f1').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(99, 102, 241, ${alpha})`;
+  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
 }
 
 function isEditableElement(target) {
@@ -124,45 +266,75 @@ function isEditableElement(target) {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
 }
 
-function isModalOpen() {
-  return !els.modalBackdrop.classList.contains('hidden');
+function showToast(message) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  els.toastStack.appendChild(el);
+  setTimeout(() => el.remove(), 2400);
 }
 
-function updateToolbarState() {
-  const hasWf = Boolean(store.workflow);
-  els.dirtyBadge.classList.toggle('hidden', !store.isDirty);
-  els.btnUndo.disabled = !store.canUndo;
-  els.btnRedo.disabled = !store.canRedo;
-  els.btnSave.disabled = !hasWf;
-  els.btnRenameWf.disabled = !hasWf;
-  els.btnDeleteWf.disabled = !hasWf;
-  els.btnExport.disabled = !hasWf;
-  els.btnCopyJson.disabled = !hasWf;
-}
-
-store.subscribe(() => {
-  updateToolbarState();
-  if (store.workflow && state.ws && state.ws.readyState === WebSocket.OPEN) {
-    scheduleValidation();
+function copyText(text, label = null) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
   }
-});
+  showToast(label || `Copied ${text}`);
+}
 
-// ---------------------------------------------------------------------------
-// WebSocket RPC + exponential backoff
-// ---------------------------------------------------------------------------
+function portClass(portId) {
+  if (portId === 'exec.body') return 'port-body';
+  if (portId === 'exec.done') return 'port-done';
+  if (portId === 'exec.true') return 'port-true';
+  if (portId === 'exec.false') return 'port-false';
+  if (portId === 'exec.error') return 'port-error';
+  return 'port-default';
+}
+
+function defaultPortColor(portId, isLoop = false) {
+  const style = getComputedStyle(document.documentElement);
+  if (portId === 'exec.body') return style.getPropertyValue('--edge-body').trim() || '#8b5cf6';
+  if (portId === 'exec.done') return style.getPropertyValue('--edge-done').trim() || '#14b8a6';
+  if (portId === 'exec.true') return style.getPropertyValue('--edge-true').trim() || '#10b981';
+  if (portId === 'exec.false') return style.getPropertyValue('--edge-false').trim() || '#f59e0b';
+  if (portId === 'exec.error') return style.getPropertyValue('--edge-error').trim() || '#f43f5e';
+  if (isLoop) return style.getPropertyValue('--edge-loop').trim() || '#a78bfa';
+  return style.getPropertyValue('--edge-default').trim() || '#526285';
+}
+
+function applyTheme(theme) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  state.settings.theme = next;
+  els.btnTheme.textContent = next === 'light' ? 'Dark' : 'Light';
+  els.btnThemeDash.textContent = next === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+  if (state.activeView === 'editor') renderEdges();
+}
+
+function setBridgeStatus(mode, detail = '') {
+  state.connected = mode === 'online';
+  const label = mode === 'online' ? 'Online' : (mode === 'connecting' ? 'Connecting' : detail || 'Offline');
+  els.dashBridgeStatus.className = `bridge-status is-${mode}`;
+  els.dashBridgeStatus.innerHTML = `<span class="chip-dot"></span><span>${escapeHtml(label)}</span>`;
+  els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
+
+  els.wsPillText.textContent = mode === 'online' ? 'Connected' : label;
+  els.wsPill.className = `chip ${mode === 'online' ? 'chip-ok' : (mode === 'connecting' ? 'chip-warn' : 'chip-err')}`;
+}
+
+// =============================================================================
+// 2. WebSocket JSON-RPC & Real-Time Push Bridge
+// =============================================================================
 
 function rejectPendingRpc(reason) {
-  const error = new Error(reason);
-  for (const [, waiter] of state.pending) {
-    waiter.reject(error);
-  }
+  const err = new Error(reason);
+  for (const [, waiter] of state.pending) waiter.reject(err);
   state.pending.clear();
 }
 
 function rpc(method, params = {}) {
   return new Promise((resolve, reject) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-      reject(new Error('WebSocket disconnected.'));
+      reject(new Error('WebSocket bridge disconnected.'));
       return;
     }
     const id = String(state.rpcSeq++);
@@ -176,20 +348,44 @@ function rpc(method, params = {}) {
   });
 }
 
-function appendLog(entry) {
-  const div = document.createElement('div');
-  div.className = `log-${entry.level || 'INFO'}`;
-  const time = entry.timestampUtc ? new Date(entry.timestampUtc).toTimeString().slice(0, 8) : '--:--:--';
-  const node = entry.nodeId ? `[${entry.nodeId}] ` : '';
-  div.textContent = `${time} [${entry.level || 'INFO'}] ${node}${entry.message}`;
-  els.logList.prepend(div);
-  while (els.logList.children.length > 200) els.logList.lastChild.remove();
+function addLocalLog(level, message, nodeId = null) {
+  appendLogEntry({
+    timestampUtc: new Date().toISOString(),
+    level,
+    nodeId,
+    message
+  });
+}
+
+function appendLogEntry(entry) {
+  if (!entry) return;
+  const time = entry.timestampUtc ? new Date(entry.timestampUtc).toTimeString().slice(0, 8) : new Date().toTimeString().slice(0, 8);
+  const normalized = {
+    time,
+    level: String(entry.level || 'INFO').toUpperCase(),
+    nodeId: entry.nodeId || null,
+    message: String(entry.message || '')
+  };
+  state.logs.unshift(normalized);
+  if (state.logs.length > 200) state.logs.pop();
+  els.consoleLastMsg.textContent = (normalized.nodeId ? `[${normalized.nodeId}] ` : '') + normalized.message;
+  renderLogs();
 }
 
 function applyNodeSchemas(schemas) {
   state.schemas = Array.isArray(schemas) ? schemas : [];
-  state.schemaById = new Map(state.schemas.map(s => [s.typeId, s]));
+  state.schemaById = new Map(state.schemas.map((s) => [s.typeId, s]));
   renderPalette();
+}
+
+function applyServerSettings(raw) {
+  state.settings = normalizeSettings(raw, DEFAULT_STUDIO_SETTINGS);
+  applyTheme(state.settings.theme);
+  els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
+  if (state.activeView === 'editor') {
+    renderEdgeCustomizer();
+    renderEdges();
+  }
 }
 
 function connect() {
@@ -198,27 +394,41 @@ function connect() {
     state.reconnectTimer = null;
   }
 
-  els.wsPill.textContent = 'Connecting...';
-  els.wsPill.className = 'pill pill-warn';
-
+  setBridgeStatus('connecting', 'Connecting');
   const ws = new WebSocket(wsUrl);
   state.ws = ws;
 
   ws.onopen = async () => {
     state.reconnectDelayMs = BACKOFF_MIN_MS;
-    els.wsPill.textContent = 'Connected';
-    els.wsPill.className = 'pill pill-ok';
+    setBridgeStatus('online');
     try {
-      const schemas = await rpc('registry.getNodeSchemas');
+      const [schemas, settings, logs, history] = await Promise.all([
+        rpc('registry.getNodeSchemas'),
+        rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
+        rpc('run.logs').catch(() => []),
+        rpc('run.history').catch(() => [])
+      ]);
       applyNodeSchemas(schemas);
-      await refreshWorkflows();
-      const logs = await rpc('run.logs');
-      els.logList.innerHTML = '';
+      applyServerSettings(settings);
+
+      state.logs = [];
       if (Array.isArray(logs)) {
-        logs.forEach(appendLog);
+        for (const entry of logs) appendLogEntry(entry);
+      }
+      state.history = Array.isArray(history) ? history : [];
+      renderHistoryPane();
+
+      await refreshWorkflowList();
+      if (state.activeView === 'editor') {
+        const target = state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
+        if (target && (!store.workflow || store.workflow.id !== target)) {
+          await loadWorkflowById(target, { silent: true });
+        } else if (store.workflow) {
+          scheduleValidation();
+        }
       }
     } catch (err) {
-      appendLog({ level: 'ERROR', message: err.message });
+      addLocalLog('ERROR', `Bridge initialization failed: ${err.message}`);
     }
   };
 
@@ -234,153 +444,116 @@ function connect() {
       const { resolve, reject } = state.pending.get(msg.id);
       state.pending.delete(msg.id);
       if (msg.ok) resolve(msg.result);
-      else reject(new Error(msg.error || 'RPC failed'));
+      else reject(new Error(msg.error || 'RPC request failed.'));
       return;
     }
 
     if (msg.event === 'run.state') {
       state.run = msg.payload;
+      if (state.run && Array.isArray(state.run.breakpoints)) {
+        state.breakpoints = new Set(state.run.breakpoints);
+      }
       applyRunStateIncremental();
+      const st = String((state.run && state.run.status) || '').toLowerCase();
+      if (st === 'completed' || st === 'faulted' || st === 'aborted') {
+        rpc('run.history').then((h) => {
+          state.history = Array.isArray(h) ? h : [];
+          renderHistoryPane();
+        }).catch(() => {});
+      }
     } else if (msg.event === 'run.log') {
-      appendLog(msg.payload);
+      appendLogEntry(msg.payload);
     } else if (msg.event === 'game.status') {
       state.game = msg.payload;
-      updateGamePill();
+      if (!els.paneGame.classList.contains('hidden')) {
+        renderGameStatePanel();
+      }
     } else if (msg.event === 'registry.changed') {
       applyNodeSchemas(msg.payload);
-      renderCanvas();
-      if (state.selectedNodeId && !isEditableElement(document.activeElement)) {
-        renderInspector();
+      if (state.activeView === 'editor') {
+        renderCanvas();
+        if (state.selectedNodeId && !isEditableElement(document.activeElement)) {
+          renderInspector();
+        }
+        scheduleValidation();
       }
-      scheduleValidation();
-      appendLog({ level: 'INFO', message: `Node catalog updated (${state.schemas.length} nodes).` });
+      addLocalLog('INFO', `Node catalog updated (${state.schemas.length} nodes).`);
+    } else if (msg.event === 'workflow.changed') {
+      handleRemoteWorkflowChanged(msg.payload);
+    } else if (msg.event === 'settings.changed') {
+      applyServerSettings(msg.payload);
     }
   };
 
   ws.onclose = () => {
-    if (state.ws === ws) {
-      state.ws = null;
-    }
+    if (state.ws === ws) state.ws = null;
     rejectPendingRpc('WebSocket connection closed.');
     const waitSec = Math.round(state.reconnectDelayMs / 1000);
-    els.wsPill.textContent = `Disconnected (retry in ${waitSec}s)`;
-    els.wsPill.className = 'pill pill-err';
+    setBridgeStatus('offline', `Retry ${waitSec}s`);
     const delay = state.reconnectDelayMs;
     state.reconnectDelayMs = Math.min(BACKOFF_MAX_MS, state.reconnectDelayMs * 2);
     state.reconnectTimer = setTimeout(connect, delay);
   };
 }
 
-// ---------------------------------------------------------------------------
-// Inline HTML Modal System (zero browser prompt/confirm)
-// ---------------------------------------------------------------------------
+async function handleRemoteWorkflowChanged(evt) {
+  await refreshWorkflowList();
+  if (!evt || state.activeView !== 'editor' || !store.workflow) return;
 
-function closeModal() {
-  els.modalBackdrop.classList.add('hidden');
-  els.modalContent.innerHTML = '';
-  els.modalError.textContent = '';
-  els.modalError.classList.add('hidden');
-  els.modalConfirm.className = 'btn btn-primary';
-  els.modalConfirm.textContent = 'Confirm';
-  state.modalHandler = null;
-}
-
-function setModalError(message) {
-  if (!message) {
-    els.modalError.textContent = '';
-    els.modalError.classList.add('hidden');
-  } else {
-    els.modalError.textContent = message;
-    els.modalError.classList.remove('hidden');
-  }
-}
-
-function openModal({ title, confirmLabel = 'Confirm', confirmClass = 'btn btn-primary', bodyHtml, onInit, onSubmit }) {
-  els.modalTitle.textContent = title;
-  els.modalConfirm.textContent = confirmLabel;
-  els.modalConfirm.className = confirmClass;
-  els.modalContent.innerHTML = bodyHtml;
-  setModalError('');
-  state.modalHandler = onSubmit;
-  els.modalBackdrop.classList.remove('hidden');
-
-  if (typeof onInit === 'function') {
-    onInit(els.modalContent);
+  const curId = store.workflow.id;
+  if (evt.kind === 'deleted' && evt.workflowId === curId) {
+    showToast('Active workflow was deleted in plugin.');
+    const next = state.workflows[0];
+    if (next) await loadWorkflowById(next.id, { silent: true });
+    else showView('dashboard');
+    return;
   }
 
-  const firstInput = els.modalContent.querySelector('input, textarea, select');
-  if (firstInput) {
-    firstInput.focus();
-    if (typeof firstInput.select === 'function' && firstInput.type !== 'checkbox' && firstInput.type !== 'file') {
-      firstInput.select();
+  if (evt.kind === 'renamed' && evt.previousWorkflowId === curId) {
+    if (!store.isDirty) {
+      await loadWorkflowById(evt.workflowId, { silent: true });
+    } else {
+      showToast(`Workflow renamed to "${evt.workflowId}" externally.`);
+    }
+    return;
+  }
+
+  if (evt.kind === 'saved' && evt.workflowId === curId) {
+    if (!store.isDirty) {
+      const latest = await rpc('workflow.get', { id: curId }).catch(() => null);
+      if (latest) {
+        const curJson = JSON.stringify(store.workflow);
+        const nextJson = JSON.stringify(latest);
+        if (curJson !== nextJson) {
+          store.load(latest);
+          renderVariables();
+          renderCanvas();
+          if (state.selectedNodeId && !isEditableElement(document.activeElement)) renderInspector();
+          scheduleValidation();
+        }
+      }
+    } else {
+      showToast('This workflow was also modified externally.');
     }
   }
 }
 
-els.modalClose.addEventListener('click', closeModal);
-els.modalCancel.addEventListener('click', closeModal);
-els.modalBackdrop.addEventListener('mousedown', (e) => {
-  if (e.target === els.modalBackdrop) closeModal();
-});
-els.modalForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!state.modalHandler) {
-    closeModal();
-    return;
-  }
-  setModalError('');
+// =============================================================================
+// 3. Workflow List, Validation & Console Rendering
+// =============================================================================
+
+async function refreshWorkflowList() {
+  if (!state.connected) return;
   try {
-    const keepOpen = await state.modalHandler(els.modalContent);
-    if (!keepOpen) closeModal();
+    const list = await rpc('workflow.list');
+    state.workflows = Array.isArray(list) ? list : [];
+    populateWorkflowSelectOptions(state.activeWorkflowId);
+    if (state.activeView === 'dashboard') {
+      renderDashboard();
+    }
   } catch (err) {
-    setModalError(err && err.message ? err.message : String(err));
+    addLocalLog('WARN', `Failed to list workflows: ${err.message}`);
   }
-});
-
-// ---------------------------------------------------------------------------
-// Workflow Loading, Saving & Validation Banner
-// ---------------------------------------------------------------------------
-
-async function refreshWorkflows(selectId) {
-  state.workflows = await rpc('workflow.list');
-  els.wfSelect.innerHTML = '';
-  for (const w of state.workflows) {
-    const opt = document.createElement('option');
-    opt.value = w.id;
-    opt.textContent = w.name;
-    els.wfSelect.appendChild(opt);
-  }
-
-  const currentId = store.workflow && store.workflow.id;
-  const target =
-    selectId ||
-    (currentId && state.workflows.some(w => w.id === currentId) ? currentId : null) ||
-    (state.workflows[0] && state.workflows[0].id) ||
-    null;
-
-  if (target) {
-    els.wfSelect.value = target;
-    await loadWorkflow(target);
-  } else {
-    store.load(null);
-    state.selectedNodeId = null;
-    state.validation = null;
-    renderVariables();
-    renderCanvas();
-    renderInspector();
-    renderValidationBanner();
-  }
-}
-
-async function loadWorkflow(id) {
-  const wf = await rpc('workflow.get', { id });
-  store.load(wf);
-  state.selectedNodeId = null;
-  renderVariables();
-  renderCanvas();
-  renderInspector();
-  updateToolbarState();
-  await runValidation();
 }
 
 function scheduleValidation() {
@@ -388,404 +561,734 @@ function scheduleValidation() {
   state.validationTimer = setTimeout(() => {
     state.validationTimer = null;
     runValidation();
-  }, 250);
+  }, 220);
 }
 
 async function runValidation() {
-  if (!store.workflow || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+  if (!store.workflow || !state.connected) {
     state.validation = null;
-    renderValidationBanner();
+    state.validationIssues = [];
+    updateValidationChip();
     return null;
   }
-
   const seq = ++state.validationSeq;
   try {
     const result = await rpc('workflow.validate', { workflow: store.workflow });
     if (seq !== state.validationSeq) return result;
     state.validation = result;
-    renderValidationBanner();
+    state.validationIssues = mergeValidationIssues(result);
+    updateValidationChip();
     return result;
   } catch (err) {
     if (seq === state.validationSeq) {
-      appendLog({ level: 'WARN', message: `Validation check failed: ${err.message}` });
+      addLocalLog('WARN', `Validation check failed: ${err.message}`);
     }
     return null;
   }
 }
 
-function collectDisplayIssues(validation) {
-  if (!validation) return [];
-  const runIssues = Array.isArray(validation.runIssues) ? validation.runIssues : [];
-  const saveIssues = Array.isArray(validation.saveIssues) ? validation.saveIssues : [];
-  const seen = new Set();
-  const merged = [];
+function updateValidationChip() {
+  const issues = state.validationIssues || [];
+  const errs = issues.filter((i) => i.severity === 'error').length;
+  const warns = issues.filter((i) => i.severity === 'warning').length;
 
-  for (const issue of [...runIssues, ...saveIssues]) {
-    const key = `${issue.severity}|${issue.code}|${issue.nodeId || ''}|${issue.edgeId || ''}|${issue.message}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(issue);
+  if (errs > 0) {
+    els.valChipText.textContent = `${errs} ${errs === 1 ? 'Error' : 'Errors'}${warns ? ` · ${warns} Warn` : ''}`;
+    els.valChip.className = 'chip chip-err chip-btn';
+  } else if (warns > 0) {
+    els.valChipText.textContent = `${warns} ${warns === 1 ? 'Warning' : 'Warnings'}`;
+    els.valChip.className = 'chip chip-warn chip-btn';
+  } else {
+    els.valChipText.textContent = 'Valid';
+    els.valChip.className = 'chip chip-ok chip-btn';
   }
-  return merged;
+  renderValidationPane();
 }
 
-function renderValidationBanner() {
-  const val = state.validation;
-  if (!val || !store.workflow) {
-    els.validationBanner.classList.add('hidden');
+function renderValidationPane() {
+  els.consoleValPane.innerHTML = '';
+  if (!state.validationIssues || state.validationIssues.length === 0) {
+    els.consoleValPane.innerHTML = '<div class="empty-note">All validation checks passed. Workflow is ready to run.</div>';
     return;
   }
-
-  const issues = collectDisplayIssues(val);
-  const errors = issues.filter(i => i.severity === 'error');
-  const warnings = issues.filter(i => i.severity === 'warning');
-
-  els.validationBanner.classList.remove('hidden');
-  els.valErrBadge.classList.toggle('hidden', errors.length === 0);
-  els.valErrBadge.textContent = `${errors.length} ${errors.length === 1 ? 'Error' : 'Errors'}`;
-
-  els.valWarnBadge.classList.toggle('hidden', warnings.length === 0);
-  els.valWarnBadge.textContent = `${warnings.length} ${warnings.length === 1 ? 'Warning' : 'Warnings'}`;
-
-  els.valOkBadge.classList.toggle('hidden', issues.length > 0);
-  els.valHint.textContent = issues.length === 0
-    ? 'Workflow passed save & run validation.'
-    : (val.canSave && !val.canRun
-      ? 'Save allowed (Ghost Nodes preserved), but run is blocked until errors are resolved.'
-      : 'Click an issue to focus its node on the canvas.');
-
-  els.btnToggleValidation.classList.toggle('hidden', issues.length === 0);
-  els.btnToggleValidation.textContent = state.validationCollapsed ? `Show (${issues.length})` : 'Hide';
-
-  els.validationList.innerHTML = '';
-  els.validationList.classList.toggle('hidden', issues.length === 0 || state.validationCollapsed);
-
-  for (const issue of issues) {
-    const item = document.createElement('button');
-    item.type = 'button';
+  for (const issue of state.validationIssues) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
     const hasNode = Boolean(issue.nodeId && store.getNode(issue.nodeId));
-    item.className = `validation-item severity-${issue.severity}${hasNode ? ' clickable' : ''}`;
-    item.innerHTML = `
-      <span>${escapeHtml(issue.message)}</span>
-      <span class="validation-code">${escapeHtml(issue.code || '')}${issue.nodeId ? ` · ${escapeHtml(issue.nodeId)}` : ''}</span>
+    btn.className = `val-item ${issue.severity === 'error' ? 'err' : 'warn'}${hasNode ? ' clickable' : ''}`;
+    btn.innerHTML = `
+      <div style="font-weight:600;color:var(--text);">${escapeHtml(issue.message)}</div>
+      <div class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(issue.code || '')}${issue.nodeId ? ` · Click to focus ${escapeHtml(issue.nodeId)}` : ''}</div>
     `;
-    if (hasNode) {
-      item.addEventListener('click', () => focusNode(issue.nodeId));
-    }
-    els.validationList.appendChild(item);
+    if (hasNode) btn.addEventListener('click', () => focusNode(issue.nodeId));
+    els.consoleValPane.appendChild(btn);
   }
 }
 
-function focusNode(nodeId) {
-  const node = store.getNode(nodeId);
-  if (!node) return;
-
-  state.selectedNodeId = node.id;
-  const viewW = els.canvasWrap.clientWidth || 800;
-  const viewH = els.canvasWrap.clientHeight || 500;
-  const cardW = 215;
-  const cardH = 110;
-  state.pan.x = Math.round(viewW / 2 - (node.position.x + cardW / 2) * state.zoom);
-  state.pan.y = Math.round(viewH / 2 - (node.position.y + cardH / 2) * state.zoom);
-
-  applyStageTransform();
-  renderEdges();
-  renderInspector();
-  updateSelectedCardClasses();
-
-  const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
-  if (card) {
-    card.classList.add('focus-pulse');
-    setTimeout(() => card.classList.remove('focus-pulse'), 900);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Incremental Run State & Game Status Updates (zero Inspector focus loss)
-// ---------------------------------------------------------------------------
-
-function updateRunBadges() {
-  if (!state.run) return;
-  const st = String(state.run.status || 'idle').toUpperCase();
-  els.runPill.textContent = st;
-  els.runPill.className = 'pill ' + (
-    st === 'RUNNING' || st === 'COMPLETED'
-      ? 'pill-ok'
-      : (st === 'FAULTED' || st === 'ABORTED' ? 'pill-err' : 'pill-warn')
-  );
-  els.stepCounter.textContent = `${state.run.stepsExecuted || 0} steps`;
-  els.btnPause.textContent = st === 'PAUSED' ? '▶ Resume' : '⏸ Pause';
-}
-
-function updateGamePill() {
-  const g = state.game;
-  if (!g || !g.isLoggedIn) {
-    els.gamePill.textContent = 'FFXIV: Offline';
-    els.gamePill.className = 'pill';
+function renderLogs() {
+  els.consoleLogsPane.innerHTML = '';
+  if (state.logs.length === 0) {
+    els.consoleLogsPane.innerHTML = '<div class="empty-note">No log entries yet. Press Run or Step to execute.</div>';
     return;
   }
-  const tgt = g.targetName ? ` · Target: ${g.targetName} (${g.targetDataId})` : '';
-  els.gamePill.textContent = `Zone ${g.territoryType} · Leves ${g.leveAllowances}${tgt}`;
-  els.gamePill.className = 'pill pill-ok';
-}
-
-function applyRunStateIncremental() {
-  updateRunBadges();
-  if (!store.workflow) return;
-
-  const bps = new Set((state.run && state.run.breakpoints) || []);
-  const pins = (state.run && state.run.nodePins) || {};
-  const activeEdgeId = state.run && state.run.lastEdgeId;
-
-  // Update each .node-card status class, breakpoint dot, and elapsed badge in place
-  for (const node of store.workflow.nodes) {
-    const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
-    if (!card) continue;
-
-    card.classList.remove('state-running', 'state-completed', 'state-faulted', 'state-paused', 'state-skipped');
-    const pin = pins[node.id];
-    if (pin && pin.status) {
-      card.classList.add(`state-${pin.status}`);
-    }
-
-    const bpDot = card.querySelector('.bp-dot');
-    if (bpDot) {
-      bpDot.classList.toggle('hidden', !bps.has(node.id));
-    }
-
-    const elapsedEl = card.querySelector('.node-elapsed');
-    if (elapsedEl) {
-      elapsedEl.textContent = pin && Number.isFinite(pin.elapsedMs)
-        ? ` · ${Math.round(pin.elapsedMs)}ms`
-        : '';
-    }
-  }
-
-  // Update active edge animation class in place
-  const edgePaths = els.edgeLayer.querySelectorAll('.edge-path[data-edge-id]');
-  for (const path of edgePaths) {
-    path.classList.toggle('active-edge', Boolean(activeEdgeId) && path.dataset.edgeId === activeEdgeId);
-  }
-
-  // Update Inspector Pin Data <pre> and breakpoint toggle in place without rebuilding the form
-  if (state.selectedNodeId) {
-    const pinPre = document.getElementById('insp-pin-pre');
-    if (pinPre) {
-      const pin = pins[state.selectedNodeId];
-      pinPre.textContent = pin ? JSON.stringify(pin, null, 2) : 'Not executed yet.';
-    }
-    const bpCheckbox = document.getElementById('f-bp');
-    if (bpCheckbox && document.activeElement !== bpCheckbox) {
-      bpCheckbox.checked = bps.has(state.selectedNodeId);
-    }
+  for (const l of state.logs) {
+    const row = document.createElement('div');
+    row.className = `log-row log-${l.level}`;
+    row.innerHTML = `
+      <div class="log-row-meta">
+        <span class="log-level">${escapeHtml(l.level)}${l.nodeId ? ` · ${escapeHtml(l.nodeId)}` : ''}</span>
+        <span class="log-time">${escapeHtml(l.time)}</span>
+      </div>
+      <div class="log-msg">${escapeHtml(l.message)}</div>
+    `;
+    els.consoleLogsPane.appendChild(row);
   }
 }
 
-// ---------------------------------------------------------------------------
-// Palette & Variable Editor
-// ---------------------------------------------------------------------------
+function renderHistoryPane() {
+  els.consoleHistoryPane.innerHTML = '';
+  if (!state.history || state.history.length === 0) {
+    els.consoleHistoryPane.innerHTML = '<div class="empty-note">No completed runs recorded yet.</div>';
+    return;
+  }
+  for (let i = state.history.length - 1; i >= 0; i--) {
+    const run = state.history[i];
+    const st = String(run.status || '').toUpperCase();
+    const tone = st === 'COMPLETED' ? 'INFO' : (st === 'ABORTED' ? 'WARN' : 'ERROR');
+    const time = run.startedAtUtc ? new Date(run.startedAtUtc).toTimeString().slice(0, 8) : '--:--:--';
+    const row = document.createElement('div');
+    row.className = `log-row log-${tone}`;
+    row.innerHTML = `
+      <div class="log-row-meta">
+        <span class="log-level">${escapeHtml(st)} · ${escapeHtml(run.workflowName || run.workflowId || '')}</span>
+        <span class="log-time">${escapeHtml(time)}</span>
+      </div>
+      <div class="log-msg">Run ${escapeHtml(run.runId || '')} · ${run.stepsExecuted || 0} steps · ${Math.round(run.durationMs || 0)}ms${run.statusReason ? ` — ${escapeHtml(run.statusReason)}` : ''}</div>
+    `;
+    els.consoleHistoryPane.appendChild(row);
+  }
+}
+
+// =============================================================================
+// 4. View Switcher & Workflows Main Dashboard
+// =============================================================================
+
+async function showView(viewName, workflowId = null, autoRun = false) {
+  closeContextMenu();
+  els.wfMenu.classList.add('hidden');
+  if (viewName === 'dashboard') {
+    state.activeView = 'dashboard';
+    els.viewEditor.classList.add('hidden');
+    els.viewDashboard.classList.remove('hidden');
+    await refreshWorkflowList();
+    renderDashboard();
+  } else {
+    state.activeView = 'editor';
+    els.viewDashboard.classList.add('hidden');
+    els.viewEditor.classList.remove('hidden');
+    const targetId = workflowId || state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
+    if (targetId && (!store.workflow || store.workflow.id !== targetId)) {
+      await loadWorkflowById(targetId);
+    } else if (store.workflow) {
+      populateWorkflowSelectOptions(store.workflow.id);
+      renderCanvas();
+      renderEdgeCustomizer();
+      requestAnimationFrame(() => positionEdgeCustomizer());
+    }
+    if (autoRun && store.workflow) {
+      await startRun(false);
+    }
+  }
+}
+
+function renderDashboard() {
+  const list = state.workflows || [];
+  els.navWfCount.textContent = String(list.length);
+
+  const total = list.length;
+  const validCount = list.filter((w) => w.healthStatus === 'valid').length;
+  const warnCount = list.filter((w) => w.healthStatus === 'warnings').length;
+  const invCount = list.filter((w) => w.healthStatus === 'invalid').length;
+
+  els.statTotal.textContent = String(total);
+  els.statValid.textContent = String(validCount);
+  els.statWarn.textContent = String(warnCount);
+  els.statInvalid.textContent = String(invCount);
+
+  document.querySelectorAll('[data-stat-filter]').forEach((c) => c.classList.toggle('active', c.dataset.statFilter === state.dashFilter));
+  document.querySelectorAll('[data-dash-filter]').forEach((p) => p.classList.toggle('active', p.dataset.dashFilter === state.dashFilter));
+  els.dashViewList.classList.toggle('active', state.dashView === 'list');
+  els.dashViewGrid.classList.toggle('active', state.dashView === 'grid');
+  els.dashWfList.className = `wf-collection mode-${state.dashView}`;
+
+  const filtered = filterAndSortWorkflows(list, {
+    filter: state.dashFilter,
+    search: state.dashSearch,
+    sort: state.dashSort
+  });
+
+  els.dashWfList.innerHTML = '';
+  if (filtered.length === 0) {
+    els.dashWfList.innerHTML = `<div class="empty-note" style="padding:24px;text-align:center;">${
+      list.length === 0
+        ? (state.connected ? 'No workflows yet. Create or import a workflow to get started.' : 'Connecting to AetherFlow plugin bridge...')
+        : 'No workflows match the current filter.'
+    }</div>`;
+    return;
+  }
+
+  for (const wf of filtered) {
+    const card = document.createElement('div');
+    card.className = 'wf-card';
+
+    let statusBadge = `<span class="chip chip-ok"><span class="chip-dot"></span>Valid</span>`;
+    if (wf.healthStatus === 'invalid') {
+      statusBadge = `<span class="chip chip-err"><span class="chip-dot"></span>Invalid · ${wf.errorCount} ${wf.errorCount === 1 ? 'Error' : 'Errors'}</span>`;
+    } else if (wf.healthStatus === 'warnings') {
+      statusBadge = `<span class="chip chip-warn"><span class="chip-dot"></span>Valid · ${wf.warningCount} ${wf.warningCount === 1 ? 'Warning' : 'Warnings'}</span>`;
+    }
+
+    const issueHintHtml = wf.firstIssueMessage
+      ? `<div class="wf-card-issue ${wf.firstIssueSeverity === 'error' ? 'err' : 'warn'}">${escapeHtml(wf.firstIssueMessage)}</div>`
+      : '';
+
+    const packs = Array.isArray(wf.requiredPacks) && wf.requiredPacks.length > 0 ? wf.requiredPacks : ['core.builtin'];
+    const updatedLabel = formatRelativeTime(wf.updatedAtUtc);
+
+    card.innerHTML = `
+      <div class="wf-card-main">
+        <div class="wf-card-top">
+          ${statusBadge}
+          <span class="wf-card-name">${escapeHtml(wf.name)}</span>
+          <span class="wf-card-id">${escapeHtml(wf.id)}</span>
+        </div>
+        <div class="wf-card-desc">${escapeHtml(wf.description || 'No description provided.')}</div>
+        ${issueHintHtml}
+        <div class="wf-card-meta">
+          <span class="wf-meta-pill tabular">${wf.nodeCount || 0} nodes · ${wf.edgeCount || 0} wires</span>
+          <span class="wf-meta-pill tabular">${wf.exposedVarCount || 0} HUD vars</span>
+          <span class="wf-meta-pill mono" style="font-size:10.5px;">${escapeHtml(packs.join(', '))}</span>
+          <span class="wf-meta-pill">Updated ${escapeHtml(updatedLabel)}</span>
+        </div>
+      </div>
+      <div class="wf-card-actions">
+        <button type="button" class="btn btn-primary btn-sm act-open">Open Editor</button>
+        <button type="button" class="btn btn-run btn-sm act-run" ${!wf.canRun ? 'disabled title="Fix validation errors before running"' : ''}>Run</button>
+        <button type="button" class="btn btn-ghost btn-sm act-dup">Duplicate</button>
+        <button type="button" class="btn btn-danger-soft btn-sm act-del">Delete</button>
+      </div>
+    `;
+
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      showView('editor', wf.id);
+    });
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openWorkflowRowContextMenu(e.clientX, e.clientY, wf);
+    });
+    card.querySelector('.act-open').addEventListener('click', () => showView('editor', wf.id));
+    card.querySelector('.act-run').addEventListener('click', () => showView('editor', wf.id, true));
+    card.querySelector('.act-dup').addEventListener('click', () => duplicateWorkflowById(wf.id));
+    card.querySelector('.act-del').addEventListener('click', () => confirmDeleteWorkflow(wf));
+
+    els.dashWfList.appendChild(card);
+  }
+}
+
+async function duplicateWorkflowById(id) {
+  try {
+    const res = await rpc('workflow.duplicate', { id });
+    showToast(`Duplicated as "${res.name}"`);
+    await refreshWorkflowList();
+    if (state.activeView === 'editor') {
+      await loadWorkflowById(res.id);
+    }
+  } catch (err) {
+    showToast(`Duplicate failed: ${err.message}`);
+  }
+}
+
+function confirmDeleteWorkflow(wf) {
+  if (!wf) return;
+  openDialog({
+    title: 'Delete Workflow',
+    confirmLabel: 'Delete',
+    confirmClass: 'btn btn-danger',
+    bodyHtml: `<p style="margin:0;color:var(--text-secondary);">Delete <strong>${escapeHtml(wf.name)}</strong> (<span class="mono">${escapeHtml(wf.id)}</span>)? This permanently removes the workflow file.</p>`,
+    onSubmit: async () => {
+      await rpc('workflow.delete', { id: wf.id });
+      showToast(`Deleted "${wf.name}"`);
+      if (state.activeWorkflowId === wf.id) state.activeWorkflowId = null;
+      await refreshWorkflowList();
+      if (state.activeView === 'editor') {
+        const next = state.workflows[0];
+        if (next) await loadWorkflowById(next.id);
+        else {
+          store.load(null);
+          showView('dashboard');
+        }
+      }
+    }
+  });
+}
+
+// =============================================================================
+// 5. Left Dock: Palette, Variables & Live Game State
+// =============================================================================
+
+function openLeftDock(tab = 'nodes') {
+  if (state.consoleOpen) {
+    state.consoleOpen = false;
+    syncConsoleDrawer();
+  }
+  els.leftDock.classList.remove('collapsed');
+  els.dockReopenBar.classList.add('hidden');
+  els.tabNodes.classList.toggle('active', tab === 'nodes');
+  els.tabVars.classList.toggle('active', tab === 'vars');
+  els.tabGame.classList.toggle('active', tab === 'game');
+  els.paneNodes.classList.toggle('hidden', tab !== 'nodes');
+  els.paneVars.classList.toggle('hidden', tab !== 'vars');
+  els.paneGame.classList.toggle('hidden', tab !== 'game');
+  if (tab === 'game') renderGameStatePanel();
+  positionEdgeCustomizer();
+}
+
+function closeLeftDock() {
+  els.leftDock.classList.add('collapsed');
+  if (!state.consoleOpen) els.dockReopenBar.classList.remove('hidden');
+  positionEdgeCustomizer();
+}
 
 function renderPalette() {
+  const addable = state.schemas.filter((s) => s.typeId !== 'core.start');
+  els.paletteSearch.placeholder = `Search ${addable.length} built-in nodes...`;
   const q = els.paletteSearch.value.trim().toLowerCase();
   els.paletteList.innerHTML = '';
   const groups = new Map();
-
-  for (const s of state.schemas) {
-    if (s.typeId === 'core.start') continue;
-    if (
-      q &&
-      !s.displayName.toLowerCase().includes(q) &&
-      !s.typeId.toLowerCase().includes(q) &&
-      !s.category.toLowerCase().includes(q)
-    ) {
-      continue;
-    }
+  for (const s of addable) {
+    if (q && !s.displayName.toLowerCase().includes(q) && !s.category.toLowerCase().includes(q) && !s.typeId.toLowerCase().includes(q)) continue;
     if (!groups.has(s.category)) groups.set(s.category, []);
     groups.get(s.category).push(s);
   }
-
+  if (groups.size === 0) {
+    els.paletteList.innerHTML = '<div class="empty-note">No matching nodes found.</div>';
+    return;
+  }
   for (const [cat, items] of groups) {
     const h = document.createElement('div');
-    h.className = 'cat-label';
+    h.className = 'cat-heading';
     h.textContent = cat;
     els.paletteList.appendChild(h);
-
     for (const s of items) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'palette-item';
-      btn.style.borderLeftColor = s.accentColor || '#3b82f6';
-      btn.innerHTML = `<div class="title">${escapeHtml(s.displayName)}</div><div class="desc">${escapeHtml(s.description)}</div>`;
-      btn.addEventListener('click', () => addNodeToCanvas(s));
+      btn.className = 'palette-card';
+      btn.draggable = true;
+      btn.style.setProperty('--item-accent', s.accentColor || '#6366f1');
+      btn.innerHTML = `
+        <div class="palette-card-head">
+          <span class="palette-card-title">${escapeHtml(s.displayName)}</span>
+          <span class="palette-card-add">+ Add</span>
+        </div>
+        <div class="palette-card-desc">${escapeHtml(s.description || '')}</div>
+      `;
+      btn.addEventListener('click', () => addNodeCentered(s));
+      btn.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('application/x-aetherflow-node', s.typeId);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
       els.paletteList.appendChild(btn);
     }
   }
 }
 
-function addNodeToCanvas(schema) {
+function addNodeCentered(schema, customPos = null) {
   if (!store.workflow) return;
-  const x = Math.round((240 - state.pan.x) / state.zoom);
-  const y = Math.round((160 - state.pan.y) / state.zoom);
-  const node = store.addNode(schema, { x, y });
+  const rect = els.stageContainer.getBoundingClientRect();
+  let pos = customPos || {
+    x: (rect.width / 2 - state.pan.x) / state.zoom - 142,
+    y: (rect.height / 2 - state.pan.y) / state.zoom - 80
+  };
+  if (state.settings.snapToGrid) {
+    pos = { x: Math.round(pos.x / 24) * 24, y: Math.round(pos.y / 24) * 24 };
+  }
+  const node = store.addNode(schema, pos, {
+    timeoutMs: state.settings.defaultNodeTimeoutMs,
+    maxRetries: state.settings.defaultMaxRetries
+  });
   if (!node) return;
-
-  state.selectedNodeId = node.id;
+  selectNode(node.id, true);
   renderCanvas();
-  renderInspector();
+  showToast(`Added "${schema.displayName}"`);
+}
+
+function refreshAfterVariableChange() {
+  renderVariables();
+  if (state.selectedNodeId && !els.inspectorDrawer.classList.contains('closed')) {
+    const activeInInsp = document.activeElement && els.inspBody.contains(document.activeElement);
+    if (!activeInInsp) renderInspector();
+  }
 }
 
 function renderVariables() {
   els.varList.innerHTML = '';
-  if (!store.workflow) return;
-
-  const entries = Object.entries(store.workflow.variables || {});
+  const wf = store.workflow;
+  if (!wf) return;
+  const entries = Object.entries(wf.variables || {});
   if (entries.length === 0) {
-    els.varList.innerHTML = '<div class="empty-state">No variables defined yet.</div>';
+    els.varList.innerHTML = '<div class="empty-note">No workflow variables yet. Add one to parameterize nodes or expose controls in the Runner HUD.</div>';
+    return;
+  }
+  for (const [key, def] of entries) {
+    const card = document.createElement('div');
+    card.className = 'var-card';
+    const t = def.type || 'string';
+    card.innerHTML = `
+      <div class="var-card-head">
+        <button type="button" class="var-name-chip" title="Copy {{ vars.${escapeHtml(key)} }}">${escapeHtml(key)}</button>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="btn btn-ghost btn-xs var-edit">Edit</button>
+          <button type="button" class="btn btn-danger-soft btn-xs var-del">Del</button>
+        </div>
+      </div>
+      <div class="var-grid">
+        <select class="input var-type" style="height:28px;font-size:11.5px;">
+          <option value="string" ${t === 'string' ? 'selected' : ''}>string</option>
+          <option value="int" ${t === 'int' ? 'selected' : ''}>int</option>
+          <option value="float" ${t === 'float' ? 'selected' : ''}>float</option>
+          <option value="bool" ${t === 'bool' ? 'selected' : ''}>bool</option>
+        </select>
+        ${t === 'bool'
+          ? `<label class="switch-row" style="justify-content:flex-start;">
+               <span class="switch"><input type="checkbox" class="var-def-bool" ${def.default ? 'checked' : ''} /><span class="switch-track"></span></span>
+               <span class="mono" style="font-size:11px;">${def.default ? 'true' : 'false'}</span>
+             </label>`
+          : `<input class="input var-def-val" style="height:28px;font-size:11.5px;" value="${escapeHtml(String(def.default ?? ''))}" />`
+        }
+      </div>
+      <label class="switch-row" style="font-size:11.5px;">
+        <span>Expose in Runner HUD</span>
+        <span class="switch"><input type="checkbox" class="var-exp" ${def.exposed ? 'checked' : ''} /><span class="switch-track"></span></span>
+      </label>
+    `;
+    card.querySelector('.var-name-chip').addEventListener('click', () => copyText(`{{ vars.${key} }}`));
+    card.querySelector('.var-type').addEventListener('change', (e) => { store.updateVariable(key, { type: e.target.value }); renderVariables(); });
+    const boolEl = card.querySelector('.var-def-bool');
+    if (boolEl) boolEl.addEventListener('change', (e) => { store.updateVariable(key, { default: e.target.checked }); renderVariables(); });
+    else card.querySelector('.var-def-val').addEventListener('change', (e) => { store.updateVariable(key, { default: e.target.value }); renderVariables(); });
+    card.querySelector('.var-exp').addEventListener('change', (e) => { store.updateVariable(key, { exposed: e.target.checked }); });
+    card.querySelector('.var-edit').addEventListener('click', () => openVariableDialog(key));
+    card.querySelector('.var-del').addEventListener('click', () => { store.deleteVariable(key); refreshAfterVariableChange(); showToast(`Deleted variable "${key}"`); });
+    els.varList.appendChild(card);
+  }
+}
+
+function renderGameStatePanel() {
+  const gs = state.game;
+  const list = els.gameStateList;
+  list.innerHTML = '';
+
+  const online = Boolean(gs && gs.isLoggedIn);
+  els.gsStatusBanner.classList.toggle('is-offline', !online);
+  els.gsStatusLabel.textContent = online ? 'FFXIV Logged In (2 Hz)' : 'FFXIV Offline / Not Logged In';
+
+  if (!gs) {
+    list.innerHTML = '<div class="empty-note">Waiting for live GameStateSnapshot from the Dalamud plugin...</div>';
     return;
   }
 
-  for (const [key, def] of entries) {
-    const row = document.createElement('div');
-    row.className = 'var-row';
-    const currentType = def.type || 'string';
-
-    row.innerHTML = `
-      <div class="var-head">
-        <span class="var-name" title="${escapeHtml(key)}">${escapeHtml(key)}</span>
-        <div class="var-actions">
-          <button type="button" class="btn btn-xs var-edit-btn" title="Rename or edit variable">Edit</button>
-          <button type="button" class="btn btn-xs btn-danger-outline var-del-btn" title="Delete variable">✕</button>
-        </div>
-      </div>
-      <div class="var-controls">
-        <select class="input var-type-select" aria-label="Variable type">
-          <option value="string" ${currentType === 'string' ? 'selected' : ''}>string</option>
-          <option value="int" ${currentType === 'int' ? 'selected' : ''}>int</option>
-          <option value="float" ${currentType === 'float' ? 'selected' : ''}>float</option>
-          <option value="bool" ${currentType === 'bool' ? 'selected' : ''}>bool</option>
-        </select>
-        ${currentType === 'bool'
-          ? `<label class="var-exposed"><input type="checkbox" class="var-default-bool" ${def.default ? 'checked' : ''} /><span>${def.default ? 'true' : 'false'}</span></label>`
-          : `<input class="input var-default-input" value="${escapeHtml(String(def.default ?? ''))}" aria-label="Default value" />`
-        }
-      </div>
-      <label class="var-exposed">
-        <input type="checkbox" class="var-exposed-cb" ${def.exposed ? 'checked' : ''} />
-        <span>Expose in Runner HUD</span>
-      </label>
+  const addSection = (title) => {
+    const h = document.createElement('div');
+    h.className = 'cat-heading';
+    h.textContent = title;
+    list.appendChild(h);
+  };
+  const addMetricRow = (label, expr, value) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gs-row';
+    btn.title = `Click to copy {{ ${expr} }}`;
+    btn.innerHTML = `
+      <span class="gs-row-left">
+        <span class="gs-row-label">${escapeHtml(label)}</span>
+        <span class="gs-row-expr">${escapeHtml(expr)}</span>
+      </span>
+      <span class="gs-row-val tabular">${escapeHtml(String(value))}</span>
     `;
+    btn.addEventListener('click', () => copyText(`{{ ${expr} }}`));
+    list.appendChild(btn);
+  };
 
-    row.querySelector('.var-type-select').addEventListener('change', (e) => {
-      store.updateVariable(key, { type: e.target.value });
-      renderVariables();
-    });
+  const pos = gs.playerPosition || { x: 0, y: 0, z: 0 };
+  addSection('Zone & Target (Click to copy)');
+  addMetricRow('Territory ID', 'territoryId()', gs.territoryType ?? 0);
+  addMetricRow('Player Position', 'distanceTo(x, y, z)', `${Number(pos.x || 0).toFixed(1)}, ${Number(pos.y || 0).toFixed(1)}, ${Number(pos.z || 0).toFixed(1)}`);
+  addMetricRow('Target Name', 'targetName()', gs.targetName ? `${gs.targetName} (${Number(gs.targetDistance || 0).toFixed(1)}y)` : 'None');
+  addMetricRow('Target DataId', 'targetDataId()', gs.targetDataId ?? 0);
 
-    const boolInput = row.querySelector('.var-default-bool');
-    if (boolInput) {
-      boolInput.addEventListener('change', (e) => {
-        store.updateVariable(key, { default: e.target.checked });
-        const span = boolInput.nextElementSibling;
-        if (span) span.textContent = e.target.checked ? 'true' : 'false';
-      });
-    } else {
-      const defInput = row.querySelector('.var-default-input');
-      defInput.addEventListener('change', (e) => {
-        store.updateVariable(key, { default: e.target.value });
-        renderVariables();
-      });
-    }
+  addSection('Resources & Leves');
+  addMetricRow('Leve Allowances', 'leveAllowances()', gs.leveAllowances ?? 0);
+  addMetricRow('Accepted Leves', 'acceptedLeves()', gs.acceptedLeveQuests ?? 0);
+  addMetricRow('Gil', 'gil()', Number(gs.gil || 0).toLocaleString());
 
-    row.querySelector('.var-exposed-cb').addEventListener('change', (e) => {
-      store.updateVariable(key, { exposed: e.target.checked });
-    });
-
-    row.querySelector('.var-edit-btn').addEventListener('click', () => openVariableModal(key));
-    row.querySelector('.var-del-btn').addEventListener('click', () => {
-      if (store.deleteVariable(key)) {
-        renderVariables();
-      }
-    });
-
-    els.varList.appendChild(row);
+  addSection('Character Flags (Click to copy)');
+  const flagGrid = document.createElement('div');
+  flagGrid.className = 'gs-flags-grid';
+  const flags = [
+    { key: 'isLoggedIn', label: 'Logged In', expr: 'isLoggedIn()', tone: '' },
+    { key: 'isOccupied', label: 'Occupied', expr: 'isOccupied()', tone: 'is-warn' },
+    { key: 'isInCombat', label: 'In Combat', expr: 'isInCombat()', tone: 'is-danger' },
+    { key: 'isMounted', label: 'Mounted', expr: 'isMounted()', tone: 'is-warn' },
+    { key: 'isDead', label: 'Dead', expr: 'isDead()', tone: 'is-danger' },
+    { key: 'isBetweenAreas', label: 'Zoning', expr: 'isBetweenAreas()', tone: 'is-warn' }
+  ];
+  for (const f of flags) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `gs-flag-btn ${f.tone}${gs[f.key] ? ' is-true' : ''}`;
+    b.title = `Click to copy ${f.expr}`;
+    b.innerHTML = `<span>${escapeHtml(f.label)}</span><span class="gs-flag-dot"></span>`;
+    b.addEventListener('click', () => copyText(f.expr));
+    flagGrid.appendChild(b);
   }
-}
+  list.appendChild(flagGrid);
 
-function openVariableModal(existingName = null) {
-  if (!store.workflow) return;
-  const existing = existingName ? store.workflow.variables[existingName] : null;
-  const isEdit = Boolean(existing);
-
-  openModal({
-    title: isEdit ? `Edit Variable "${existingName}"` : 'Add Workflow Variable',
-    confirmLabel: isEdit ? 'Save Variable' : 'Add Variable',
-    bodyHtml: `
-      <div class="field">
-        <label for="m-var-name">Variable Name</label>
-        <input id="m-var-name" class="input" value="${escapeHtml(existingName || '')}" placeholder="e.g. maxLoops" />
-      </div>
-      <div class="field">
-        <label for="m-var-type">Type</label>
-        <select id="m-var-type" class="input">
-          <option value="string" ${(!existing || existing.type === 'string') ? 'selected' : ''}>string</option>
-          <option value="int" ${(existing && existing.type === 'int') ? 'selected' : ''}>int</option>
-          <option value="float" ${(existing && existing.type === 'float') ? 'selected' : ''}>float</option>
-          <option value="bool" ${(existing && existing.type === 'bool') ? 'selected' : ''}>bool</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="m-var-default">Default Value</label>
-        <input id="m-var-default" class="input" value="${escapeHtml(existing ? String(existing.default ?? '') : '')}" placeholder="Default value" />
-      </div>
-      <div class="field">
-        <label for="m-var-label">HUD Label</label>
-        <input id="m-var-label" class="input" value="${escapeHtml(existing ? (existing.label || existingName) : '')}" placeholder="Optional display label" />
-      </div>
-      <label class="var-exposed">
-        <input id="m-var-exposed" type="checkbox" ${(!existing || existing.exposed) ? 'checked' : ''} />
-        <span>Expose in Runner HUD</span>
-      </label>
-    `,
-    onSubmit: (root) => {
-      const name = root.querySelector('#m-var-name').value.trim();
-      const type = root.querySelector('#m-var-type').value;
-      const defaultVal = root.querySelector('#m-var-default').value;
-      const label = root.querySelector('#m-var-label').value.trim();
-      const exposed = root.querySelector('#m-var-exposed').checked;
-
-      if (!name) {
-        throw new Error('Variable name is required.');
-      }
-
-      if (isEdit) {
-        if (name !== existingName) {
-          if (!store.renameVariable(existingName, name)) {
-            throw new Error(`A variable named "${name}" already exists.`);
-          }
-        }
-        store.updateVariable(name, { type, default: defaultVal, exposed, label: label || name });
-      } else {
-        if (!store.addVariable(name, { type, default: defaultVal, exposed, label: label || name })) {
-          throw new Error(`A variable named "${name}" already exists.`);
-        }
-      }
-      renderVariables();
+  const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
+  addSection(`Visible UI Addons (${visibleAddons.length})`);
+  const addonWrap = document.createElement('div');
+  addonWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+  if (visibleAddons.length === 0) {
+    addonWrap.innerHTML = '<div class="empty-note">No tracked UI addons open.</div>';
+  } else {
+    for (const a of visibleAddons) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'var-name-chip';
+      chip.textContent = a;
+      chip.title = `Copy addonVisible("${a}")`;
+      chip.addEventListener('click', () => copyText(`addonVisible("${a}")`));
+      addonWrap.appendChild(chip);
     }
-  });
+  }
+  list.appendChild(addonWrap);
+
+  const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
+  addSection(`Active Conditions (${activeConditions.length})`);
+  const condWrap = document.createElement('div');
+  condWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+  if (activeConditions.length === 0) {
+    condWrap.innerHTML = '<div class="empty-note">None</div>';
+  } else {
+    for (const c of activeConditions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'var-name-chip';
+      chip.textContent = c;
+      chip.title = `Copy hasCondition("${c}")`;
+      chip.addEventListener('click', () => copyText(`hasCondition("${c}")`));
+      condWrap.appendChild(chip);
+    }
+  }
+  list.appendChild(condWrap);
 }
 
-// ---------------------------------------------------------------------------
-// Graph Canvas Rendering
-// ---------------------------------------------------------------------------
+// =============================================================================
+// 6. Canvas Rendering (Nodes + Two-Layer Customizable Edges)
+// =============================================================================
 
 function applyStageTransform() {
+  if (els.stageContainer.scrollLeft !== 0) els.stageContainer.scrollLeft = 0;
+  if (els.stageContainer.scrollTop !== 0) els.stageContainer.scrollTop = 0;
   els.canvasStage.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
 }
 
-function updateSelectedCardClasses() {
-  const cards = els.nodeLayer.querySelectorAll('.node-card');
-  for (const c of cards) {
-    c.classList.toggle('selected', c.dataset.nodeId === state.selectedNodeId);
+function getEffectivePin(nodeId) {
+  const runPins = (state.run && state.run.nodePins) || {};
+  return runPins[nodeId] || state.testPins[nodeId] || null;
+}
+
+function formatPreviewValue(val, param) {
+  if (param && param.fieldType === 'bool') return { text: val ? 'Yes' : 'No', cls: val ? 'is-bool-true' : 'is-bool-false' };
+  if (param && param.fieldType === 'select' && param.options) {
+    const opt = param.options.find((o) => o.value === String(val));
+    return { text: opt ? opt.label : String(val ?? ''), cls: '' };
+  }
+  const str = String(val ?? '');
+  const isExpr = str.includes('{{') || (param && param.fieldType === 'expression');
+  return { text: str, cls: isExpr ? 'is-expr' : '' };
+}
+
+function buildInlineParamsHtml(node, schema, isGhost) {
+  if (isGhost) {
+    const entries = Object.entries(node.config || {}).slice(0, 3);
+    if (!entries.length) return '';
+    return `<div class="node-params">${entries.map(([k, v]) => `
+      <div class="node-param-row" data-param-key="${escapeHtml(k)}">
+        <span class="node-param-key">${escapeHtml(k)}</span>
+        <span class="node-param-val mono">${escapeHtml(String(v))}</span>
+      </div>`).join('')}</div>`;
+  }
+  if (!schema || !schema.parameters || schema.parameters.length === 0) return '';
+  const rows = [];
+  for (const p of schema.parameters) {
+    const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
+    if ((val === '' || val === null || val === undefined) && schema.parameters.length > 2) continue;
+    if (p.key === 'settleMs' && schema.parameters.length > 3) continue;
+    if (p.key === 'leveId' && Number(val) === 0 && node.config.mode === 'complete') continue;
+    rows.push({ param: p, val });
+    if (rows.length >= 4) break;
+  }
+  if (rows.length === 0) {
+    return `<div class="node-params"><div class="node-param-row" data-param-key=""><span class="node-param-key">Configuration</span><span class="node-param-val">Click to configure</span></div></div>`;
+  }
+  return `<div class="node-params">${rows.map(({ param, val }) => {
+    const fmt = formatPreviewValue(val, param);
+    return `
+      <div class="node-param-row" data-param-key="${escapeHtml(param.key)}" title="${escapeHtml(param.label)}: ${escapeHtml(fmt.text)} (click to edit)">
+        <span class="node-param-key">${escapeHtml(param.label)}</span>
+        <span class="node-param-val ${fmt.cls}">${escapeHtml(fmt.text)}</span>
+      </div>`;
+  }).join('')}</div>`;
+}
+
+function buildInlineQuickEditor(node, schema) {
+  const wrap = document.createElement('div');
+  wrap.className = 'node-inline-editor';
+  wrap.addEventListener('mousedown', (e) => e.stopPropagation());
+
+  const titleField = document.createElement('div');
+  titleField.className = 'inline-field';
+  titleField.innerHTML = `
+    <label><span>Node Title</span><span class="mono" style="color:var(--muted);font-size:9.5px;">${escapeHtml(node.id)}</span></label>
+    <input class="inline-field-input inline-title-input" value="${escapeHtml(node.label || '')}" placeholder="${escapeHtml(schema ? schema.displayName : node.type)}" />
+  `;
+  titleField.querySelector('input').addEventListener('input', (e) => {
+    store.updateNode(node.id, { label: e.target.value });
+    const nextTitle = e.target.value || (schema ? schema.displayName : node.type);
+    const cardTitle = wrap.closest('.node-card')?.querySelector('.node-title');
+    if (cardTitle) { cardTitle.textContent = nextTitle; cardTitle.title = nextTitle; }
+    if (state.selectedNodeId === node.id) {
+      els.inspHeading.textContent = nextTitle;
+      const inspLabel = els.inspBody.querySelector('.f-node-label');
+      if (inspLabel && document.activeElement !== inspLabel) inspLabel.value = e.target.value;
+    }
+  });
+  wrap.appendChild(titleField);
+
+  if (!schema) {
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:11.5px;color:var(--warning-text);';
+    note.textContent = 'Ghost node — edit raw JSON config in the Settings drawer.';
+    wrap.appendChild(note);
+  } else {
+    for (const p of (schema.parameters || []).slice(0, 4)) {
+      const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
+      const field = document.createElement('div');
+      field.className = 'inline-field';
+      if (p.fieldType === 'bool') {
+        field.innerHTML = `<label class="switch-row" style="font-size:11.5px;color:var(--text-secondary);"><span>${escapeHtml(p.label)}</span><span class="switch"><input type="checkbox" data-inline-param="${escapeHtml(p.key)}" ${val ? 'checked' : ''} /><span class="switch-track"></span></span></label>`;
+        field.querySelector('input').addEventListener('change', (e) => {
+          store.updateNode(node.id, { config: { [p.key]: e.target.checked } });
+          if (state.selectedNodeId === node.id) renderInspector();
+        });
+      } else if (p.fieldType === 'select' && p.options) {
+        field.innerHTML = `<label>${escapeHtml(p.label)}</label><select class="inline-field-input" data-inline-param="${escapeHtml(p.key)}">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
+        field.querySelector('select').addEventListener('change', (e) => {
+          store.updateNode(node.id, { config: { [p.key]: e.target.value } });
+          if (state.selectedNodeId === node.id) renderInspector();
+        });
+      } else {
+        const isExpr = String(val ?? '').includes('{{') || p.fieldType === 'expression';
+        field.innerHTML = `<label><span>${escapeHtml(p.label)}</span><span class="mono inline-fx-tag ${isExpr ? '' : 'hidden'}" style="color:var(--accent);font-size:9.5px;">fx</span></label><input class="inline-field-input ${isExpr ? 'is-expr' : ''}" data-inline-param="${escapeHtml(p.key)}" value="${escapeHtml(String(val ?? ''))}" />`;
+        field.querySelector('input').addEventListener('input', (e) => {
+          store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
+          const exprNow = String(e.target.value).includes('{{') || p.fieldType === 'expression';
+          e.target.classList.toggle('is-expr', exprNow);
+          field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
+          if (state.selectedNodeId === node.id) renderInspector();
+        });
+      }
+      wrap.appendChild(field);
+    }
+  }
+
+  const foot = document.createElement('div');
+  foot.className = 'inline-editor-actions';
+  foot.innerHTML = `<button type="button" class="btn btn-ghost btn-xs inline-full-btn">All Settings</button><button type="button" class="btn btn-primary btn-xs inline-done-btn">Done</button>`;
+  foot.querySelector('.inline-full-btn').addEventListener('click', () => { state.inlineEditNodeId = null; selectNode(node.id, true); renderCanvas(); openStudioModal(node.id); });
+  foot.querySelector('.inline-done-btn').addEventListener('click', () => { state.inlineEditNodeId = null; renderCanvas(); });
+  wrap.appendChild(foot);
+  return wrap;
+}
+
+function updateNodeCardInPlace(nodeId) {
+  const node = store.getNode(nodeId);
+  const card = node && els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(nodeId)}"]`);
+  if (!node || !card) { renderCanvas(); return; }
+  const schema = state.schemaById.get(node.type);
+  const isGhost = !schema;
+  const title = node.label || (schema ? schema.displayName : node.type);
+  const titleEl = card.querySelector('.node-title');
+  if (titleEl) { titleEl.textContent = title; titleEl.title = title; }
+
+  const metaRight = card.querySelector('.node-meta-right');
+  if (metaRight) {
+    let bpEl = metaRight.querySelector('.bp-indicator');
+    const hasBp = state.breakpoints.has(node.id);
+    if (hasBp && !bpEl) {
+      bpEl = document.createElement('span');
+      bpEl.className = 'bp-indicator';
+      bpEl.title = 'Breakpoint enabled';
+      bpEl.textContent = 'BP';
+      metaRight.prepend(bpEl);
+    } else if (!hasBp && bpEl) {
+      bpEl.remove();
+    }
+  }
+
+  if (state.inlineEditNodeId === node.id) {
+    const inlineTitle = card.querySelector('.inline-title-input');
+    if (inlineTitle && document.activeElement !== inlineTitle) inlineTitle.value = node.label || '';
+    card.querySelectorAll('[data-inline-param]').forEach((ctrl) => {
+      if (document.activeElement === ctrl) return;
+      const key = ctrl.dataset.inlineParam;
+      const param = schema && schema.parameters ? schema.parameters.find((p) => p.key === key) : null;
+      const val = node.config[key] !== undefined ? node.config[key] : (param ? param.defaultValue : '');
+      if (ctrl.type === 'checkbox') {
+        ctrl.checked = Boolean(val);
+      } else {
+        ctrl.value = String(val ?? '');
+        if (ctrl.tagName === 'INPUT') {
+          const exprNow = String(val ?? '').includes('{{') || (param && param.fieldType === 'expression');
+          ctrl.classList.toggle('is-expr', exprNow);
+          ctrl.closest('.inline-field')?.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
+        }
+      }
+    });
+  } else {
+    const prevH = card.offsetHeight;
+    const oldParams = card.querySelector('.node-params');
+    const newHtml = buildInlineParamsHtml(node, schema, isGhost);
+    if (oldParams) oldParams.remove();
+    if (newHtml) {
+      const temp = document.createElement('div');
+      temp.innerHTML = newHtml;
+      const nextParams = temp.firstElementChild;
+      card.insertBefore(nextParams, card.querySelector('.node-ports'));
+      nextParams.querySelectorAll('.node-param-row').forEach((row) => {
+        row.addEventListener('mousedown', (e) => e.stopPropagation());
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.inspectorTab = 'params';
+          state.focusParamKey = row.dataset.paramKey || null;
+          selectNode(node.id, true);
+        });
+      });
+    }
+    if (card.offsetHeight !== prevH) renderEdges();
   }
 }
 
@@ -795,63 +1298,140 @@ function renderCanvas() {
   const wf = store.workflow;
   if (!wf) {
     els.edgeLayer.innerHTML = '';
+    els.edgeOverlayLayer.innerHTML = '';
     return;
   }
 
-  const bps = new Set((state.run && state.run.breakpoints) || []);
-  const pins = (state.run && state.run.nodePins) || {};
+  const connectedIn = new Set(wf.edges.map((e) => `${e.toNode}::${e.toPort}`));
+  const connectedOut = new Set(wf.edges.map((e) => `${e.fromNode}::${e.fromPort}`));
 
   for (const node of wf.nodes) {
     const schema = state.schemaById.get(node.type);
     const isGhost = !schema;
-    const pin = pins[node.id];
+    const accent = isGhost ? '#f59e0b' : (schema.accentColor || '#6366f1');
+    const pin = getEffectivePin(node.id);
+    const isInlineEditing = state.inlineEditNodeId === node.id;
+
     const card = document.createElement('div');
     card.className = 'node-card';
     card.dataset.nodeId = node.id;
+    if (node.type === 'core.start') card.classList.add('is-start-card');
     if (isGhost) card.classList.add('ghost-card');
+    if (isInlineEditing) card.classList.add('is-inline-editing');
     if (state.selectedNodeId === node.id) card.classList.add('selected');
     if (pin && pin.status) card.classList.add(`state-${pin.status}`);
     card.style.left = `${node.position.x}px`;
     card.style.top = `${node.position.y}px`;
 
-    const accent = schema ? schema.accentColor : '#f59e0b';
     const ports = schema
       ? { execInputs: schema.execInputs || [], execOutputs: schema.execOutputs || [] }
       : inferGhostPorts(node, wf.edges);
 
-    const title = node.label || (schema ? schema.displayName : `Missing: ${node.type}`);
-    const elapsedText = pin && Number.isFinite(pin.elapsedMs) ? ` · ${Math.round(pin.elapsedMs)}ms` : '';
+    const catText = isGhost ? 'Ghost Node' : schema.category;
+    const title = node.label || (schema ? schema.displayName : node.type);
+    let badgeHtml = '';
+    if (pin && pin.status) {
+      const txt = pin.status === 'running' ? 'Running'
+        : (pin.status === 'paused' ? 'Paused' : (pin.status === 'faulted' ? 'Faulted' : `${Math.round(pin.elapsedMs || 0)}ms`));
+      badgeHtml = `<span class="node-run-badge ${escapeHtml(pin.status)}">${escapeHtml(txt)}</span>`;
+    }
 
     card.innerHTML = `
-      <div class="node-head" style="border-top: 3px solid ${escapeHtml(accent)};">
-        <div style="min-width:0;flex:1;">
-          <div class="node-title">
-            <span class="bp-dot${bps.has(node.id) ? '' : ' hidden'}"></span>
-            <span class="node-title-text">${escapeHtml(title)}</span>
-            ${isGhost ? '<span class="ghost-pill">Ghost</span>' : ''}
+      <div class="node-accent-bar" style="background:${escapeHtml(accent)};"></div>
+      <div class="node-head">
+        <div class="node-head-top">
+          <span class="node-cat-pill" style="color:${escapeHtml(accent)};background:${hexToRgba(accent, 0.14)};border-color:${hexToRgba(accent, 0.34)};">${escapeHtml(catText)}</span>
+          <div class="node-meta-right">
+            ${state.breakpoints.has(node.id) ? '<span class="bp-indicator" title="Breakpoint enabled">BP</span>' : ''}
+            ${badgeHtml}
           </div>
-          <div class="node-type"><span>${escapeHtml(node.type)}</span><span class="node-elapsed">${escapeHtml(elapsedText)}</span></div>
+        </div>
+        <div class="node-title-row">
+          <div class="node-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+          <div class="node-head-btns">
+            <button type="button" class="node-settings-trigger" title="${isInlineEditing ? 'Collapse quick edit' : 'Quick edit settings inline'}">${isInlineEditing ? 'Close' : 'Edit'}</button>
+            <button type="button" class="node-more-trigger" title="Node menu (or right-click)">⋯</button>
+          </div>
         </div>
       </div>
-      <div class="node-body">
+      ${isInlineEditing ? '' : buildInlineParamsHtml(node, schema, isGhost)}
+      <div class="node-ports">
         <div class="port-col in">
-          ${ports.execInputs.map(p => `<div class="port-row"><span class="port-dot" data-dir="in" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span><span>${escapeHtml(p.label)}</span></div>`).join('')}
+          ${ports.execInputs.map((p) => {
+            const conn = connectedIn.has(`${node.id}::${p.id}`) ? ' is-connected' : '';
+            return `<div class="port-row"><span class="port-dot${conn}" data-dir="in" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span><span class="port-label">${escapeHtml(p.label)}</span></div>`;
+          }).join('')}
         </div>
         <div class="port-col out">
-          ${ports.execOutputs.map(p => `<div class="port-row"><span>${escapeHtml(p.label)}</span><span class="port-dot ${p.id === 'exec.error' ? 'err' : ''}" data-dir="out" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span></div>`).join('')}
+          ${ports.execOutputs.map((p) => {
+            const conn = connectedOut.has(`${node.id}::${p.id}`) ? ' is-connected' : '';
+            return `<div class="port-row ${portClass(p.id)}"><span class="port-label">${escapeHtml(p.label)}</span><span class="port-dot${conn}" data-dir="out" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span></div>`;
+          }).join('')}
         </div>
       </div>
     `;
 
-    card.addEventListener('mousedown', (e) => {
-      if (e.target.classList.contains('port-dot')) return;
+    if (isInlineEditing) {
+      card.insertBefore(buildInlineQuickEditor(node, schema), card.querySelector('.node-ports'));
+    }
+
+    const editBtn = card.querySelector('.node-settings-trigger');
+    editBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    editBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const changedSelection = state.selectedNodeId !== node.id;
-      state.selectedNodeId = node.id;
-      updateSelectedCardClasses();
-      if (changedSelection) renderInspector();
+      state.inlineEditNodeId = isInlineEditing ? null : node.id;
+      selectNode(node.id, true);
+      renderCanvas();
+    });
+
+    const moreBtn = card.querySelector('.node-more-trigger');
+    moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = moreBtn.getBoundingClientRect();
+      openNodeContextMenu(r.right, r.bottom + 4, node.id);
+    });
+
+    card.addEventListener('contextmenu', (e) => {
+      const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+      const tag = (targetEl && targetEl.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      selectNode(node.id, !els.inspectorDrawer.classList.contains('closed'));
+      openNodeContextMenu(e.clientX, e.clientY, node.id);
+    });
+
+    card.querySelectorAll('.node-param-row').forEach((row) => {
+      row.addEventListener('mousedown', (e) => e.stopPropagation());
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.inspectorTab = 'params';
+        state.focusParamKey = row.dataset.paramKey || null;
+        selectNode(node.id, true);
+      });
+    });
+
+    card.querySelector('.node-head').addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      selectNode(node.id, true);
+      openStudioModal(node.id);
+    });
+
+    card.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('.port-dot') || e.target.closest('.node-settings-trigger') || e.target.closest('.node-more-trigger') || e.target.closest('.node-inline-editor')) return;
+      e.stopPropagation();
+      closeContextMenu();
+      selectEdge(null);
+      selectNode(node.id, true);
+      card.classList.add('is-dragging');
       state.draggingNode = {
         nodeId: node.id,
+        cardEl: card,
         startMouseX: e.clientX,
         startMouseY: e.clientY,
         origX: node.position.x,
@@ -859,23 +1439,23 @@ function renderCanvas() {
       };
     });
 
-    card.querySelectorAll('.port-dot').forEach(dot => {
+    card.querySelectorAll('.port-dot').forEach((dot) => {
       dot.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
         e.stopPropagation();
-        if (dot.dataset.dir === 'out') {
-          state.connectingFrom = { nodeId: dot.dataset.node, port: dot.dataset.port };
-        }
+        closeContextMenu();
+        state.connectingFrom = { dir: dot.dataset.dir, nodeId: dot.dataset.node, port: dot.dataset.port };
       });
       dot.addEventListener('mouseup', (e) => {
         e.stopPropagation();
-        if (state.connectingFrom && dot.dataset.dir === 'in') {
-          store.connect(
-            state.connectingFrom.nodeId,
-            state.connectingFrom.port,
-            dot.dataset.node,
-            dot.dataset.port
-          );
-          state.connectingFrom = null;
+        if (!state.connectingFrom) return;
+        const src = state.connectingFrom;
+        state.connectingFrom = null;
+        if (src.dir === 'out' && dot.dataset.dir === 'in') {
+          if (store.connect(src.nodeId, src.port, dot.dataset.node, dot.dataset.port)) renderCanvas();
+        } else if (src.dir === 'in' && dot.dataset.dir === 'out') {
+          if (store.connect(dot.dataset.node, dot.dataset.port, src.nodeId, src.port)) renderCanvas();
+        } else {
           renderEdges();
         }
       });
@@ -883,13 +1463,11 @@ function renderCanvas() {
 
     els.nodeLayer.appendChild(card);
   }
-
   renderEdges();
 }
 
-function getPortPosition(nodeId, portId, dir) {
-  const selector = `.port-dot[data-node="${cssEscape(nodeId)}"][data-port="${cssEscape(portId)}"][data-dir="${cssEscape(dir)}"]`;
-  const dot = els.nodeLayer.querySelector(selector);
+function getPortCenter(nodeId, portId, dir) {
+  const dot = els.nodeLayer.querySelector(`.port-dot[data-node="${cssEscape(nodeId)}"][data-port="${cssEscape(portId)}"][data-dir="${cssEscape(dir)}"]`);
   if (!dot) return null;
   const stageRect = els.canvasStage.getBoundingClientRect();
   const dotRect = dot.getBoundingClientRect();
@@ -899,349 +1477,1921 @@ function getPortPosition(nodeId, portId, dir) {
   };
 }
 
+function getNodeDimensions(node) {
+  const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
+  return {
+    w: card && card.offsetWidth > 0 ? card.offsetWidth : (node.type === 'core.start' ? 210 : 284),
+    h: card && card.offsetHeight > 0 ? card.offsetHeight : (node.type === 'core.start' ? 128 : 225)
+  };
+}
+
+function ensureArrowDefs(svgEl, ns) {
+  const defs = document.createElementNS(ns, 'defs');
+  svgEl.appendChild(defs);
+  return defs;
+}
+
+function getOrCreateArrowMarker(defs, ns, color, layerKey) {
+  const safeId = `arr-${layerKey}-${color.replace(/[^a-zA-Z0-9]/g, '')}`;
+  if (!defs.querySelector(`#${safeId}`)) {
+    const m = document.createElementNS(ns, 'marker');
+    m.setAttribute('id', safeId);
+    m.setAttribute('viewBox', '0 0 10 10');
+    m.setAttribute('refX', '8.6');
+    m.setAttribute('refY', '5');
+    m.setAttribute('markerWidth', '6.8');
+    m.setAttribute('markerHeight', '6.8');
+    m.setAttribute('orient', 'auto-start-reverse');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M 1 1.4 L 9.2 5 L 1 8.6 z');
+    p.setAttribute('fill', color);
+    m.appendChild(p);
+    defs.appendChild(m);
+  }
+  return `url(#${safeId})`;
+}
+
+function shouldRenderEdgeInOverlay(ed, isLoopBack) {
+  if (ed.aboveNodes === false) return false;
+  if (isEdgePinnedAbove(ed, isLoopBack, state.settings.floatLoopEdgesAboveNodes)) return true;
+  const activeEdgeId = state.run && state.run.lastEdgeId;
+  return state.selectedEdgeId === ed.id || (Boolean(activeEdgeId) && activeEdgeId === ed.id);
+}
+
 function renderEdges() {
   els.edgeLayer.innerHTML = '';
+  els.edgeOverlayLayer.innerHTML = '';
   const wf = store.workflow;
   if (!wf) return;
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const baseDefs = ensureArrowDefs(els.edgeLayer, ns);
+  const overDefs = ensureArrowDefs(els.edgeOverlayLayer, ns);
+  const backEdgeIds = computeBackEdgeIds(wf);
   const activeEdgeId = state.run && state.run.lastEdgeId;
 
   for (const ed of wf.edges) {
-    const a = getPortPosition(ed.fromNode, ed.fromPort, 'out');
-    const b = getPortPosition(ed.toNode, ed.toPort, 'in');
+    const a = getPortCenter(ed.fromNode, ed.fromPort, 'out');
+    const b = getPortCenter(ed.toNode, ed.toPort, 'in');
     if (!a || !b) continue;
 
-    const dx = Math.max(50, Math.abs(b.x - a.x) * 0.5);
-    const d = `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', d);
+    const geom = computeEdgeGeometry(a, b, ed, wf, {
+      backEdgeIds,
+      defaultEdgeStyle: state.settings.defaultEdgeStyle,
+      measureFn: getNodeDimensions
+    });
+    const floating = shouldRenderEdgeInOverlay(ed, geom.isLoopBack);
+    const targetLayer = floating ? els.edgeOverlayLayer : els.edgeLayer;
+    const targetDefs = floating ? overDefs : baseDefs;
+    const layerKey = floating ? 'over' : 'base';
+
+    const color = ed.color || defaultPortColor(ed.fromPort, geom.isLoopBack);
+    const isSelected = state.selectedEdgeId === ed.id;
+    const isActive = Boolean(activeEdgeId) && activeEdgeId === ed.id;
+
+    const g = document.createElementNS(ns, 'g');
+    g.setAttribute('class', `edge-group ${portClass(ed.fromPort)}${geom.isLoopBack ? ' is-loop' : ''}${isSelected ? ' is-selected' : ''}${isActive ? ' active-edge' : ''}`);
+    g.style.setProperty('--edge-color', color);
+    g.dataset.edgeId = ed.id;
+
+    const openCtxForEdge = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectEdge(ed.id);
+      const stageRect = els.canvasStage.getBoundingClientRect();
+      openEdgeContextMenu(e.clientX, e.clientY, ed.id, {
+        x: (e.clientX - stageRect.left) / state.zoom,
+        y: (e.clientY - stageRect.top) / state.zoom
+      });
+    };
+
+    if (floating) {
+      const casing = document.createElementNS(ns, 'path');
+      casing.setAttribute('d', geom.d);
+      casing.setAttribute('class', 'edge-casing');
+      g.appendChild(casing);
+    }
+
+    const hit = document.createElementNS(ns, 'path');
+    hit.setAttribute('d', geom.d);
+    hit.setAttribute('class', 'edge-hit');
+
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', geom.d);
+    path.setAttribute('class', 'edge-path');
     path.dataset.edgeId = ed.id;
-    path.setAttribute(
-      'class',
-      `edge-path${ed.fromPort === 'exec.error' ? ' error-edge' : ''}${ed.id === activeEdgeId ? ' active-edge' : ''}`
-    );
-    path.addEventListener('click', (e) => {
+    if (state.settings.showEdgeArrows) {
+      path.setAttribute('marker-end', getOrCreateArrowMarker(targetDefs, ns, isActive ? '#818cf8' : color, layerKey));
+    }
+
+    g.appendChild(hit);
+    g.appendChild(path);
+
+    const labelText = ed.label || (geom.isLoopBack ? '↺ Loop' : '');
+    if (labelText) {
+      const lg = document.createElementNS(ns, 'g');
+      lg.setAttribute('class', 'edge-label-g');
+      const labelY = geom.hy - (isSelected ? 22 : 14);
+      lg.setAttribute('transform', `translate(${geom.hx}, ${labelY})`);
+      const w = Math.max(54, labelText.length * 6.8 + 18);
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('class', 'edge-label-bg');
+      rect.setAttribute('x', String(-w / 2));
+      rect.setAttribute('y', '-10');
+      rect.setAttribute('width', String(w));
+      rect.setAttribute('height', '20');
+      const txt = document.createElementNS(ns, 'text');
+      txt.setAttribute('class', 'edge-label-text');
+      txt.textContent = labelText;
+      lg.appendChild(rect);
+      lg.appendChild(txt);
+      lg.addEventListener('mousedown', (e) => e.stopPropagation());
+      lg.addEventListener('click', (e) => { e.stopPropagation(); selectEdge(ed.id); });
+      lg.addEventListener('contextmenu', openCtxForEdge);
+      g.appendChild(lg);
+    }
+
+    const bendG = document.createElementNS(ns, 'g');
+    bendG.setAttribute('class', 'edge-bend-handle');
+    bendG.setAttribute('transform', `translate(${geom.hx}, ${geom.hy})`);
+    const outerC = document.createElementNS(ns, 'circle');
+    outerC.setAttribute('r', '7.5');
+    outerC.setAttribute('class', 'edge-bend-outer');
+    const innerC = document.createElementNS(ns, 'circle');
+    innerC.setAttribute('r', '2.8');
+    innerC.setAttribute('class', 'edge-bend-inner');
+    bendG.appendChild(outerC);
+    bendG.appendChild(innerC);
+    bendG.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      closeContextMenu();
+      selectEdge(ed.id);
+      state.draggingEdgeBend = { edgeId: ed.id };
+    });
+    bendG.addEventListener('contextmenu', openCtxForEdge);
+
+    const delG = document.createElementNS(ns, 'g');
+    delG.setAttribute('class', 'edge-del-g');
+    delG.setAttribute('transform', `translate(${geom.hx + 22}, ${geom.hy})`);
+    const circ = document.createElementNS(ns, 'circle');
+    circ.setAttribute('r', '9.5');
+    circ.setAttribute('class', 'edge-del-circle');
+    const cross = document.createElementNS(ns, 'path');
+    cross.setAttribute('class', 'edge-del-cross');
+    cross.setAttribute('d', 'M -3.2 -3.2 L 3.2 3.2 M 3.2 -3.2 L -3.2 3.2');
+    delG.appendChild(circ);
+    delG.appendChild(cross);
+    delG.addEventListener('mousedown', (e) => e.stopPropagation());
+    delG.addEventListener('click', (e) => {
       e.stopPropagation();
       if (store.deleteEdge(ed.id)) {
-        renderEdges();
+        if (state.selectedEdgeId === ed.id) selectEdge(null);
+        renderCanvas();
+        showToast('Disconnected wire');
       }
     });
-    els.edgeLayer.appendChild(path);
+    delG.addEventListener('contextmenu', openCtxForEdge);
+
+    hit.addEventListener('mousedown', (e) => { if (e.button === 0) e.stopPropagation(); });
+    hit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeContextMenu();
+      selectEdge(ed.id);
+    });
+    hit.addEventListener('contextmenu', openCtxForEdge);
+
+    g.appendChild(bendG);
+    g.appendChild(delG);
+    targetLayer.appendChild(g);
   }
 
   if (state.connectingFrom) {
-    const a = getPortPosition(state.connectingFrom.nodeId, state.connectingFrom.port, 'out');
-    if (a) {
-      const b = state.mouseCanvas;
-      const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`);
-      path.setAttribute('class', 'edge-path active-edge');
-      els.edgeLayer.appendChild(path);
+    const c = state.connectingFrom;
+    const start = getPortCenter(c.nodeId, c.port, c.dir);
+    if (start) {
+      const a = c.dir === 'out' ? start : state.mouseCanvas;
+      const b = c.dir === 'out' ? state.mouseCanvas : start;
+      const { d } = computeEdgeGeometry(a, b, null, wf, {
+        backEdgeIds,
+        defaultEdgeStyle: state.settings.defaultEdgeStyle,
+        measureFn: getNodeDimensions
+      });
+      const draft = document.createElementNS(ns, 'path');
+      draft.setAttribute('d', d);
+      draft.setAttribute('class', 'edge-draft');
+      els.edgeOverlayLayer.appendChild(draft);
     }
   }
 }
 
-// ---------------------------------------------------------------------------
-// Inspector Panel (including Ghost Node raw JSON config editor)
-// ---------------------------------------------------------------------------
+// =============================================================================
+// 7. Edge Customizer Bar
+// =============================================================================
 
-function renderInspector() {
-  const wf = store.workflow;
-  if (!wf || !state.selectedNodeId) {
-    els.inspHeading.textContent = 'Inspector';
-    els.btnDeleteNode.classList.add('hidden');
-    els.btnDuplicateNode.classList.add('hidden');
-    els.inspBody.innerHTML = '<div class="empty-state">Select a node on the canvas to edit its parameters, resilience, breakpoints, and view live pin data.</div>';
-    return;
+function positionEdgeCustomizer() {
+  const bar = els.edgeCustomizer;
+  if (!bar || bar.classList.contains('hidden')) return;
+  const stageRect = els.stageContainer.getBoundingClientRect();
+  if (stageRect.width <= 0) return;
+
+  const barRect = bar.getBoundingClientRect();
+  const leftPanelEdge = state.consoleOpen
+    ? 386
+    : (!els.leftDock.classList.contains('collapsed') ? 326 : 14);
+  const reopenRight = (!state.consoleOpen && els.leftDock.classList.contains('collapsed'))
+    ? (els.dockReopenBar.getBoundingClientRect().width + 26)
+    : leftPanelEdge;
+  const rightPanelEdge = els.inspectorDrawer.classList.contains('closed') ? 14 : 402;
+
+  const availWithTopRow = stageRect.width - Math.max(leftPanelEdge, reopenRight) - rightPanelEdge;
+  const availWithoutReopen = stageRect.width - leftPanelEdge - rightPanelEdge;
+
+  let leftMin = leftPanelEdge;
+  let topPx = 14;
+  if (barRect.width <= availWithTopRow) {
+    leftMin = Math.max(leftPanelEdge, reopenRight);
+    topPx = 14;
+  } else if (!state.consoleOpen && els.leftDock.classList.contains('collapsed') && barRect.width <= availWithoutReopen) {
+    leftMin = 14;
+    topPx = 58;
   }
 
-  const node = store.getNode(state.selectedNodeId);
-  if (!node) {
-    state.selectedNodeId = null;
-    renderInspector();
+  const rightMax = stageRect.width - rightPanelEdge;
+  const availW = Math.max(120, rightMax - leftMin);
+  const centerX = leftMin + availW / 2;
+  const clampedCenter = Math.max(leftMin + barRect.width / 2, Math.min(rightMax - barRect.width / 2, centerX));
+  bar.style.left = `${Math.round(clampedCenter)}px`;
+  bar.style.top = `${topPx}px`;
+}
+
+function selectEdge(edgeId) {
+  state.selectedEdgeId = edgeId;
+  if (edgeId) selectNode(null, false);
+  renderEdgeCustomizer();
+  renderEdges();
+}
+
+function renderEdgeCustomizer() {
+  const ed = state.selectedEdgeId && store.getEdge(state.selectedEdgeId);
+  if (!ed) {
+    els.edgeCustomizer.classList.add('hidden');
     return;
   }
+  els.edgeCustomizer.classList.remove('hidden');
 
+  const backEdgeIds = computeBackEdgeIds(store.workflow);
+  const isLoop = backEdgeIds.has(ed.id);
+  const effectiveStyle = (ed.routing && ed.routing !== 'auto') ? ed.routing : state.settings.defaultEdgeStyle;
+  const effectiveLoopSide = ed.loopSide === 'bottom' ? 'bottom' : 'top';
+  const pinnedAbove = isEdgePinnedAbove(ed, isLoop, state.settings.floatLoopEdgesAboveNodes);
+
+  els.edgeStyleTabs.querySelectorAll('[data-edge-style]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.edgeStyle === effectiveStyle);
+  });
+  els.edgeLoopSideTabs.classList.toggle('hidden', !isLoop);
+  els.edgeLoopSideTabs.querySelectorAll('[data-loop-side]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.loopSide === effectiveLoopSide);
+  });
+
+  els.btnEdgeAbove.className = pinnedAbove ? 'btn btn-primary btn-xs' : 'btn btn-ghost btn-xs';
+  els.btnEdgeReset.disabled = !ed.bend;
+
+  els.edgeColorSwatches.innerHTML = '';
+  for (const sw of EDGE_COLOR_PALETTE) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `color-swatch${(ed.color || '') === sw.id ? ' active' : ''}`;
+    btn.style.background = sw.swatch;
+    btn.title = sw.label;
+    btn.addEventListener('click', () => {
+      store.updateEdge(ed.id, { color: sw.id || null });
+      renderEdgeCustomizer();
+      renderEdges();
+    });
+    els.edgeColorSwatches.appendChild(btn);
+  }
+  positionEdgeCustomizer();
+}
+
+function openEdgeLabelDialog(edgeId) {
+  const ed = store.getEdge(edgeId);
+  if (!ed) return;
+  openDialog({
+    title: 'Customize Wire Label',
+    confirmLabel: 'Save Label',
+    bodyHtml: `<div><label class="field-label" style="display:block;margin-bottom:5px;">Label Text (leave blank to clear)</label><input id="d-elabel" class="input" value="${escapeHtml(ed.label || '')}" placeholder="e.g. Next Iteration, Retry Path" /></div>`,
+    onSubmit: (root) => {
+      const val = root.querySelector('#d-elabel').value.trim();
+      store.updateEdge(edgeId, { label: val || null });
+      renderEdges();
+      showToast(val ? `Wire labeled "${val}"` : 'Cleared wire label');
+    }
+  });
+}
+
+// =============================================================================
+// 8. Custom Right-Click Context Menus
+// =============================================================================
+
+function closeContextMenu() {
+  els.contextMenu.classList.add('hidden');
+  els.contextMenu.innerHTML = '';
+}
+
+function showContextMenuAt(clientX, clientY, buildFn) {
+  els.wfMenu.classList.add('hidden');
+  els.contextMenu.innerHTML = '';
+  buildFn(els.contextMenu);
+  els.contextMenu.classList.remove('hidden');
+
+  const rect = els.contextMenu.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const left = Math.max(8, Math.min(clientX, vw - rect.width - 10));
+  const top = Math.max(8, Math.min(clientY, vh - rect.height - 10));
+  els.contextMenu.style.left = `${left}px`;
+  els.contextMenu.style.top = `${top}px`;
+}
+
+function addCtxHeader(menu, text, sub = '') {
+  const h = document.createElement('div');
+  h.className = 'ctx-header';
+  h.innerHTML = `<span>${escapeHtml(text)}</span>${sub ? `<span class="mono">${escapeHtml(sub)}</span>` : ''}`;
+  menu.appendChild(h);
+}
+
+function addCtxSep(menu) {
+  const s = document.createElement('div');
+  s.className = 'dropdown-sep';
+  menu.appendChild(s);
+}
+
+function addCtxItem(menu, label, onClick, { shortcut = '', checked = null, danger = false, disabled = false } = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `ctx-item${danger ? ' danger' : ''}`;
+  btn.disabled = disabled;
+  const checkHtml = checked !== null ? `<span class="ctx-check">${checked ? '✓' : ''}</span>` : '';
+  btn.innerHTML = `<span class="ctx-item-left">${checkHtml}<span>${escapeHtml(label)}</span></span>${shortcut ? `<span class="kbd-hint">${escapeHtml(shortcut)}</span>` : ''}`;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeContextMenu();
+    if (!disabled && onClick) onClick();
+  });
+  menu.appendChild(btn);
+}
+
+function openCanvasContextMenu(clientX, clientY, canvasPos) {
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, 'Add Node Here');
+    const quickGrid = document.createElement('div');
+    quickGrid.className = 'ctx-sub-grid';
+    const quickIds = ['game.interactNpc', 'core.while', 'core.if', 'core.waitUntil', 'game.handOverItem', 'core.delay', 'core.log', 'core.subWorkflow'];
+    for (const tid of quickIds) {
+      const schema = state.schemaById.get(tid);
+      if (!schema) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ctx-chip-btn';
+      b.textContent = `+ ${schema.displayName}`;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        addNodeCentered(schema, { x: canvasPos.x - 142, y: canvasPos.y - 40 });
+      });
+      quickGrid.appendChild(b);
+    }
+    menu.appendChild(quickGrid);
+    addCtxItem(menu, 'Browse All Nodes…', () => openLeftDock('nodes'));
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Paste Node Here', () => pasteClipboardNode(canvasPos), { shortcut: 'Ctrl+V', disabled: !state.clipboard || state.clipboard.nodes.length === 0 });
+    addCtxItem(menu, 'Undo', () => els.btnUndo.click(), { shortcut: 'Ctrl+Z', disabled: !store.canUndo });
+    addCtxItem(menu, 'Redo', () => els.btnRedo.click(), { shortcut: 'Ctrl+Y', disabled: !store.canRedo });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Tidy Layout (No Overlap)', () => autoLayout());
+    addCtxItem(menu, 'Fit Graph to View', () => fitView());
+    addCtxItem(menu, 'Reset Zoom (100%)', () => { state.zoom = 1; applyStageTransform(); renderEdges(); });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Inspect Game State', () => openLeftDock('game'));
+    addCtxItem(menu, 'Toggle Left Console', () => toggleConsoleDrawer());
+  });
+}
+
+function openNodeContextMenu(clientX, clientY, nodeId) {
+  const node = store.getNode(nodeId);
+  if (!node) return;
   const schema = state.schemaById.get(node.type);
-  const isGhost = !schema;
-  const bps = new Set((state.run && state.run.breakpoints) || []);
   const isStart = node.type === 'core.start';
+  const hasEdges = store.workflow.edges.some((e) => e.fromNode === nodeId || e.toNode === nodeId);
 
-  els.inspHeading.textContent = schema ? schema.displayName : `Ghost: ${node.type}`;
-  els.btnDeleteNode.classList.toggle('hidden', isStart);
-  els.btnDuplicateNode.classList.toggle('hidden', isStart);
-  els.inspBody.innerHTML = '';
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, node.label || (schema ? schema.displayName : node.type), node.id);
+    addCtxItem(menu, 'Edit Settings (Right Panel)', () => selectNode(nodeId, true));
+    addCtxItem(menu, state.inlineEditNodeId === nodeId ? 'Close Inline Quick Edit' : 'Quick Edit Inline', () => {
+      state.inlineEditNodeId = state.inlineEditNodeId === nodeId ? null : nodeId;
+      selectNode(nodeId, true);
+      renderCanvas();
+    });
+    addCtxItem(menu, 'Open 3-Column Studio', () => { selectNode(nodeId, true); openStudioModal(nodeId); }, { shortcut: 'DblClick' });
 
-  // Label & Breakpoint
-  const meta = document.createElement('div');
-  meta.className = 'field';
-  meta.innerHTML = `
-    <label><span>Node Label</span><span class="hint">${escapeHtml(node.id)}</span></label>
-    <input id="f-label" class="input" value="${escapeHtml(node.label || '')}" />
-    <label style="margin-top:6px;justify-content:flex-start;gap:6px;cursor:pointer;">
-      <input id="f-bp" type="checkbox" ${bps.has(node.id) ? 'checked' : ''} />
-      <span>Pause on Breakpoint</span>
-    </label>
+    addCtxSep(menu);
+    addCtxItem(menu, 'Test This Node', () => testSingleNode(node));
+    addCtxItem(menu, 'Breakpoint', () => toggleBreakpoint(nodeId), { checked: state.breakpoints.has(nodeId) });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Copy Node', () => copySelectedNode(nodeId), { shortcut: 'Ctrl+C', disabled: isStart });
+    addCtxItem(menu, 'Duplicate Node', () => duplicateSelectedNode(nodeId), { shortcut: 'Ctrl+D', disabled: isStart });
+    addCtxItem(menu, 'Disconnect All Wires', () => {
+      if (store.disconnectNode(nodeId)) { renderCanvas(); showToast('Disconnected wires'); }
+    }, { disabled: !hasEdges });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Delete Node', () => {
+      if (store.deleteNode(nodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
+    }, { shortcut: 'Del', danger: true, disabled: isStart });
+  });
+}
+
+function openEdgeContextMenu(clientX, clientY, edgeId, canvasPos) {
+  const ed = store.getEdge(edgeId);
+  if (!ed) return;
+  const backEdgeIds = computeBackEdgeIds(store.workflow);
+  const isLoop = backEdgeIds.has(ed.id);
+  const effectiveStyle = (ed.routing && ed.routing !== 'auto') ? ed.routing : state.settings.defaultEdgeStyle;
+  const pinnedAbove = isEdgePinnedAbove(ed, isLoop, state.settings.floatLoopEdgesAboveNodes);
+
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, isLoop ? 'Loop Wire Options' : 'Wire Options', ed.id);
+    addCtxItem(menu, 'Customize Wire Bar', () => selectEdge(edgeId));
+    addCtxItem(menu, 'Set Wire Label…', () => openEdgeLabelDialog(edgeId));
+
+    addCtxSep(menu);
+    addCtxHeader(menu, 'Insert Node on Wire');
+    const insGrid = document.createElement('div');
+    insGrid.className = 'ctx-sub-grid';
+    for (const tid of ['core.delay', 'core.log', 'core.waitUntil', 'core.if']) {
+      const schema = state.schemaById.get(tid);
+      if (!schema) continue;
+      const bBtn = document.createElement('button');
+      bBtn.type = 'button';
+      bBtn.className = 'ctx-chip-btn';
+      bBtn.textContent = `+ ${schema.displayName}`;
+      bBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        const inserted = store.insertNodeOnEdge(edgeId, schema, { x: canvasPos.x - 142, y: canvasPos.y - 70 }, {
+          timeoutMs: state.settings.defaultNodeTimeoutMs,
+          maxRetries: state.settings.defaultMaxRetries
+        });
+        if (inserted) {
+          selectEdge(null);
+          selectNode(inserted.id, true);
+          renderCanvas();
+          showToast(`Inserted "${schema.displayName}" onto wire`);
+        }
+      });
+      insGrid.appendChild(bBtn);
+    }
+    menu.appendChild(insGrid);
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Style: Smooth Bezier', () => { store.updateEdge(edgeId, { routing: 'bezier' }); renderEdgeCustomizer(); renderEdges(); }, { checked: effectiveStyle === 'bezier' });
+    addCtxItem(menu, 'Style: Rounded Step', () => { store.updateEdge(edgeId, { routing: 'step' }); renderEdgeCustomizer(); renderEdges(); }, { checked: effectiveStyle === 'step' });
+    addCtxItem(menu, 'Style: Straight', () => { store.updateEdge(edgeId, { routing: 'straight' }); renderEdgeCustomizer(); renderEdges(); }, { checked: effectiveStyle === 'straight' });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Render Wire Above Nodes', () => {
+      store.updateEdge(edgeId, { aboveNodes: !pinnedAbove });
+      renderEdgeCustomizer();
+      renderEdges();
+    }, { checked: pinnedAbove });
+    if (isLoop) {
+      addCtxItem(menu, 'Route Loop Over Top', () => { store.updateEdge(edgeId, { loopSide: 'top', bend: null }); renderEdgeCustomizer(); renderEdges(); }, { checked: ed.loopSide !== 'bottom' });
+      addCtxItem(menu, 'Route Loop Under Bottom', () => { store.updateEdge(edgeId, { loopSide: 'bottom', bend: null }); renderEdgeCustomizer(); renderEdges(); }, { checked: ed.loopSide === 'bottom' });
+    }
+    addCtxItem(menu, 'Reset Custom Bend', () => { store.updateEdge(edgeId, { bend: null }); renderEdgeCustomizer(); renderEdges(); }, { disabled: !ed.bend });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Disconnect Wire', () => {
+      if (store.deleteEdge(edgeId)) { selectEdge(null); renderCanvas(); showToast('Disconnected wire'); }
+    }, { shortcut: 'Del', danger: true });
+  });
+}
+
+function openDashboardContextMenu(clientX, clientY) {
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, 'Workflows Workspace');
+    addCtxItem(menu, '+ New Workflow', () => openNewWorkflowDialog());
+    addCtxItem(menu, 'Import Workflow JSON…', () => openImportDialog());
+    addCtxSep(menu);
+    addCtxItem(menu, 'Open Canvas Editor', () => showView('editor', state.activeWorkflowId));
+    addCtxItem(menu, 'Plugin & Studio Settings', () => openSettingsModal());
+    addCtxItem(menu, state.settings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode', () => toggleThemeAndSync());
+  });
+}
+
+function openWorkflowRowContextMenu(clientX, clientY, wf) {
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, wf.name, String(wf.healthStatus || 'valid').toUpperCase());
+    addCtxItem(menu, 'Open in Editor', () => showView('editor', wf.id));
+    addCtxItem(menu, 'Run Workflow', () => showView('editor', wf.id, true), { disabled: !wf.canRun });
+    addCtxSep(menu);
+    addCtxItem(menu, 'Duplicate', () => duplicateWorkflowById(wf.id));
+    addCtxItem(menu, 'Export JSON', () => exportWorkflowById(wf.id));
+    addCtxItem(menu, 'Copy JSON', () => copyWorkflowJsonById(wf.id));
+    addCtxSep(menu);
+    addCtxItem(menu, 'Delete Workflow', () => confirmDeleteWorkflow(wf), { danger: true });
+  });
+}
+
+// =============================================================================
+// 9. Right Inspector Drawer & 3-Column Node Studio Modal
+// =============================================================================
+
+function selectNode(nodeId, openDrawer = true) {
+  state.selectedNodeId = nodeId;
+  els.nodeLayer.querySelectorAll('.node-card').forEach((c) => c.classList.toggle('selected', c.dataset.nodeId === nodeId));
+  if (!nodeId || !openDrawer) {
+    els.inspectorDrawer.classList.add('closed');
+    positionEdgeCustomizer();
+    return;
+  }
+  els.inspectorDrawer.classList.remove('closed');
+  renderInspector();
+  positionEdgeCustomizer();
+}
+
+async function toggleBreakpoint(nodeId) {
+  if (state.breakpoints.has(nodeId)) state.breakpoints.delete(nodeId);
+  else state.breakpoints.add(nodeId);
+  updateNodeCardInPlace(nodeId);
+  if (state.selectedNodeId === nodeId) {
+    const bpInput = els.inspBody.querySelector('.f-node-bp');
+    if (bpInput) bpInput.checked = state.breakpoints.has(nodeId);
+  }
+  try {
+    await rpc('debug.setBreakpoints', { nodeIds: Array.from(state.breakpoints) });
+    showToast(state.breakpoints.has(nodeId) ? 'Breakpoint enabled' : 'Breakpoint removed');
+  } catch (err) {
+    addLocalLog('WARN', `Could not sync breakpoints: ${err.message}`);
+  }
+}
+
+function buildParameterFormControls(container, node, schema, { onAnyChange, showQuickVarChips = true }) {
+  const wfVars = Object.keys((store.workflow && store.workflow.variables) || {});
+  const isGhost = !schema;
+
+  const metaSec = document.createElement('div');
+  metaSec.className = 'form-section';
+  metaSec.innerHTML = `
+    <div class="field-group">
+      <div class="field-label-row"><label class="field-label">Node Title</label><span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(node.type)}</span></div>
+      <input class="input f-node-label" value="${escapeHtml(node.label || '')}" placeholder="${escapeHtml(schema ? schema.displayName : node.type)}" />
+      <label class="switch-row" style="margin-top:4px;"><span>Pause on Breakpoint</span><span class="switch"><input type="checkbox" class="f-node-bp" ${state.breakpoints.has(node.id) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+    </div>
   `;
-  meta.querySelector('#f-label').addEventListener('input', (e) => {
-    const val = e.target.value;
-    store.updateNode(node.id, { label: val });
-    const titleEl = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"] .node-title-text`);
-    if (titleEl) {
-      titleEl.textContent = val || (schema ? schema.displayName : `Missing: ${node.type}`);
-    }
-  });
-  meta.querySelector('#f-bp').addEventListener('change', async (e) => {
-    const currentBps = new Set((state.run && state.run.breakpoints) || []);
-    if (e.target.checked) currentBps.add(node.id);
-    else currentBps.delete(node.id);
-    try {
-      await rpc('debug.setBreakpoints', { nodeIds: Array.from(currentBps) });
-    } catch (err) {
-      appendLog({ level: 'ERROR', nodeId: node.id, message: `Breakpoint update failed: ${err.message}` });
-    }
-  });
-  els.inspBody.appendChild(meta);
+  metaSec.querySelector('.f-node-label').addEventListener('input', (e) => { store.updateNode(node.id, { label: e.target.value }); onAnyChange(); });
+  metaSec.querySelector('.f-node-bp').addEventListener('change', () => { toggleBreakpoint(node.id); });
+  container.appendChild(metaSec);
 
   if (isGhost) {
-    const ghostBox = document.createElement('div');
-    ghostBox.className = 'field';
-    ghostBox.innerHTML = `
-      <div class="ghost-notice">
-        Unknown node type <strong>${escapeHtml(node.type)}</strong>. Its raw config, resilience settings, and inferred ports are preserved when saving.
+    const ghostSec = document.createElement('div');
+    ghostSec.className = 'form-section';
+    ghostSec.innerHTML = `
+      <div class="ghost-banner"><strong>Ghost Node (${escapeHtml(node.type)})</strong><br />This node comes from an unloaded pack. Its raw JSON configuration and wires are preserved verbatim when saving.</div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Raw JSON Config</label><span class="mono" style="font-size:10px;color:var(--muted);">JSON</span></div>
+        <textarea class="input f-ghost-json" rows="7">${escapeHtml(JSON.stringify(node.config || {}, null, 2))}</textarea>
+        <div class="f-ghost-err hidden" style="color:var(--danger-text);font-size:11.5px;"></div>
       </div>
-      <label style="margin-top:6px;"><span>Raw JSON Config</span><span class="hint">Preserved verbatim</span></label>
-      <textarea id="f-ghost-json" class="input" rows="8">${escapeHtml(JSON.stringify(node.config || {}, null, 2))}</textarea>
-      <div id="f-ghost-err" class="field-error hidden"></div>
     `;
-    const textarea = ghostBox.querySelector('#f-ghost-json');
-    const errEl = ghostBox.querySelector('#f-ghost-err');
-    textarea.addEventListener('change', () => {
+    const ta = ghostSec.querySelector('.f-ghost-json');
+    const errEl = ghostSec.querySelector('.f-ghost-err');
+    ta.addEventListener('change', () => {
       try {
-        const parsed = JSON.parse(textarea.value);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('Config must be a JSON object.');
-        }
+        const parsed = JSON.parse(ta.value);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Must be a JSON object.');
         errEl.classList.add('hidden');
-        errEl.textContent = '';
         store.updateNode(node.id, { config: parsed, replaceConfig: true });
+        onAnyChange();
       } catch (err) {
         errEl.textContent = `Invalid JSON: ${err.message}`;
         errEl.classList.remove('hidden');
       }
     });
-    els.inspBody.appendChild(ghostBox);
-  } else {
-    for (const p of (schema.parameters || [])) {
-      const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
-      const field = document.createElement('div');
-      field.className = 'field';
+    container.appendChild(ghostSec);
+    return;
+  }
 
-      if (p.fieldType === 'bool') {
-        field.innerHTML = `<label style="justify-content:flex-start;gap:6px;cursor:pointer;"><input type="checkbox" ${val ? 'checked' : ''} /><span>${escapeHtml(p.label)}</span></label>`;
-        field.querySelector('input').addEventListener('change', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: e.target.checked } });
+  if (!schema.parameters || schema.parameters.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-note';
+    empty.textContent = 'This node requires no extra parameters. Connect its output port to begin your workflow.';
+    container.appendChild(empty);
+    return;
+  }
+
+  const paramSec = document.createElement('div');
+  paramSec.className = 'form-section';
+  const secHead = document.createElement('div');
+  secHead.className = 'section-label';
+  secHead.textContent = 'Node Parameters';
+  paramSec.appendChild(secHead);
+
+  for (const p of schema.parameters) {
+    const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
+    const group = document.createElement('div');
+    group.className = 'field-group';
+    group.dataset.paramKey = p.key;
+    if (state.focusParamKey && state.focusParamKey === p.key) group.classList.add('highlighted');
+
+    if (p.fieldType === 'bool') {
+      group.innerHTML = `<label class="switch-row"><span class="field-label">${escapeHtml(p.label)}</span><span class="switch"><input type="checkbox" ${val ? 'checked' : ''} /><span class="switch-track"></span></span></label>${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}`;
+      group.querySelector('input').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.checked } }); onAnyChange(); });
+    } else if (p.fieldType === 'select' && p.options) {
+      group.innerHTML = `<div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label></div><select class="input">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}`;
+      group.querySelector('select').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.value } }); onAnyChange(); });
+    } else {
+      const isExprMode = p.fieldType === 'expression' || String(val ?? '').includes('{{');
+      const modeToggle = p.allowExpression && p.fieldType !== 'expression'
+        ? `<div class="mode-pill"><button type="button" class="mode-btn ${!isExprMode ? 'active' : ''}" data-mode="fixed">Fixed</button><button type="button" class="mode-btn ${isExprMode ? 'active' : ''}" data-mode="expr">Expr</button></div>`
+        : (p.fieldType === 'expression' ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Expression</span>` : '');
+      const actionBtnHtml = p.fieldType === 'npcPicker'
+        ? `<button type="button" class="btn btn-xs picker-btn">Pick Target</button>`
+        : (p.fieldType === 'addonPicker' ? `<button type="button" class="btn btn-xs picker-btn">Capture Open</button>` : '');
+      const varChipsHtml = (showQuickVarChips && p.allowExpression && wfVars.length > 0)
+        ? `<div class="quick-vars${isExprMode ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
+        : '';
+
+      group.innerHTML = `
+        <div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label>${modeToggle}</div>
+        <div class="field-input-row"><input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />${actionBtnHtml}</div>
+        ${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}
+        ${varChipsHtml}
+      `;
+      const inp = group.querySelector('input');
+      const syncExprUI = (rawStr) => {
+        const exprNow = p.fieldType === 'expression' || String(rawStr).includes('{{');
+        inp.classList.toggle('is-expression', exprNow);
+        group.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === (exprNow ? 'expr' : 'fixed')));
+        group.querySelector('.quick-vars')?.classList.toggle('hidden', !exprNow);
+      };
+      inp.addEventListener('focus', () => { state.activeInputEl = { input: inp, nodeId: node.id, key: p.key, fieldType: p.fieldType }; });
+      inp.addEventListener('input', (e) => {
+        store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
+        syncExprUI(e.target.value);
+        onAnyChange();
+      });
+      group.querySelectorAll('.mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const trimmed = inp.value.trim();
+          if (btn.dataset.mode === 'expr' && !trimmed.includes('{{')) inp.value = trimmed ? `{{ ${trimmed} }}` : '{{ vars. }}';
+          else if (btn.dataset.mode === 'fixed' && trimmed.startsWith('{{') && trimmed.endsWith('}}')) inp.value = trimmed.slice(2, -2).trim();
+          inp.dispatchEvent(new Event('input'));
+          inp.focus();
         });
-      } else if (p.fieldType === 'select' && p.options) {
-        field.innerHTML = `<label>${escapeHtml(p.label)}</label><select class="input">${p.options.map(o => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
-        field.querySelector('select').addEventListener('change', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: e.target.value } });
-        });
-      } else if (p.fieldType === 'npcPicker') {
-        field.innerHTML = `
-          <label>${escapeHtml(p.label)}</label>
-          <div class="field-row">
-            <input class="input" value="${escapeHtml(String(val ?? ''))}" />
-            <button class="btn btn-xs" type="button">🎯 Pick</button>
-          </div>`;
-        const inp = field.querySelector('input');
-        inp.addEventListener('input', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, 'int') } });
-        });
-        field.querySelector('button').addEventListener('click', async () => {
+      });
+      const pickerBtn = group.querySelector('.picker-btn');
+      if (pickerBtn) {
+        pickerBtn.addEventListener('click', async () => {
           try {
-            const npc = await rpc('capture.targetNpc');
-            if (npc && npc.dataId) {
-              store.updateNode(node.id, { config: { [p.key]: npc.dataId } });
-              inp.value = String(npc.dataId);
-              appendLog({ level: 'INFO', nodeId: node.id, message: `Picked Target NPC: ${npc.name} (DataId=${npc.dataId})` });
+            if (p.fieldType === 'npcPicker') {
+              const info = await rpc('capture.targetNpc');
+              if (!info || !info.dataId) {
+                showToast('No target NPC selected in FFXIV');
+                return;
+              }
+              inp.value = String(info.dataId);
+              inp.dispatchEvent(new Event('input'));
+              addLocalLog('INFO', `Captured target NPC: ${info.name} (DataId=${info.dataId})`, node.id);
+              showToast(`Captured NPC: ${info.name}`);
             } else {
-              appendLog({ level: 'WARN', nodeId: node.id, message: 'No NPC currently targeted in FFXIV.' });
-            }
-          } catch (err) {
-            appendLog({ level: 'ERROR', nodeId: node.id, message: err.message });
-          }
-        });
-      } else if (p.fieldType === 'addonPicker') {
-        field.innerHTML = `
-          <label>${escapeHtml(p.label)}</label>
-          <div class="field-row">
-            <input class="input" value="${escapeHtml(String(val ?? ''))}" />
-            <button class="btn btn-xs" type="button">📋 Open</button>
-          </div>`;
-        const inp = field.querySelector('input');
-        inp.addEventListener('input', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: e.target.value } });
-        });
-        field.querySelector('button').addEventListener('click', async () => {
-          try {
-            const addons = await rpc('capture.openAddons');
-            if (addons && addons.length) {
-              const joined = addons.join(',');
-              store.updateNode(node.id, { config: { [p.key]: joined } });
+              const addons = await rpc('capture.openAddons');
+              const joined = Array.isArray(addons) ? addons.join(',') : '';
+              if (!joined) {
+                showToast('No tracked addons open in FFXIV');
+                return;
+              }
               inp.value = joined;
-            } else {
-              appendLog({ level: 'WARN', nodeId: node.id, message: 'No tracked addons currently open in FFXIV.' });
+              inp.dispatchEvent(new Event('input'));
+              addLocalLog('INFO', `Captured open addons: ${joined}`, node.id);
+              showToast('Captured open addons');
             }
           } catch (err) {
-            appendLog({ level: 'ERROR', nodeId: node.id, message: err.message });
+            showToast(`Capture failed: ${err.message}`);
           }
-        });
-      } else {
-        field.innerHTML = `<label>${escapeHtml(p.label)}</label><input class="input" value="${escapeHtml(String(val ?? ''))}" />`;
-        field.querySelector('input').addEventListener('input', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
         });
       }
-      els.inspBody.appendChild(field);
+      group.querySelectorAll('.quick-var-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const tokenText = p.fieldType === 'expression' ? `vars.${chip.dataset.var}` : `{{ vars.${chip.dataset.var} }}`;
+          const s = inp.selectionStart ?? inp.value.length;
+          const ePos = inp.selectionEnd ?? inp.value.length;
+          inp.value = inp.value.slice(0, s) + tokenText + inp.value.slice(ePos);
+          inp.dispatchEvent(new Event('input'));
+          inp.focus();
+        });
+      });
+    }
+    paramSec.appendChild(group);
+  }
+  container.appendChild(paramSec);
+}
+
+function buildResilienceForm(container, node, { onAnyChange }) {
+  const res = node.resilience || { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };
+  const sec = document.createElement('div');
+  sec.className = 'form-section';
+  sec.innerHTML = `
+    <div class="section-label">Execution Guard &amp; Retries</div>
+    <div class="field-group">
+      <div class="resilience-grid">
+        <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Timeout (ms)</label><input class="input tabular r-to" type="number" min="0" step="500" value="${escapeHtml(String(res.timeoutMs))}" /></div>
+        <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Max Retries</label><input class="input tabular r-re" type="number" min="0" max="20" value="${escapeHtml(String(res.maxRetries))}" /></div>
+        <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Retry Delay</label><input class="input tabular r-dl" type="number" min="0" step="100" value="${escapeHtml(String(res.retryDelayMs))}" /></div>
+      </div>
+      <div class="field-help">If a node exceeds Timeout or fails after Max Retries, execution routes to its <strong>OnError</strong> port if connected, otherwise faults safely.</div>
+    </div>
+  `;
+  sec.querySelector('.r-to').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { timeoutMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
+  sec.querySelector('.r-re').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { maxRetries: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
+  sec.querySelector('.r-dl').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { retryDelayMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
+  container.appendChild(sec);
+}
+
+function renderInspector() {
+  const node = store.getNode(state.selectedNodeId);
+  if (!node) { els.inspectorDrawer.classList.add('closed'); return; }
+  const schema = state.schemaById.get(node.type);
+  const isStart = node.type === 'core.start';
+  const headingText = node.label || (schema ? schema.displayName : node.type);
+  els.inspHeading.textContent = headingText;
+  els.inspHeading.title = headingText;
+  els.inspSubtitle.textContent = schema ? `${schema.category} · ${node.type}` : `Ghost Node · ${node.type}`;
+  els.inspNodeId.textContent = node.id;
+  els.btnDupNode.classList.toggle('hidden', isStart);
+  els.btnDelNode.classList.toggle('hidden', isStart);
+  document.querySelectorAll('[data-insp-tab]').forEach((t) => t.classList.toggle('active', t.dataset.inspTab === state.inspectorTab));
+  els.inspBody.innerHTML = '';
+
+  const onAnyChange = () => {
+    const updated = store.getNode(node.id);
+    if (updated) els.inspHeading.textContent = updated.label || (schema ? schema.displayName : updated.type);
+    updateNodeCardInPlace(node.id);
+  };
+
+  if (state.inspectorTab === 'params') {
+    buildParameterFormControls(els.inspBody, node, schema, { onAnyChange, showQuickVarChips: true });
+    if (state.focusParamKey) {
+      const target = els.inspBody.querySelector(`.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] input, .field-group[data-param-key="${cssEscape(state.focusParamKey)}"] select`);
+      if (target) {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+        target.focus({ preventScroll: true });
+      }
+      state.focusParamKey = null;
+    }
+  } else if (state.inspectorTab === 'resilience') {
+    buildResilienceForm(els.inspBody, node, { onAnyChange });
+  } else {
+    const pin = getEffectivePin(node.id);
+    const sec = document.createElement('div');
+    sec.className = 'form-section';
+    sec.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;"><span class="section-label" style="border:none;padding:0;">Last Execution Output</span><button type="button" class="btn btn-run btn-xs" id="btn-insp-test-node">Test Node</button></div>
+      <pre id="insp-pin-pre" class="pin-pre">${escapeHtml(pin ? JSON.stringify(pin, null, 2) : 'Not executed yet. Click "Run" or "Test Node" to inspect live pin output.')}</pre>
+    `;
+    sec.querySelector('#btn-insp-test-node').addEventListener('click', () => testSingleNode(node));
+    els.inspBody.appendChild(sec);
+  }
+}
+
+function openStudioModal(nodeId) {
+  const node = store.getNode(nodeId);
+  if (!node) return;
+  const schema = state.schemaById.get(node.type);
+  const accent = schema ? (schema.accentColor || '#6366f1') : '#f59e0b';
+  els.studioCatPill.textContent = schema ? schema.category : 'Ghost Node';
+  els.studioCatPill.style.color = accent;
+  els.studioCatPill.style.background = hexToRgba(accent, 0.14);
+  els.studioCatPill.style.borderColor = hexToRgba(accent, 0.34);
+  els.studioTitle.textContent = node.label || (schema ? schema.displayName : node.type);
+  els.studioType.textContent = node.type;
+  els.studioNodeId.textContent = node.id;
+
+  els.studioContextList.innerHTML = '';
+  const varSection = document.createElement('div');
+  varSection.className = 'cat-heading';
+  varSection.textContent = 'Workflow Variables';
+  els.studioContextList.appendChild(varSection);
+  const vars = Object.entries((store.workflow && store.workflow.variables) || {});
+  if (vars.length === 0) {
+    els.studioContextList.innerHTML += '<div class="empty-note">No variables defined.</div>';
+  } else {
+    for (const [k, def] of vars) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'context-chip';
+      chip.innerHTML = `<span class="context-chip-expr">{{ vars.${escapeHtml(k)} }}</span><span class="context-chip-meta">${escapeHtml(def.type)} · default: ${escapeHtml(String(def.default))}</span>`;
+      chip.addEventListener('click', () => insertIntoActiveInput(`vars.${k}`));
+      els.studioContextList.appendChild(chip);
     }
   }
 
-  // Resilience settings
-  const res = node.resilience || { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };
-  const resBox = document.createElement('div');
-  resBox.className = 'field';
-  resBox.innerHTML = `
-    <div class="cat-label">Resilience &amp; Retries</div>
-    <div class="field-row">
-      <div style="flex:1"><label>Timeout (ms)</label><input id="r-to" class="input" value="${escapeHtml(String(res.timeoutMs))}" /></div>
-      <div style="flex:1"><label>Retries</label><input id="r-re" class="input" value="${escapeHtml(String(res.maxRetries))}" /></div>
-      <div style="flex:1"><label>Delay (ms)</label><input id="r-dl" class="input" value="${escapeHtml(String(res.retryDelayMs))}" /></div>
-    </div>
-  `;
-  resBox.querySelector('#r-to').addEventListener('input', (e) => {
-    store.updateNode(node.id, { resilience: { timeoutMs: parseInt(e.target.value, 10) || 0 } });
+  const fnSection = document.createElement('div');
+  fnSection.className = 'cat-heading';
+  fnSection.textContent = 'Live Game Helpers';
+  els.studioContextList.appendChild(fnSection);
+  const gs = state.game || {};
+  for (const h of [
+    { expr: 'leveAllowances()', meta: `Leve Allowances -> ${gs.leveAllowances ?? 'live'}` },
+    { expr: 'itemCount(36116, true)', meta: 'Inventory count for Item ID' },
+    { expr: '!isOccupied()', meta: `Character free -> ${gs.isOccupied !== undefined ? !gs.isOccupied : 'live'}` },
+    { expr: '!isInCombat()', meta: `Out of combat -> ${gs.isInCombat !== undefined ? !gs.isInCombat : 'live'}` },
+    { expr: 'addonVisible("Request")', meta: 'Check if UI addon is open' },
+    { expr: 'territoryId()', meta: `Current zone ID -> ${gs.territoryType ?? 'live'}` },
+    { expr: 'gil()', meta: `Current Gil -> ${gs.gil !== undefined ? Number(gs.gil).toLocaleString() : 'live'}` }
+  ]) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'context-chip';
+    chip.innerHTML = `<span class="context-chip-expr">${escapeHtml(h.expr)}</span><span class="context-chip-meta">${escapeHtml(h.meta)}</span>`;
+    chip.addEventListener('click', () => insertIntoActiveInput(h.expr));
+    els.studioContextList.appendChild(chip);
+  }
+
+  els.studioParamsBody.innerHTML = '';
+  const onAnyChange = () => {
+    const updated = store.getNode(node.id);
+    if (updated) els.studioTitle.textContent = updated.label || (schema ? schema.displayName : updated.type);
+    updateNodeCardInPlace(node.id);
+    if (state.selectedNodeId === node.id && !isEditableElement(document.activeElement)) renderInspector();
+  };
+  buildParameterFormControls(els.studioParamsBody, node, schema, { onAnyChange, showQuickVarChips: false });
+  buildResilienceForm(els.studioParamsBody, node, { onAnyChange });
+  renderStudioOutput(node.id);
+  els.studioBackdrop.classList.remove('hidden');
+}
+
+function renderStudioOutput(nodeId) {
+  const pin = getEffectivePin(nodeId);
+  els.studioPinStatus.textContent = pin ? `${String(pin.status).toUpperCase()} · ${Math.round(pin.elapsedMs || 0)}ms` : 'IDLE';
+  els.studioOutputBody.innerHTML = `<pre class="pin-pre" style="max-height:none;flex:1;">${escapeHtml(pin ? JSON.stringify(pin, null, 2) : 'Click "Test This Node" to execute this node live against FFXIV.')}</pre>`;
+}
+
+function insertIntoActiveInput(rawExpr) {
+  if (state.activeInputEl && document.body.contains(state.activeInputEl.input)) {
+    const { input, fieldType } = state.activeInputEl;
+    const text = fieldType === 'expression' ? rawExpr : `{{ ${rawExpr} }}`;
+    const s = input.selectionStart ?? input.value.length;
+    const ePos = input.selectionEnd ?? input.value.length;
+    input.value = input.value.slice(0, s) + text + input.value.slice(ePos);
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+    showToast(`Inserted ${text}`);
+  } else {
+    showToast(`Focus any parameter field first to insert ${rawExpr}`);
+  }
+}
+
+// =============================================================================
+// 10. Plugin & Studio Settings Modal (Live-Synced via settings.* RPC)
+// =============================================================================
+
+async function openSettingsModal(tab = null) {
+  if (state.connected) {
+    try {
+      const live = await rpc('settings.get');
+      applyServerSettings(live);
+    } catch {
+      // Keep cached settings if offline
+    }
+  }
+  state.settingsDraft = { ...state.settings };
+  if (tab) state.settingsTab = tab;
+  renderSettingsModal();
+  els.settingsBackdrop.classList.remove('hidden');
+}
+
+function renderSettingsModal() {
+  const d = state.settingsDraft;
+  document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.settingsTab === state.settingsTab);
   });
-  resBox.querySelector('#r-re').addEventListener('input', (e) => {
-    store.updateNode(node.id, { resilience: { maxRetries: parseInt(e.target.value, 10) || 0 } });
-  });
-  resBox.querySelector('#r-dl').addEventListener('input', (e) => {
-    store.updateNode(node.id, { resilience: { retryDelayMs: parseInt(e.target.value, 10) || 0 } });
-  });
-  els.inspBody.appendChild(resBox);
+  const c = els.settingsContent;
+  c.innerHTML = '';
 
-  // Live Pin Data (updated incrementally by #insp-pin-pre)
-  const pin = state.run && state.run.nodePins && state.run.nodePins[node.id];
-  const pinBox = document.createElement('div');
-  pinBox.className = 'field';
-  pinBox.innerHTML = `<div class="cat-label">Last-Run Pin Data</div><pre id="insp-pin-pre" class="pin-pre">${escapeHtml(pin ? JSON.stringify(pin, null, 2) : 'Not executed yet.')}</pre>`;
-  els.inspBody.appendChild(pinBox);
-}
-
-// ---------------------------------------------------------------------------
-// Actions (Save, Undo/Redo, Copy/Paste/Duplicate, Delete, Fit View)
-// ---------------------------------------------------------------------------
-
-function syncAfterStoreJump() {
-  if (state.selectedNodeId && !store.getNode(state.selectedNodeId)) {
-    state.selectedNodeId = null;
+  if (state.settingsTab === 'safety') {
+    c.innerHTML = `
+      <div class="section-label">Global Safety Supervisor (Plugin Configuration)</div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Abort Workflow on Logout</span><span class="switch"><input id="set-logout" type="checkbox" ${d.abortOnLogout ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Immediately cancels active execution if the character logs out of FFXIV (<code>AbortOnLogout</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Pause Workflow on Death</span><span class="switch"><input id="set-death" type="checkbox" ${d.pauseOnDeath ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Pauses active execution if the player becomes unconscious (<code>PauseOnDeath</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Pause Workflow on Unexpected Zone Change</span><span class="switch"><input id="set-zone" type="checkbox" ${d.pauseOnZoneChange ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Halts execution when TerritoryType changes unexpectedly (<code>PauseOnZoneChange</code>).</div>
+      </div>
+      <div class="section-label">Execution Defaults</div>
+      <div class="field-group">
+        <div class="resilience-grid" style="grid-template-columns:1fr 1fr 1fr;">
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Emergency Stop Hotkey</label><input id="set-hotkey" class="input mono" readonly value="${escapeHtml(d.emergencyStopHotkey)}" /></div>
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Default Timeout (ms)</label><input id="set-timeout" class="input tabular" type="number" min="0" step="500" value="${d.defaultNodeTimeoutMs}" /></div>
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Default Max Retries</label><input id="set-retries" class="input tabular" type="number" min="0" max="20" value="${d.defaultMaxRetries}" /></div>
+        </div>
+      </div>
+    `;
+    c.querySelector('#set-logout').addEventListener('change', (e) => { d.abortOnLogout = e.target.checked; });
+    c.querySelector('#set-death').addEventListener('change', (e) => { d.pauseOnDeath = e.target.checked; });
+    c.querySelector('#set-zone').addEventListener('change', (e) => { d.pauseOnZoneChange = e.target.checked; });
+    c.querySelector('#set-timeout').addEventListener('input', (e) => { d.defaultNodeTimeoutMs = Math.max(0, parseInt(e.target.value, 10) || 0); });
+    c.querySelector('#set-retries').addEventListener('input', (e) => { d.defaultMaxRetries = Math.max(0, parseInt(e.target.value, 10) || 0); });
+  } else if (state.settingsTab === 'server') {
+    c.innerHTML = `
+      <div class="section-label">Embedded Loopback Web Server</div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Auto-Start Web Server on Plugin Load</span><span class="switch"><input id="set-autostart" type="checkbox" ${d.autoStartWebServer ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Starts the pure .NET TcpListener + WebSocket server automatically when AetherFlow loads (Wine / Linux compatible).</div>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Preferred Localhost Port</label><span class="mono" style="font-size:10.5px;color:var(--muted);">1024 – 65535</span></div>
+        <input id="set-port" class="input mono tabular" type="number" min="1024" max="65535" value="${d.webServerPort}" />
+        <div class="field-help">Bound strictly to <code>127.0.0.1</code> (never exposed on LAN). Restart the server from the in-game UI to rebind.</div>
+      </div>
+      <div class="field-group" style="border-color:var(--success-border);background:var(--success-soft);">
+        <div class="field-label" style="color:var(--success);">Loopback Security Active</div>
+        <div class="field-help" style="color:var(--text-secondary);">256-bit per-session token required on every WebSocket upgrade. Strict <code>Host</code> and <code>Origin</code> matching enforced.</div>
+      </div>
+    `;
+    c.querySelector('#set-autostart').addEventListener('change', (e) => { d.autoStartWebServer = e.target.checked; });
+    c.querySelector('#set-port').addEventListener('input', (e) => {
+      const n = parseInt(e.target.value, 10);
+      if (Number.isFinite(n)) d.webServerPort = Math.min(65535, Math.max(1024, n));
+    });
+  } else if (state.settingsTab === 'canvas') {
+    c.innerHTML = `
+      <div class="section-label">Visual Studio &amp; Wire Rendering</div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Studio Color Theme</label></div>
+        <select id="set-theme" class="input"><option value="dark" ${d.theme === 'dark' ? 'selected' : ''}>Dark Studio</option><option value="light" ${d.theme === 'light' ? 'selected' : ''}>Light Studio</option></select>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Default Wire Style</label></div>
+        <select id="set-edge-style" class="input">
+          <option value="bezier" ${d.defaultEdgeStyle === 'bezier' ? 'selected' : ''}>Smooth Bezier Curve</option>
+          <option value="step" ${d.defaultEdgeStyle === 'step' ? 'selected' : ''}>Rounded Step (Orthogonal)</option>
+          <option value="straight" ${d.defaultEdgeStyle === 'straight' ? 'selected' : ''}>Straight Line</option>
+        </select>
+        <div class="field-help">Individual wires can still be customized anytime by clicking or right-clicking them on the canvas.</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Always Float Loop Wires Above Nodes</span><span class="switch"><input id="set-loop-float" type="checkbox" ${d.floatLoopEdgesAboveNodes ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Prevents backward loop connections from hiding behind node cards when nodes are moved close together.</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Show Directional Arrows on Wires</span><span class="switch"><input id="set-arrows" type="checkbox" ${d.showEdgeArrows ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Snap Nodes to 24px Grid</span><span class="switch"><input id="set-snap" type="checkbox" ${d.snapToGrid ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Auto-Fit View on Workflow Open</span><span class="switch"><input id="set-autofit" type="checkbox" ${d.autoFitOnOpen ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      </div>
+    `;
+    c.querySelector('#set-theme').addEventListener('change', (e) => { d.theme = e.target.value; });
+    c.querySelector('#set-edge-style').addEventListener('change', (e) => { d.defaultEdgeStyle = e.target.value; });
+    c.querySelector('#set-loop-float').addEventListener('change', (e) => { d.floatLoopEdgesAboveNodes = e.target.checked; });
+    c.querySelector('#set-arrows').addEventListener('change', (e) => { d.showEdgeArrows = e.target.checked; });
+    c.querySelector('#set-snap').addEventListener('change', (e) => { d.snapToGrid = e.target.checked; });
+    c.querySelector('#set-autofit').addEventListener('change', (e) => { d.autoFitOnOpen = e.target.checked; });
+  } else {
+    c.innerHTML = `
+      <div class="section-label">Logging &amp; Session Diagnostics</div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Engine Log Verbosity</label></div>
+        <select id="set-loglevel" class="input">
+          <option value="INFO" ${d.logLevel === 'INFO' ? 'selected' : ''}>Info (Default)</option>
+          <option value="DEBUG" ${d.logLevel === 'DEBUG' ? 'selected' : ''}>Debug (Verbose transitions)</option>
+          <option value="WARN" ${d.logLevel === 'WARN' ? 'selected' : ''}>Warnings &amp; Errors Only</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Dev Session Log Path</label><button id="btn-copy-logpath" type="button" class="btn btn-xs">Copy</button></div>
+        <input class="input mono" readonly value="${escapeHtml(d.sessionLogPath || '(Enabled in Dev Plugin builds)')}" />
+        <div class="field-help">FrameGuard protects <code>IFramework.Update</code> and <code>DrawUi</code>; per-frame logging is never emitted.</div>
+      </div>
+    `;
+    c.querySelector('#set-loglevel').addEventListener('change', (e) => { d.logLevel = e.target.value; });
+    c.querySelector('#btn-copy-logpath').addEventListener('click', () => copyText(d.sessionLogPath || ''));
   }
-  renderVariables();
-  renderCanvas();
-  renderInspector();
 }
 
-function handleUndo() {
-  if (store.undo()) {
-    syncAfterStoreJump();
+async function toggleThemeAndSync() {
+  const next = state.settings.theme === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  if (state.connected) {
+    try {
+      await rpc('settings.update', { settings: { theme: next } });
+    } catch {
+      // Theme still applies locally even if temporarily disconnected
+    }
   }
 }
 
-function handleRedo() {
-  if (store.redo()) {
-    syncAfterStoreJump();
+// =============================================================================
+// 11. Live Execution Control & Incremental Run State Updates
+// =============================================================================
+
+function applyRunStateIncremental() {
+  const st = String((state.run && state.run.status) || 'idle').toLowerCase();
+  const steps = (state.run && state.run.stepsExecuted) || 0;
+
+  els.runStatusText.textContent = st.toUpperCase();
+  els.runStatusPill.className = `run-status-pill is-${st}`;
+  els.btnRun.disabled = st === 'running';
+  els.btnPause.disabled = st !== 'running' && st !== 'paused';
+  els.btnPauseLabel.textContent = st === 'paused' ? 'Resume' : 'Pause';
+  els.btnStop.disabled = st !== 'running' && st !== 'paused';
+  els.consoleStepCount.textContent = `${steps} steps`;
+  els.drawerStepCounter.textContent = `${steps} steps`;
+
+  const wf = store.workflow;
+  if (!wf) return;
+
+  const activeEdgeId = state.run && state.run.lastEdgeId;
+  for (const node of wf.nodes) {
+    const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
+    if (!card) continue;
+    card.classList.remove('state-running', 'state-completed', 'state-faulted', 'state-paused');
+    const pin = getEffectivePin(node.id);
+    if (pin && pin.status) card.classList.add(`state-${pin.status}`);
+
+    const metaRight = card.querySelector('.node-meta-right');
+    if (metaRight) {
+      let bpEl = metaRight.querySelector('.bp-indicator');
+      const hasBp = state.breakpoints.has(node.id);
+      if (hasBp && !bpEl) {
+        bpEl = document.createElement('span');
+        bpEl.className = 'bp-indicator';
+        bpEl.title = 'Breakpoint enabled';
+        bpEl.textContent = 'BP';
+        metaRight.prepend(bpEl);
+      } else if (!hasBp && bpEl) {
+        bpEl.remove();
+      }
+
+      let badge = metaRight.querySelector('.node-run-badge');
+      if (pin && pin.status) {
+        const txt = pin.status === 'running' ? 'Running'
+          : (pin.status === 'paused' ? 'Paused' : (pin.status === 'faulted' ? 'Faulted' : `${Math.round(pin.elapsedMs || 0)}ms`));
+        if (!badge) { badge = document.createElement('span'); metaRight.appendChild(badge); }
+        badge.className = `node-run-badge ${pin.status}`;
+        badge.textContent = txt;
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+  }
+
+  // Update active-edge class cleanly without disturbing inspector inputs
+  const edgeGroups = document.querySelectorAll('.edge-group[data-edge-id]');
+  for (const g of edgeGroups) {
+    g.classList.toggle('active-edge', Boolean(activeEdgeId) && g.dataset.edgeId === activeEdgeId);
+  }
+
+  if (state.selectedNodeId) {
+    const pin = getEffectivePin(state.selectedNodeId);
+    const pinPre = document.getElementById('insp-pin-pre');
+    if (pinPre) {
+      pinPre.textContent = pin ? JSON.stringify(pin, null, 2) : 'Not executed yet. Click "Run" or "Test Node" to inspect live pin output.';
+    }
+    const bpCheckbox = els.inspBody.querySelector('.f-node-bp');
+    if (bpCheckbox && document.activeElement !== bpCheckbox) {
+      bpCheckbox.checked = state.breakpoints.has(state.selectedNodeId);
+    }
+    if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(state.selectedNodeId);
   }
 }
 
-function handleDeleteSelectedNode() {
-  if (!store.workflow || !state.selectedNodeId) return;
-  if (store.deleteNode(state.selectedNodeId)) {
-    state.selectedNodeId = null;
-    renderCanvas();
-    renderInspector();
+async function startRun(singleStep = false) {
+  const wf = store.workflow;
+  if (!wf) return;
+  const st = String((state.run && state.run.status) || 'idle').toLowerCase();
+
+  if (singleStep && (st === 'paused' || st === 'running')) {
+    try {
+      await rpc('run.step');
+    } catch (err) {
+      showToast(`Step failed: ${err.message}`);
+    }
+    return;
   }
-}
 
-function handleCopySelectedNode() {
-  if (!store.workflow || !state.selectedNodeId) return;
-  const payload = store.copyNodes([state.selectedNodeId]);
-  if (payload.nodes.length === 0) return;
-  state.clipboard = payload;
-  state.pasteCount = 0;
-  appendLog({ level: 'INFO', message: `Copied ${payload.nodes.length} node(s).` });
-}
-
-function handlePasteNodes() {
-  if (!store.workflow || !state.clipboard || state.clipboard.nodes.length === 0) return;
-  state.pasteCount += 1;
-  const step = 40 * state.pasteCount;
-  const result = store.pasteNodes(state.clipboard, { x: step, y: step });
-  if (result.nodes.length > 0) {
-    state.selectedNodeId = result.nodes[result.nodes.length - 1].id;
-    renderCanvas();
-    renderInspector();
+  const val = await runValidation();
+  if (val && !val.canRun) {
+    openConsoleDrawer('val');
+    showToast('Fix validation errors before running');
+    return;
   }
-}
 
-function handleDuplicateSelectedNode() {
-  if (!store.workflow || !state.selectedNodeId) return;
-  const result = store.duplicateNodes([state.selectedNodeId], { x: 40, y: 40 });
-  if (result.nodes.length > 0) {
-    state.selectedNodeId = result.nodes[result.nodes.length - 1].id;
-    renderCanvas();
-    renderInspector();
-  }
-}
-
-async function saveCurrentWorkflow() {
-  if (!store.workflow) return false;
   try {
-    await rpc('workflow.save', { workflow: store.workflow });
-    store.markSaved();
-    appendLog({ level: 'INFO', message: `Saved workflow '${store.workflow.name}'.` });
-    await runValidation();
-    return true;
+    state.testPins = {};
+    if (singleStep) {
+      const startNode = wf.nodes.find((n) => n.type === 'core.start');
+      if (startNode) {
+        const bps = new Set(state.breakpoints);
+        bps.add(startNode.id);
+        await rpc('debug.setBreakpoints', { nodeIds: Array.from(bps) });
+      }
+    }
+    await rpc('run.start', { workflow: wf });
   } catch (err) {
-    appendLog({ level: 'ERROR', message: `Save failed: ${err.message}` });
-    return false;
+    addLocalLog('ERROR', `Failed to start workflow: ${err.message}`);
+    showToast(err.message);
   }
 }
 
-function handleFitView() {
-  const nodes = (store.workflow && store.workflow.nodes) || [];
-  const fit = computeFitView(nodes, els.canvasWrap.clientWidth, els.canvasWrap.clientHeight, 60);
-  state.pan = { x: fit.x, y: fit.y };
-  state.zoom = fit.zoom;
+async function testSingleNode(node) {
+  if (!store.workflow || !node) return;
+  try {
+    showToast(`Testing "${node.label || node.type}"...`);
+    const pin = await rpc('run.testNode', { workflow: store.workflow, nodeId: node.id });
+    state.testPins[node.id] = pin;
+    applyRunStateIncremental();
+    if (pin.status === 'faulted') {
+      showToast(`Node faulted: ${pin.errorMessage || pin.errorCode}`);
+    } else {
+      showToast(`Node passed in ${Math.round(pin.elapsedMs || 0)}ms`);
+    }
+  } catch (err) {
+    showToast(`Test failed: ${err.message}`);
+  }
+}
+
+// =============================================================================
+// 12. Viewport Fit, Focus & Collision-Free Tidy Layout
+// =============================================================================
+
+function getLeftPanelInset() {
+  if (state.consoleOpen) return 388;
+  if (!els.leftDock.classList.contains('collapsed')) return 328;
+  return 24;
+}
+
+function fitView() {
+  const wf = store.workflow;
+  if (!wf || wf.nodes.length === 0) return;
+  const rect = els.stageContainer.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const leftInset = getLeftPanelInset();
+  const rightInset = els.inspectorDrawer.classList.contains('closed') ? 24 : 404;
+  const topInset = (!state.consoleOpen && els.leftDock.classList.contains('collapsed')) ? 62 : 24;
+  const bottomInset = 78;
+  const freeW = Math.max(220, rect.width - leftInset - rightInset);
+  const freeH = Math.max(180, rect.height - topInset - bottomInset);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const nodeBounds = new Map();
+  for (const n of wf.nodes) {
+    const { w, h } = getNodeDimensions(n);
+    nodeBounds.set(n.id, { x: n.position.x, y: n.position.y, w, h });
+    minX = Math.min(minX, n.position.x);
+    minY = Math.min(minY, n.position.y);
+    maxX = Math.max(maxX, n.position.x + w);
+    maxY = Math.max(maxY, n.position.y + h);
+  }
+
+  const baseMinY = minY;
+  const baseMaxY = maxY;
+  const backEdgeIds = computeBackEdgeIds(wf);
+  for (const e of wf.edges) {
+    if (e.bend) {
+      minX = Math.min(minX, e.bend.x - 44);
+      maxX = Math.max(maxX, e.bend.x + 44);
+      minY = Math.min(minY, e.bend.y - 40);
+      maxY = Math.max(maxY, e.bend.y + 40);
+    } else if (backEdgeIds.has(e.id)) {
+      const fromB = nodeBounds.get(e.fromNode);
+      const toB = nodeBounds.get(e.toNode);
+      if (fromB) maxX = Math.max(maxX, fromB.x + fromB.w + 46);
+      if (toB) minX = Math.min(minX, toB.x - 46);
+      if (e.loopSide === 'bottom') maxY = Math.max(maxY, baseMaxY + 96);
+      else minY = Math.min(minY, baseMinY - 96);
+    }
+  }
+
+  const gw = Math.max(1, maxX - minX);
+  const gh = Math.max(1, maxY - minY);
+  const rawZoom = Math.max(0.35, Math.min(1.0, Math.min(freeW / gw, freeH / gh)));
+  state.zoom = Math.max(0.35, Math.floor(rawZoom * 100) / 100);
+  const scaledW = gw * state.zoom;
+  const scaledH = gh * state.zoom;
+  state.pan.x = scaledW <= freeW
+    ? Math.round(leftInset + (freeW - scaledW) / 2 - minX * state.zoom)
+    : Math.round(leftInset - minX * state.zoom);
+  state.pan.y = scaledH <= freeH
+    ? Math.round(topInset + (freeH - scaledH) / 2 - minY * state.zoom)
+    : Math.round(topInset - minY * state.zoom);
   applyStageTransform();
   renderEdges();
 }
 
-// ---------------------------------------------------------------------------
-// Canvas Pointer & Keyboard Shortcuts
-// ---------------------------------------------------------------------------
+function focusNode(nodeId) {
+  const node = store.getNode(nodeId);
+  if (!node) return;
+  selectNode(nodeId, true);
+  const rect = els.stageContainer.getBoundingClientRect();
+  const { w, h } = getNodeDimensions(node);
+  const leftInset = getLeftPanelInset();
+  const rightInset = els.inspectorDrawer.classList.contains('closed') ? 24 : 404;
+  const centerX = leftInset + Math.max(120, rect.width - leftInset - rightInset) / 2;
+  const centerY = 30 + Math.max(120, rect.height - 106) / 2;
+  state.pan.x = Math.round(centerX - (node.position.x + w / 2) * state.zoom);
+  state.pan.y = Math.round(centerY - (node.position.y + h / 2) * state.zoom);
+  applyStageTransform();
+  renderEdges();
+  const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(nodeId)}"]`);
+  if (card) { card.classList.remove('focus-pulse'); void card.offsetWidth; card.classList.add('focus-pulse'); }
+}
 
-els.canvasWrap.addEventListener('mousedown', (e) => {
-  if (e.target === els.canvasWrap || e.target === els.canvasStage || e.target === els.edgeLayer || e.target === els.nodeLayer) {
-    state.panning = { startX: e.clientX, startY: e.clientY, origX: state.pan.x, origY: state.pan.y };
-    if (state.selectedNodeId !== null) {
-      state.selectedNodeId = null;
-      renderInspector();
-      updateSelectedCardClasses();
+function autoLayout() {
+  const wf = store.workflow;
+  if (!wf || wf.nodes.length === 0) return;
+  if (state.inlineEditNodeId) {
+    state.inlineEditNodeId = null;
+    renderCanvas();
+  }
+  const positions = computeTidyLayout(wf, getNodeDimensions, { snapToGrid: state.settings.snapToGrid });
+  store.applyAutoLayout(positions, true);
+  renderCanvas();
+  fitView();
+  showToast('Tidied layout with zero overlaps');
+}
+
+// =============================================================================
+// 13. Left-Side Console Drawer Control
+// =============================================================================
+
+function openConsoleDrawer(tab = null) {
+  if (tab) state.consoleTab = tab;
+  state.consoleOpen = true;
+  els.leftDock.classList.add('collapsed');
+  els.dockReopenBar.classList.add('hidden');
+  syncConsoleDrawer();
+  positionEdgeCustomizer();
+}
+
+function closeConsoleDrawer() {
+  state.consoleOpen = false;
+  if (els.leftDock.classList.contains('collapsed')) {
+    els.dockReopenBar.classList.remove('hidden');
+  }
+  syncConsoleDrawer();
+  positionEdgeCustomizer();
+}
+
+function toggleConsoleDrawer() {
+  if (state.consoleOpen) closeConsoleDrawer();
+  else openConsoleDrawer();
+}
+
+function syncConsoleDrawer() {
+  els.consoleDrawer.classList.toggle('closed', !state.consoleOpen);
+  els.consolePill.classList.toggle('is-open', state.consoleOpen);
+  els.ctabLogs.classList.toggle('active', state.consoleTab === 'logs');
+  els.ctabVal.classList.toggle('active', state.consoleTab === 'val');
+  els.ctabHistory.classList.toggle('active', state.consoleTab === 'history');
+  els.consoleLogsPane.classList.toggle('hidden', state.consoleTab !== 'logs');
+  els.consoleValPane.classList.toggle('hidden', state.consoleTab !== 'val');
+  els.consoleHistoryPane.classList.toggle('hidden', state.consoleTab !== 'history');
+}
+
+// =============================================================================
+// 14. Generic Inline Dialog Modal & Workflow CRUD
+// =============================================================================
+
+function openDialog({ title, confirmLabel = 'Confirm', confirmClass = 'btn btn-primary', bodyHtml, onInit, onSubmit }) {
+  els.dialogTitle.textContent = title;
+  els.dialogConfirm.textContent = confirmLabel;
+  els.dialogConfirm.className = confirmClass;
+  els.dialogContent.innerHTML = bodyHtml;
+  els.dialogError.classList.add('hidden');
+  state.dialogSubmit = onSubmit;
+  els.dialogBackdrop.classList.remove('hidden');
+  if (onInit) onInit(els.dialogContent);
+  const first = els.dialogContent.querySelector('input, textarea, select');
+  if (first) first.focus();
+}
+
+function closeDialog() {
+  els.dialogBackdrop.classList.add('hidden');
+  els.dialogContent.innerHTML = '';
+  state.dialogSubmit = null;
+}
+
+function openNewWorkflowDialog() {
+  openDialog({
+    title: 'New Workflow',
+    confirmLabel: 'Create Workflow',
+    bodyHtml: `
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow Name</label><input id="d-wname" class="input" value="My Automation Loop" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow ID</label><input id="d-wid" class="input mono" value="my-automation-loop" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Description (optional)</label><input id="d-wdesc" class="input" placeholder="Short summary of what this graph automates" /></div>
+    `,
+    onInit: (root) => {
+      const n = root.querySelector('#d-wname');
+      const i = root.querySelector('#d-wid');
+      let touched = false;
+      i.addEventListener('input', () => { touched = true; });
+      n.addEventListener('input', () => { if (!touched) i.value = slugifyWorkflowId(n.value); });
+    },
+    onSubmit: async (root) => {
+      const name = root.querySelector('#d-wname').value.trim();
+      const id = root.querySelector('#d-wid').value.trim() || slugifyWorkflowId(name);
+      const description = root.querySelector('#d-wdesc').value.trim();
+      if (!name) throw new Error('Workflow name is required.');
+      if (!SAFE_ID_RE.test(id)) throw new Error('Workflow ID must be 1-64 chars: letters, digits, "-" or "_".');
+      if (state.workflows.some((w) => w.id === id)) throw new Error(`Workflow ID "${id}" already exists.`);
+
+      const wf = {
+        schemaVersion: 1,
+        id,
+        name,
+        description,
+        requiredPacks: ['core.builtin'],
+        variables: {},
+        nodes: [{
+          id: 'n_start',
+          type: 'core.start',
+          label: 'Start',
+          position: { x: 80, y: 180 },
+          config: {},
+          resilience: { timeoutMs: state.settings.defaultNodeTimeoutMs, maxRetries: state.settings.defaultMaxRetries, retryDelayMs: 500 }
+        }],
+        edges: []
+      };
+      await rpc('workflow.save', { workflow: wf });
+      await refreshWorkflowList();
+      await showView('editor', id);
+      showToast(`Created "${name}"`);
     }
+  });
+}
+
+function openRenameWorkflowDialog() {
+  const wf = store.workflow;
+  if (!wf) return;
+  openDialog({
+    title: 'Rename Workflow',
+    confirmLabel: 'Rename',
+    bodyHtml: `
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Display Name</label><input id="d-rname" class="input" value="${escapeHtml(wf.name)}" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow ID</label><input id="d-rid" class="input mono" value="${escapeHtml(wf.id)}" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Description</label><input id="d-rdesc" class="input" value="${escapeHtml(wf.description || '')}" /></div>
+    `,
+    onSubmit: async (root) => {
+      const name = root.querySelector('#d-rname').value.trim();
+      const newId = root.querySelector('#d-rid').value.trim();
+      const description = root.querySelector('#d-rdesc').value;
+      if (!name) throw new Error('Name cannot be empty.');
+      if (!SAFE_ID_RE.test(newId)) throw new Error('Workflow ID must be 1-64 chars: letters, digits, "-" or "_".');
+
+      store.updateWorkflowMeta({ name, description });
+      if (newId !== wf.id) {
+        await rpc('workflow.save', { workflow: store.workflow });
+        const res = await rpc('workflow.rename', { oldId: wf.id, newId, newName: name });
+        store.load(res.workflow);
+        state.activeWorkflowId = res.id;
+      } else {
+        await rpc('workflow.save', { workflow: store.workflow });
+        store.markSaved();
+      }
+      await refreshWorkflowList();
+      showToast(`Renamed to "${name}"`);
+    }
+  });
+}
+
+function openImportDialog() {
+  openDialog({
+    title: 'Import Workflow JSON',
+    confirmLabel: 'Import',
+    bodyHtml: `
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Load .json File (optional)</label><input id="d-imp-file" class="input" type="file" accept=".json,application/json" style="padding:4px 8px;" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Or Paste Workflow JSON</label><textarea id="d-imp" class="input" rows="8" placeholder='{"schemaVersion":1,"id":"...","name":"...","nodes":[]}'></textarea></div>
+      <label class="switch-row"><span>Overwrite if Workflow ID already exists</span><span class="switch"><input id="d-imp-over" type="checkbox" /><span class="switch-track"></span></span></label>
+    `,
+    onInit: (root) => {
+      const fileInput = root.querySelector('#d-imp-file');
+      const textArea = root.querySelector('#d-imp');
+      fileInput.addEventListener('change', async () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        textArea.value = await f.text();
+      });
+    },
+    onSubmit: async (root) => {
+      const rawJson = root.querySelector('#d-imp').value.trim();
+      const overwrite = root.querySelector('#d-imp-over').checked;
+      if (!rawJson) throw new Error('Paste or choose workflow JSON first.');
+      const res = await rpc('workflow.import', { json: rawJson, overwrite });
+      await refreshWorkflowList();
+      await showView('editor', res.id);
+      showToast(`Imported "${res.name}"`);
+    }
+  });
+}
+
+function openVariableDialog(existingKey = null) {
+  const existing = existingKey && store.workflow ? store.workflow.variables[existingKey] : null;
+  openDialog({
+    title: existing ? `Edit Variable "${existingKey}"` : 'Add Workflow Variable',
+    confirmLabel: existing ? 'Save Variable' : 'Add Variable',
+    bodyHtml: `
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Variable Name</label><input id="d-vname" class="input mono" value="${escapeHtml(existingKey || '')}" placeholder="e.g. maxLoops" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Type</label>
+        <select id="d-vtype" class="input">
+          <option value="string" ${(!existing || existing.type === 'string') ? 'selected' : ''}>string</option>
+          <option value="int" ${(existing && existing.type === 'int') ? 'selected' : ''}>int</option>
+          <option value="float" ${(existing && existing.type === 'float') ? 'selected' : ''}>float</option>
+          <option value="bool" ${(existing && existing.type === 'bool') ? 'selected' : ''}>bool</option>
+        </select></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Default Value</label><input id="d-vdef" class="input" value="${escapeHtml(existing ? String(existing.default ?? '') : '')}" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">HUD Label</label><input id="d-vlabel" class="input" value="${escapeHtml(existing ? (existing.label || existingKey) : '')}" placeholder="Optional display label" /></div>
+      <label class="switch-row"><span>Expose in Runner HUD</span><span class="switch"><input id="d-vexp" type="checkbox" ${(!existing || existing.exposed) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+    `,
+    onSubmit: (root) => {
+      const name = root.querySelector('#d-vname').value.trim();
+      const type = root.querySelector('#d-vtype').value;
+      const defVal = root.querySelector('#d-vdef').value;
+      const label = root.querySelector('#d-vlabel').value.trim();
+      const exposed = root.querySelector('#d-vexp').checked;
+      if (!name) throw new Error('Variable name is required.');
+      if (existing) {
+        if (name !== existingKey && !store.renameVariable(existingKey, name)) throw new Error(`Variable "${name}" already exists.`);
+        store.updateVariable(name, { type, default: defVal, exposed, label: label || name });
+      } else {
+        if (!store.addVariable(name, { type, default: defVal, exposed, label: label || name })) throw new Error(`Variable "${name}" already exists.`);
+      }
+      refreshAfterVariableChange();
+      showToast(existing ? `Updated "${name}"` : `Added variable "${name}"`);
+    }
+  });
+}
+
+function downloadJsonFile(id, jsonText) {
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${id}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`Exported ${a.download}`);
+}
+
+async function exportWorkflowById(id) {
+  try {
+    const res = await rpc('workflow.export', { id });
+    downloadJsonFile(res.id, res.json);
+  } catch (err) {
+    showToast(`Export failed: ${err.message}`);
+  }
+}
+
+async function copyWorkflowJsonById(id) {
+  try {
+    const res = await rpc('workflow.export', { id });
+    copyText(res.json, `Copied JSON for "${id}"`);
+  } catch (err) {
+    showToast(`Copy failed: ${err.message}`);
+  }
+}
+
+function copySelectedNode(nodeId = state.selectedNodeId) {
+  if (!nodeId) return;
+  const clip = store.copyNodes(nodeId);
+  if (clip.nodes.length === 0) return;
+  state.clipboard = clip;
+  state.pasteCount = 0;
+  showToast(`Copied "${clip.nodes[0].label || clip.nodes[0].type}"`);
+}
+
+function duplicateSelectedNode(nodeId = state.selectedNodeId) {
+  if (!nodeId) return;
+  const res = store.duplicateNodes(nodeId, { x: 48, y: 48 });
+  if (res.nodes.length > 0) {
+    selectNode(res.nodes[0].id, true);
+    renderCanvas();
+    showToast('Duplicated node');
+  }
+}
+
+function pasteClipboardNode(canvasPos = null) {
+  if (!state.clipboard || state.clipboard.nodes.length === 0 || !store.workflow) return;
+  state.pasteCount += 1;
+  let offset = { x: 48 * state.pasteCount, y: 48 * state.pasteCount };
+  if (canvasPos && state.clipboard.nodes[0] && state.clipboard.nodes[0].position) {
+    const first = state.clipboard.nodes[0].position;
+    offset = {
+      x: Math.round(canvasPos.x - 142 - first.x),
+      y: Math.round(canvasPos.y - 40 - first.y)
+    };
+  }
+  const res = store.pasteNodes(state.clipboard, offset);
+  if (res.nodes.length > 0) {
+    selectNode(res.nodes[0].id, true);
+    renderCanvas();
+    showToast(`Pasted "${res.nodes[0].label || res.nodes[0].type}"`);
+  }
+}
+
+function populateWorkflowSelectOptions(targetId) {
+  els.wfSelect.innerHTML = '';
+  for (const w of state.workflows) {
+    const opt = document.createElement('option');
+    opt.value = w.id;
+    opt.textContent = w.name;
+    els.wfSelect.appendChild(opt);
+  }
+  const id = targetId || (state.workflows[0] && state.workflows[0].id);
+  if (id) els.wfSelect.value = id;
+  return id;
+}
+
+async function loadWorkflowById(id, { silent = false } = {}) {
+  try {
+    const wf = await rpc('workflow.get', { id });
+    state.activeWorkflowId = wf.id;
+    populateWorkflowSelectOptions(wf.id);
+    els.wfSelect.title = wf.name;
+    store.load(wf);
+    state.selectedNodeId = null;
+    state.selectedEdgeId = null;
+    state.inlineEditNodeId = null;
+    state.testPins = {};
+    els.inspectorDrawer.classList.add('closed');
+    els.edgeCustomizer.classList.add('hidden');
+    renderVariables();
+    renderCanvas();
+    applyRunStateIncremental();
+    await runValidation();
+    if (state.settings.autoFitOnOpen) {
+      requestAnimationFrame(() => fitView());
+    }
+    if (!silent) addLocalLog('INFO', `Loaded workflow "${wf.name}".`);
+  } catch (err) {
+    showToast(`Load failed: ${err.message}`);
+  }
+}
+
+async function saveWorkflow() {
+  if (!store.workflow) return;
+  try {
+    await rpc('workflow.save', { workflow: store.workflow });
+    store.markSaved();
+    await refreshWorkflowList();
+    await runValidation();
+    addLocalLog('INFO', `Saved "${store.workflow.name}".`);
+    showToast(`Saved "${store.workflow.name}"`);
+  } catch (err) {
+    addLocalLog('ERROR', `Save failed: ${err.message}`);
+    showToast(`Save failed: ${err.message}`);
+  }
+}
+
+function syncToolbar() {
+  els.dirtyPill.classList.toggle('hidden', !store.isDirty);
+  els.btnUndo.disabled = !store.canUndo;
+  els.btnRedo.disabled = !store.canRedo;
+  els.btnSave.disabled = !store.workflow;
+  if (store.workflow) {
+    const opt = els.wfSelect.querySelector(`option[value="${cssEscape(store.workflow.id)}"]`);
+    if (opt && opt.textContent !== store.workflow.name) opt.textContent = store.workflow.name;
+    els.wfSelect.title = store.workflow.name;
+    if (state.connected) scheduleValidation();
+  }
+}
+store.subscribe(syncToolbar);
+
+// =============================================================================
+// 15. Event Wiring
+// =============================================================================
+
+els.navDashWorkflows.addEventListener('click', () => showView('dashboard'));
+els.navDashEditor.addEventListener('click', () => showView('editor', state.activeWorkflowId));
+els.navDashSettings.addEventListener('click', () => openSettingsModal());
+els.btnBackDashboard.addEventListener('click', () => showView('dashboard'));
+els.dashBtnRefresh.addEventListener('click', () => refreshWorkflowList().then(() => showToast('Refreshed workflows')));
+els.dashBtnNew.addEventListener('click', openNewWorkflowDialog);
+els.dashBtnImport.addEventListener('click', openImportDialog);
+els.dashSearch.addEventListener('input', (e) => { state.dashSearch = e.target.value; renderDashboard(); });
+els.dashSort.addEventListener('change', (e) => { state.dashSort = e.target.value; renderDashboard(); });
+els.dashViewList.addEventListener('click', () => { state.dashView = 'list'; renderDashboard(); });
+els.dashViewGrid.addEventListener('click', () => { state.dashView = 'grid'; renderDashboard(); });
+document.querySelectorAll('[data-stat-filter], [data-dash-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.dashFilter = btn.dataset.statFilter || btn.dataset.dashFilter || 'all';
+    renderDashboard();
+  });
+});
+
+els.wfSelect.addEventListener('change', () => { loadWorkflowById(els.wfSelect.value); });
+els.btnSave.addEventListener('click', saveWorkflow);
+els.btnWfMenu.addEventListener('click', (e) => { e.stopPropagation(); els.wfMenu.classList.toggle('hidden'); });
+window.addEventListener('click', () => { els.wfMenu.classList.add('hidden'); closeContextMenu(); });
+$('act-new').addEventListener('click', openNewWorkflowDialog);
+$('act-rename').addEventListener('click', openRenameWorkflowDialog);
+$('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) duplicateWorkflowById(store.workflow.id); });
+$('act-import').addEventListener('click', openImportDialog);
+$('act-export').addEventListener('click', () => { if (store.workflow) downloadJsonFile(store.workflow.id, JSON.stringify(store.workflow, null, 2)); });
+$('act-copy-json').addEventListener('click', () => { if (store.workflow) copyText(JSON.stringify(store.workflow, null, 2), 'Copied workflow JSON'); });
+$('act-delete').addEventListener('click', () => { if (store.workflow) confirmDeleteWorkflow(store.workflow); });
+
+// Run Controls
+els.btnRun.addEventListener('click', () => startRun(false));
+els.btnStep.addEventListener('click', () => startRun(true));
+els.btnPause.addEventListener('click', async () => {
+  const st = String((state.run && state.run.status) || 'idle').toLowerCase();
+  try {
+    if (st === 'running') await rpc('run.pause');
+    else if (st === 'paused') await rpc('run.resume');
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+els.btnStop.addEventListener('click', async () => {
+  try {
+    await rpc('run.stop');
+  } catch (err) {
+    showToast(err.message);
   }
 });
 
+// Theme & Settings
+els.btnTheme.addEventListener('click', toggleThemeAndSync);
+els.btnThemeDash.addEventListener('click', toggleThemeAndSync);
+els.btnSettings.addEventListener('click', () => openSettingsModal());
+document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => { state.settingsTab = btn.dataset.settingsTab; renderSettingsModal(); });
+});
+const closeSettingsModal = () => els.settingsBackdrop.classList.add('hidden');
+els.btnSettingsClose.addEventListener('click', closeSettingsModal);
+els.btnSettingsCancel.addEventListener('click', closeSettingsModal);
+els.settingsBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.settingsBackdrop) closeSettingsModal(); });
+els.btnSettingsReset.addEventListener('click', async () => {
+  if (state.connected) {
+    try {
+      const reset = await rpc('settings.reset');
+      state.settingsDraft = normalizeSettings(reset, DEFAULT_STUDIO_SETTINGS);
+      applyServerSettings(reset);
+      renderSettingsModal();
+      showToast('Settings reset to defaults');
+      return;
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`);
+      return;
+    }
+  }
+  state.settingsDraft = { ...DEFAULT_STUDIO_SETTINGS };
+  renderSettingsModal();
+});
+els.btnSettingsSave.addEventListener('click', async () => {
+  try {
+    const saved = state.connected
+      ? await rpc('settings.update', { settings: state.settingsDraft })
+      : normalizeSettings(state.settingsDraft, DEFAULT_STUDIO_SETTINGS);
+    applyServerSettings(saved);
+    closeSettingsModal();
+    showToast('Plugin settings saved');
+  } catch (err) {
+    showToast(`Save failed: ${err.message}`);
+  }
+});
+
+// Left Dock
+els.tabNodes.addEventListener('click', () => openLeftDock('nodes'));
+els.tabVars.addEventListener('click', () => openLeftDock('vars'));
+els.tabGame.addEventListener('click', () => openLeftDock('game'));
+els.btnDockClose.addEventListener('click', closeLeftDock);
+els.btnDockOpen.addEventListener('click', () => openLeftDock('nodes'));
+els.btnDockOpenVars.addEventListener('click', () => openLeftDock('vars'));
+els.btnDockOpenGame.addEventListener('click', () => openLeftDock('game'));
+els.paletteSearch.addEventListener('input', renderPalette);
+els.btnAddVar.addEventListener('click', () => openVariableDialog(null));
+els.btnGsRefresh.addEventListener('click', async () => {
+  try {
+    state.game = await rpc('game.status');
+    renderGameStatePanel();
+    showToast('Refreshed GameStateSnapshot');
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+// Console Drawer
+els.consolePill.addEventListener('click', toggleConsoleDrawer);
+els.btnCloseConsole.addEventListener('click', closeConsoleDrawer);
+els.valChip.addEventListener('click', () => openConsoleDrawer('val'));
+els.ctabLogs.addEventListener('click', () => { state.consoleTab = 'logs'; syncConsoleDrawer(); });
+els.ctabVal.addEventListener('click', () => { state.consoleTab = 'val'; syncConsoleDrawer(); });
+els.ctabHistory.addEventListener('click', () => {
+  state.consoleTab = 'history';
+  syncConsoleDrawer();
+  if (state.connected) {
+    rpc('run.history').then((h) => { state.history = Array.isArray(h) ? h : []; renderHistoryPane(); }).catch(() => {});
+  }
+});
+els.btnClearLogs.addEventListener('click', async () => {
+  state.logs = [];
+  els.consoleLastMsg.textContent = 'Logs cleared.';
+  renderLogs();
+  if (state.connected) {
+    rpc('logs.clear').catch(() => {});
+  }
+});
+
+// Edge Customizer
+els.edgeStyleTabs.querySelectorAll('[data-edge-style]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!state.selectedEdgeId) return;
+    store.updateEdge(state.selectedEdgeId, { routing: btn.dataset.edgeStyle });
+    renderEdgeCustomizer();
+    renderEdges();
+  });
+});
+els.edgeLoopSideTabs.querySelectorAll('[data-loop-side]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!state.selectedEdgeId) return;
+    store.updateEdge(state.selectedEdgeId, { loopSide: btn.dataset.loopSide, bend: null });
+    renderEdgeCustomizer();
+    renderEdges();
+  });
+});
+els.btnEdgeAbove.addEventListener('click', () => {
+  const ed = state.selectedEdgeId && store.getEdge(state.selectedEdgeId);
+  if (!ed) return;
+  const isLoop = computeBackEdgeIds(store.workflow).has(ed.id);
+  const pinned = isEdgePinnedAbove(ed, isLoop, state.settings.floatLoopEdgesAboveNodes);
+  store.updateEdge(ed.id, { aboveNodes: !pinned });
+  renderEdgeCustomizer();
+  renderEdges();
+});
+els.btnEdgeLabel.addEventListener('click', () => { if (state.selectedEdgeId) openEdgeLabelDialog(state.selectedEdgeId); });
+els.btnEdgeReset.addEventListener('click', () => {
+  if (!state.selectedEdgeId) return;
+  store.updateEdge(state.selectedEdgeId, { bend: null });
+  renderEdgeCustomizer();
+  renderEdges();
+  showToast('Reset wire bend');
+});
+els.btnEdgeDelete.addEventListener('click', () => {
+  if (!state.selectedEdgeId) return;
+  if (store.deleteEdge(state.selectedEdgeId)) { selectEdge(null); renderCanvas(); showToast('Disconnected wire'); }
+});
+els.btnEdgeClose.addEventListener('click', () => selectEdge(null));
+
+// Inspector & Studio Modal
+document.querySelectorAll('[data-insp-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => { state.inspectorTab = tab.dataset.inspTab; renderInspector(); });
+});
+els.btnCloseInsp.addEventListener('click', () => selectNode(null, false));
+els.btnExpandStudio.addEventListener('click', () => { if (state.selectedNodeId) openStudioModal(state.selectedNodeId); });
+els.btnDupNode.addEventListener('click', () => duplicateSelectedNode());
+els.btnDelNode.addEventListener('click', () => {
+  if (!state.selectedNodeId) return;
+  if (store.deleteNode(state.selectedNodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
+});
+els.btnStudioClose.addEventListener('click', () => els.studioBackdrop.classList.add('hidden'));
+els.studioBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.studioBackdrop) els.studioBackdrop.classList.add('hidden'); });
+els.btnStudioTest.addEventListener('click', () => { const n = store.getNode(state.selectedNodeId); if (n) testSingleNode(n); });
+
+// Dialog
+els.dialogClose.addEventListener('click', closeDialog);
+els.dialogCancel.addEventListener('click', closeDialog);
+els.dialogBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.dialogBackdrop) closeDialog(); });
+els.dialogForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.dialogSubmit) { closeDialog(); return; }
+  els.dialogError.classList.add('hidden');
+  try {
+    await state.dialogSubmit(els.dialogContent);
+    closeDialog();
+  } catch (err) {
+    els.dialogError.textContent = (err && err.message) ? err.message : String(err);
+    els.dialogError.classList.remove('hidden');
+  }
+});
+
+// Bottom Canvas Toolbar
+function syncAfterHistoryJump() {
+  if (state.selectedNodeId && !store.getNode(state.selectedNodeId)) state.selectedNodeId = null;
+  if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) state.selectedEdgeId = null;
+  if (state.inlineEditNodeId && !store.getNode(state.inlineEditNodeId)) state.inlineEditNodeId = null;
+  renderVariables();
+  renderCanvas();
+  renderInspector();
+  renderEdgeCustomizer();
+}
+els.btnUndo.addEventListener('click', () => { if (store.undo()) syncAfterHistoryJump(); });
+els.btnRedo.addEventListener('click', () => { if (store.redo()) syncAfterHistoryJump(); });
+els.btnZoomIn.addEventListener('click', () => { state.zoom = Math.min(1.8, Math.round((state.zoom + 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
+els.btnZoomOut.addEventListener('click', () => { state.zoom = Math.max(0.35, Math.round((state.zoom - 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
+els.btnFit.addEventListener('click', fitView);
+els.btnAutoLayout.addEventListener('click', autoLayout);
+
+// Canvas Interactions
+els.stageContainer.addEventListener('scroll', () => {
+  if (els.stageContainer.scrollLeft !== 0) els.stageContainer.scrollLeft = 0;
+  if (els.stageContainer.scrollTop !== 0) els.stageContainer.scrollTop = 0;
+});
+
+els.stageContainer.addEventListener('dragover', (e) => {
+  if (e.dataTransfer.types.includes('application/x-aetherflow-node')) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  }
+});
+
+els.stageContainer.addEventListener('drop', (e) => {
+  const typeId = e.dataTransfer.getData('application/x-aetherflow-node');
+  if (!typeId) return;
+  e.preventDefault();
+  const schema = state.schemaById.get(typeId);
+  if (!schema) return;
+  const stageRect = els.canvasStage.getBoundingClientRect();
+  addNodeCentered(schema, {
+    x: (e.clientX - stageRect.left) / state.zoom - 142,
+    y: (e.clientY - stageRect.top) / state.zoom - 40
+  });
+});
+
+const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .context-menu, .modal-backdrop, .dropdown-menu';
+
+els.stageContainer.addEventListener('contextmenu', (e) => {
+  const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+  const tag = (targetEl && targetEl.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (targetEl && targetEl.closest(STAGE_OVERLAY_SELECTOR)) return;
+  e.preventDefault();
+  const stageRect = els.canvasStage.getBoundingClientRect();
+  openCanvasContextMenu(e.clientX, e.clientY, {
+    x: (e.clientX - stageRect.left) / state.zoom,
+    y: (e.clientY - stageRect.top) / state.zoom
+  });
+});
+
+els.viewDashboard.addEventListener('contextmenu', (e) => {
+  const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+  const tag = (targetEl && targetEl.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (targetEl && targetEl.closest('.wf-card')) return;
+  e.preventDefault();
+  openDashboardContextMenu(e.clientX, e.clientY);
+});
+
+els.stageContainer.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  if (e.target === els.stageContainer || e.target === els.canvasStage || e.target === els.edgeLayer || e.target === els.edgeOverlayLayer || e.target === els.nodeLayer) {
+    closeContextMenu();
+    state.panning = { startX: e.clientX, startY: e.clientY, origX: state.pan.x, origY: state.pan.y };
+    els.stageContainer.classList.add('is-panning');
+    if (state.inlineEditNodeId) { state.inlineEditNodeId = null; renderCanvas(); }
+    selectEdge(null);
+    selectNode(null, false);
+  }
+});
+
+els.stageContainer.addEventListener('wheel', (e) => {
+  if (e.target.closest(STAGE_OVERLAY_SELECTOR)) return;
+  e.preventDefault();
+  const rect = els.stageContainer.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const oldZoom = state.zoom;
+  const factor = e.deltaY < 0 ? 1.09 : 0.92;
+  const nextZoom = Math.min(1.8, Math.max(0.35, Math.round(oldZoom * factor * 100) / 100));
+  if (nextZoom === oldZoom) return;
+  state.pan.x = Math.round(mx - (mx - state.pan.x) * (nextZoom / oldZoom));
+  state.pan.y = Math.round(my - (my - state.pan.y) * (nextZoom / oldZoom));
+  state.zoom = nextZoom;
+  applyStageTransform();
+  renderEdges();
+}, { passive: false });
+
 window.addEventListener('mousemove', (e) => {
+  if (state.activeView !== 'editor') return;
   const stageRect = els.canvasStage.getBoundingClientRect();
   state.mouseCanvas = {
     x: (e.clientX - stageRect.left) / state.zoom,
@@ -1250,14 +3400,18 @@ window.addEventListener('mousemove', (e) => {
 
   if (state.draggingNode) {
     const d = state.draggingNode;
-    const nx = Math.round(d.origX + (e.clientX - d.startMouseX) / state.zoom);
-    const ny = Math.round(d.origY + (e.clientY - d.startMouseY) / state.zoom);
+    let nx = Math.round(d.origX + (e.clientX - d.startMouseX) / state.zoom);
+    let ny = Math.round(d.origY + (e.clientY - d.startMouseY) / state.zoom);
+    if (state.settings.snapToGrid) { nx = Math.round(nx / 24) * 24; ny = Math.round(ny / 24) * 24; }
     store.moveNode(d.nodeId, nx, ny, false);
-    const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(d.nodeId)}"]`);
-    if (card) {
-      card.style.left = `${nx}px`;
-      card.style.top = `${ny}px`;
-    }
+    d.cardEl.style.left = `${nx}px`;
+    d.cardEl.style.top = `${ny}px`;
+    renderEdges();
+  } else if (state.draggingEdgeBend) {
+    const bx = Math.round(state.mouseCanvas.x);
+    const by = Math.round(state.mouseCanvas.y);
+    store.updateEdge(state.draggingEdgeBend.edgeId, { bend: { x: bx, y: by } }, false);
+    renderEdgeCustomizer();
     renderEdges();
   } else if (state.panning) {
     state.pan.x = state.panning.origX + (e.clientX - state.panning.startX);
@@ -1270,308 +3424,86 @@ window.addEventListener('mousemove', (e) => {
 
 window.addEventListener('mouseup', () => {
   if (state.draggingNode) {
+    state.draggingNode.cardEl.classList.remove('is-dragging');
     store.commitSnapshot();
     state.draggingNode = null;
   }
-  state.panning = null;
+  if (state.draggingEdgeBend) {
+    store.commitSnapshot();
+    state.draggingEdgeBend = null;
+    renderEdgeCustomizer();
+  }
+  if (state.panning) {
+    els.stageContainer.classList.remove('is-panning');
+    state.panning = null;
+  }
   if (state.connectingFrom) {
     state.connectingFrom = null;
     renderEdges();
   }
 });
 
-els.canvasWrap.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  const factor = e.deltaY < 0 ? 1.1 : 0.9;
-  state.zoom = Math.min(2.0, Math.max(0.35, state.zoom * factor));
-  applyStageTransform();
-  renderEdges();
-}, { passive: false });
+window.addEventListener('resize', () => {
+  if (state.activeView === 'editor') positionEdgeCustomizer();
+});
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && isModalOpen()) {
-    e.preventDefault();
-    closeModal();
-    return;
-  }
-
-  if (isModalOpen() || isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+  if (e.key === 'Escape') {
+    closeContextMenu();
+    els.wfMenu.classList.add('hidden');
+    if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
+    if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
+    if (!els.studioBackdrop.classList.contains('hidden')) { els.studioBackdrop.classList.add('hidden'); return; }
+    if (state.selectedEdgeId) { selectEdge(null); return; }
+    if (state.inlineEditNodeId) { state.inlineEditNodeId = null; renderCanvas(); return; }
     return;
   }
 
   const mod = e.ctrlKey || e.metaKey;
-  const key = e.key.toLowerCase();
-
-  if (mod && key === 'z' && !e.shiftKey) {
+  if (mod && e.key.toLowerCase() === 's' && state.activeView === 'editor') {
     e.preventDefault();
-    handleUndo();
-  } else if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
-    e.preventDefault();
-    handleRedo();
-  } else if (mod && key === 'c') {
-    e.preventDefault();
-    handleCopySelectedNode();
-  } else if (mod && key === 'v') {
-    e.preventDefault();
-    handlePasteNodes();
-  } else if (mod && key === 'd') {
-    e.preventDefault();
-    handleDuplicateSelectedNode();
-  } else if (mod && key === 's') {
-    e.preventDefault();
-    saveCurrentWorkflow();
-  } else if (e.key === 'Delete' || e.key === 'Backspace') {
-    if (state.selectedNodeId) {
-      e.preventDefault();
-      handleDeleteSelectedNode();
-    }
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Toolbar Bindings & Modals
-// ---------------------------------------------------------------------------
-
-els.wfSelect.addEventListener('change', () => loadWorkflow(els.wfSelect.value));
-els.paletteSearch.addEventListener('input', renderPalette);
-els.btnFit.addEventListener('click', handleFitView);
-els.btnUndo.addEventListener('click', handleUndo);
-els.btnRedo.addEventListener('click', handleRedo);
-els.btnSave.addEventListener('click', saveCurrentWorkflow);
-els.btnDeleteNode.addEventListener('click', handleDeleteSelectedNode);
-els.btnDuplicateNode.addEventListener('click', handleDuplicateSelectedNode);
-els.btnAddVar.addEventListener('click', () => openVariableModal(null));
-
-els.btnToggleValidation.addEventListener('click', () => {
-  state.validationCollapsed = !state.validationCollapsed;
-  renderValidationBanner();
-});
-
-els.btnNew.addEventListener('click', () => {
-  openModal({
-    title: 'New Workflow',
-    confirmLabel: 'Create Workflow',
-    bodyHtml: `
-      <div class="field">
-        <label for="m-new-name">Workflow Name</label>
-        <input id="m-new-name" class="input" value="My Micro-Loop" />
-      </div>
-      <div class="field">
-        <label for="m-new-id">Workflow ID <span class="hint">(letters, numbers, _ or -)</span></label>
-        <input id="m-new-id" class="input" value="my-micro-loop" />
-      </div>
-    `,
-    onInit: (root) => {
-      const nameInput = root.querySelector('#m-new-name');
-      const idInput = root.querySelector('#m-new-id');
-      let idTouched = false;
-      idInput.addEventListener('input', () => { idTouched = true; });
-      nameInput.addEventListener('input', () => {
-        if (!idTouched) idInput.value = slugifyWorkflowId(nameInput.value);
-      });
-    },
-    onSubmit: async (root) => {
-      const name = root.querySelector('#m-new-name').value.trim();
-      const id = root.querySelector('#m-new-id').value.trim() || slugifyWorkflowId(name);
-      if (!name) throw new Error('Workflow name is required.');
-      if (!SAFE_ID_RE.test(id)) throw new Error('Workflow ID must be 1–64 characters using only a-z, A-Z, 0-9, _ or -.');
-
-      const wf = {
-        schemaVersion: 1,
-        id,
-        name,
-        description: '',
-        requiredPacks: ['core.builtin'],
-        variables: {},
-        nodes: [{
-          id: 'n_start',
-          type: 'core.start',
-          label: 'Start',
-          position: { x: 80, y: 140 },
-          config: {},
-          resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 }
-        }],
-        edges: []
-      };
-      await rpc('workflow.save', { workflow: wf });
-      await refreshWorkflows(id);
-      appendLog({ level: 'INFO', message: `Created workflow '${name}' (${id}).` });
-    }
-  });
-});
-
-els.btnRenameWf.addEventListener('click', () => {
-  const wf = store.workflow;
-  if (!wf) return;
-
-  openModal({
-    title: 'Rename Workflow',
-    confirmLabel: 'Rename',
-    bodyHtml: `
-      <div class="field">
-        <label for="m-ren-name">Display Name</label>
-        <input id="m-ren-name" class="input" value="${escapeHtml(wf.name || '')}" />
-      </div>
-      <div class="field">
-        <label for="m-ren-id">Workflow ID</label>
-        <input id="m-ren-id" class="input" value="${escapeHtml(wf.id || '')}" />
-      </div>
-    `,
-    onSubmit: async (root) => {
-      const newName = root.querySelector('#m-ren-name').value.trim();
-      const newId = root.querySelector('#m-ren-id').value.trim();
-      if (!newName) throw new Error('Display name is required.');
-      if (!SAFE_ID_RE.test(newId)) throw new Error('Workflow ID must be 1–64 characters using only a-z, A-Z, 0-9, _ or -.');
-
-      if (store.isDirty) {
-        await rpc('workflow.save', { workflow: wf });
-      }
-      const res = await rpc('workflow.rename', { oldId: wf.id, newId, newName });
-      await refreshWorkflows(res.id || newId);
-      appendLog({ level: 'INFO', message: `Renamed workflow to '${newName}' (${res.id || newId}).` });
-    }
-  });
-});
-
-els.btnDeleteWf.addEventListener('click', () => {
-  const wf = store.workflow;
-  if (!wf) return;
-
-  openModal({
-    title: 'Delete Workflow',
-    confirmLabel: 'Delete Permanently',
-    confirmClass: 'btn btn-danger',
-    bodyHtml: `
-      <p style="margin:0;line-height:1.5;">
-        Delete workflow <strong>${escapeHtml(wf.name)}</strong> (<code>${escapeHtml(wf.id)}</code>)?
-        This removes the JSON file from disk and cannot be undone.
-      </p>
-    `,
-    onSubmit: async () => {
-      await rpc('workflow.delete', { id: wf.id });
-      appendLog({ level: 'WARN', message: `Deleted workflow '${wf.name}' (${wf.id}).` });
-      store.load(null);
-      await refreshWorkflows();
-    }
-  });
-});
-
-els.btnExport.addEventListener('click', () => {
-  if (!store.workflow) return;
-  const json = JSON.stringify(store.workflow, null, 2);
-  const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${store.workflow.id || 'workflow'}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  appendLog({ level: 'INFO', message: `Downloaded '${a.download}'.` });
-});
-
-els.btnCopyJson.addEventListener('click', async () => {
-  if (!store.workflow) return;
-  const json = JSON.stringify(store.workflow, null, 2);
-  try {
-    await navigator.clipboard.writeText(json);
-    appendLog({ level: 'INFO', message: 'Copied workflow JSON to clipboard.' });
-  } catch (err) {
-    appendLog({ level: 'WARN', message: `Clipboard copy failed: ${err.message}` });
-  }
-});
-
-els.btnImport.addEventListener('click', () => {
-  openModal({
-    title: 'Import Workflow JSON',
-    confirmLabel: 'Import',
-    bodyHtml: `
-      <div class="field">
-        <label for="m-imp-file">Choose a .json File</label>
-        <input id="m-imp-file" class="input" type="file" accept=".json,application/json" />
-      </div>
-      <div class="field">
-        <label for="m-imp-text">Or Paste Workflow JSON</label>
-        <textarea id="m-imp-text" class="input" rows="8" placeholder="{ &quot;schemaVersion&quot;: 1, &quot;id&quot;: &quot;...&quot;, ... }"></textarea>
-      </div>
-    `,
-    onInit: (root) => {
-      const fileInput = root.querySelector('#m-imp-file');
-      const textArea = root.querySelector('#m-imp-text');
-      fileInput.addEventListener('change', async () => {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-        textArea.value = await file.text();
-      });
-    },
-    onSubmit: async (root) => {
-      const raw = root.querySelector('#m-imp-text').value.trim();
-      if (!raw) throw new Error('Select a .json file or paste workflow JSON.');
-
-      let wf;
-      try {
-        wf = JSON.parse(raw);
-      } catch (err) {
-        throw new Error(`Invalid JSON: ${err.message}`);
-      }
-
-      if (!wf || typeof wf !== 'object' || !wf.id || !wf.name || !Array.isArray(wf.nodes)) {
-        throw new Error('Workflow JSON must include id, name, and a nodes array.');
-      }
-
-      await rpc('workflow.save', { workflow: wf });
-      await refreshWorkflows(wf.id);
-      appendLog({ level: 'INFO', message: `Imported workflow '${wf.name}'.` });
-    }
-  });
-});
-
-els.btnRun.addEventListener('click', async () => {
-  if (!store.workflow) return;
-  const val = await runValidation();
-  if (val && !val.canRun) {
-    state.validationCollapsed = false;
-    renderValidationBanner();
-    appendLog({ level: 'ERROR', message: 'Cannot start workflow: fix validation errors first.' });
+    saveWorkflow();
     return;
   }
-  const saved = await saveCurrentWorkflow();
-  if (!saved) return;
-  try {
-    await rpc('run.start', { workflow: store.workflow });
-  } catch (err) {
-    appendLog({ level: 'ERROR', message: `Run failed: ${err.message}` });
-  }
-});
 
-els.btnPause.addEventListener('click', async () => {
-  try {
-    if (state.run && String(state.run.status || '').toLowerCase() === 'paused') {
-      await rpc('run.resume');
-    } else {
-      await rpc('run.pause');
+  if (isEditableElement(e.target) || !els.dialogBackdrop.classList.contains('hidden') || !els.settingsBackdrop.classList.contains('hidden') || !els.studioBackdrop.classList.contains('hidden')) {
+    return;
+  }
+
+  if (state.activeView !== 'editor') return;
+
+  if (mod && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) els.btnRedo.click();
+    else els.btnUndo.click();
+  } else if (mod && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    els.btnRedo.click();
+  } else if (mod && e.key.toLowerCase() === 'c' && state.selectedNodeId) {
+    e.preventDefault();
+    copySelectedNode();
+  } else if (mod && e.key.toLowerCase() === 'v' && state.clipboard) {
+    e.preventDefault();
+    pasteClipboardNode();
+  } else if (mod && e.key.toLowerCase() === 'd' && state.selectedNodeId) {
+    e.preventDefault();
+    duplicateSelectedNode();
+  } else if ((e.key === 'Delete' || e.key === 'Backspace')) {
+    if (state.selectedEdgeId) {
+      e.preventDefault();
+      if (store.deleteEdge(state.selectedEdgeId)) { selectEdge(null); renderCanvas(); showToast('Disconnected wire'); }
+    } else if (state.selectedNodeId) {
+      e.preventDefault();
+      if (store.deleteNode(state.selectedNodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
     }
-  } catch (err) {
-    appendLog({ level: 'ERROR', message: err.message });
   }
 });
 
-els.btnStep.addEventListener('click', async () => {
-  try {
-    await rpc('run.step');
-  } catch (err) {
-    appendLog({ level: 'ERROR', message: err.message });
-  }
-});
+// =============================================================================
+// 16. Boot
+// =============================================================================
 
-els.btnStop.addEventListener('click', async () => {
-  try {
-    await rpc('run.stop');
-  } catch (err) {
-    appendLog({ level: 'ERROR', message: err.message });
-  }
-});
-
-updateToolbarState();
+applyTheme(state.settings.theme);
+renderDashboard();
+renderLogs();
 connect();

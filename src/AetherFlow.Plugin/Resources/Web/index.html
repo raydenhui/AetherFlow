@@ -1,127 +1,430 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AetherFlow — Visual Workflow Editor</title>
+  <title>AetherFlow — Workflow Studio</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app">
+
+  <!-- =======================================================================
+       VIEW 1: n8n-Style Workflows Main Page (Overview Dashboard)
+       ======================================================================= -->
+  <div id="view-dashboard" class="dashboard-shell">
+    <aside class="dash-sidebar">
+      <div class="dash-brand">
+        <span class="brand-logo">AF</span>
+        <span class="brand-name">AetherFlow</span>
+        <span class="brand-tag">Studio</span>
+      </div>
+
+      <nav class="dash-nav">
+        <div class="dash-nav-label">Workspace</div>
+        <button id="nav-dash-workflows" class="dash-nav-item active" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Workflows</span>
+          </span>
+          <span id="nav-wf-count" class="dash-nav-count tabular">0</span>
+        </button>
+
+        <button id="nav-dash-editor" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.8 7.6M16.8 8.2L13 15.8"/></svg>
+            <span>Canvas Editor</span>
+          </span>
+        </button>
+
+        <div class="dash-nav-label">Configuration</div>
+        <button id="nav-dash-settings" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Plugin Settings</span>
+          </span>
+        </button>
+      </nav>
+
+      <div class="dash-sidebar-footer">
+        <div class="bridge-card">
+          <div class="bridge-card-top">
+            <span>Dalamud Bridge</span>
+            <span id="dash-bridge-status" class="bridge-status is-connecting"><span class="chip-dot"></span><span>Connecting</span></span>
+          </div>
+          <div id="dash-bridge-port" class="bridge-card-sub">127.0.0.1 · Token Auth</div>
+        </div>
+        <button id="btn-theme-dash" class="btn btn-ghost btn-sm" type="button" style="justify-content:flex-start;">Switch to Light Mode</button>
+      </div>
+    </aside>
+
+    <section class="dash-main">
+      <div class="dash-header">
+        <div>
+          <h1 class="dash-title">Workflows</h1>
+          <p class="dash-subtitle">Inspect validation health, manage automation graphs, and jump straight into the node editor.</p>
+        </div>
+        <div class="dash-header-actions">
+          <button id="dash-btn-refresh" class="btn btn-ghost" type="button" title="Refresh workflows from plugin">Refresh</button>
+          <button id="dash-btn-import" class="btn" type="button">Import JSON</button>
+          <button id="dash-btn-new" class="btn btn-primary" type="button">+ New Workflow</button>
+        </div>
+      </div>
+
+      <div id="dash-stat-strip" class="stat-strip">
+        <button class="stat-card active" data-stat-filter="all" type="button">
+          <span class="stat-label"><span>Total Workflows</span></span>
+          <span id="stat-total" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-valid" data-stat-filter="valid" type="button">
+          <span class="stat-label"><span>Valid &amp; Ready</span><span class="chip-dot" style="color:var(--success);"></span></span>
+          <span id="stat-valid" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-warn" data-stat-filter="warnings" type="button">
+          <span class="stat-label"><span>With Warnings</span><span class="chip-dot" style="color:var(--warning);"></span></span>
+          <span id="stat-warn" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-invalid" data-stat-filter="invalid" type="button">
+          <span class="stat-label"><span>Invalid (Blocked)</span><span class="chip-dot" style="color:var(--danger);"></span></span>
+          <span id="stat-invalid" class="stat-val tabular">0</span>
+        </button>
+      </div>
+
+      <div class="dash-controls">
+        <div class="dash-controls-left">
+          <input id="dash-search" class="input dash-search" type="search" placeholder="Filter workflows by name, ID, or description..." />
+          <div class="filter-pills" role="tablist">
+            <button class="filter-pill active" data-dash-filter="all" type="button">All</button>
+            <button class="filter-pill" data-dash-filter="valid" type="button">Valid</button>
+            <button class="filter-pill" data-dash-filter="warnings" type="button">Warnings</button>
+            <button class="filter-pill" data-dash-filter="invalid" type="button">Invalid</button>
+          </div>
+        </div>
+        <div class="dash-controls-right">
+          <select id="dash-sort" class="input" style="width:155px;height:32px;">
+            <option value="updated">Sort: Updated</option>
+            <option value="name">Sort: Name (A–Z)</option>
+            <option value="status">Sort: Validity</option>
+            <option value="nodes">Sort: Node Count</option>
+          </select>
+          <div class="seg-tabs">
+            <button id="dash-view-list" class="seg-tab active" type="button">List</button>
+            <button id="dash-view-grid" class="seg-tab" type="button">Grid</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="dash-wf-list" class="wf-collection mode-list"></div>
+    </section>
+  </div>
+
+  <!-- =======================================================================
+       VIEW 2: Interactive Workflow Canvas Editor
+       ======================================================================= -->
+  <div id="view-editor" class="app-shell hidden">
     <header class="topbar">
-      <div class="topbar-group">
-        <span class="brand">AetherFlow</span>
-        <select id="wf-select" class="input select" aria-label="Select workflow"></select>
-        <span id="dirty-badge" class="dirty-badge hidden" title="Unsaved changes">• Unsaved</span>
-        <button id="btn-new" class="btn" type="button">New</button>
-        <button id="btn-rename-wf" class="btn" type="button">Rename</button>
-        <button id="btn-delete-wf" class="btn btn-danger-outline" type="button">Delete</button>
-        <button id="btn-save" class="btn btn-primary" type="button" title="Save workflow (Ctrl+S)">Save</button>
-        <button id="btn-export" class="btn" type="button" title="Download workflow JSON file">Export JSON</button>
-        <button id="btn-copy-json" class="btn" type="button" title="Copy workflow JSON to clipboard">Copy JSON</button>
-        <button id="btn-import" class="btn" type="button" title="Import workflow from file or JSON text">Import JSON</button>
+      <div class="topbar-left">
+        <button id="btn-back-dashboard" class="home-back-btn" type="button" title="Back to Workflows Dashboard">
+          <span class="home-back-logo">AF</span>
+          <span>Workflows</span>
+        </button>
+
+        <div class="wf-switcher">
+          <select id="wf-select" class="wf-select" aria-label="Select workflow"></select>
+          <span id="dirty-pill" class="dirty-pill hidden">Unsaved</span>
+        </div>
+
+        <div class="menu-wrap">
+          <button id="btn-wf-menu" class="btn btn-ghost btn-sm" type="button">Actions ▾</button>
+          <div id="wf-menu" class="dropdown-menu hidden">
+            <button id="act-new" class="dropdown-item" type="button"><span>New Workflow</span></button>
+            <button id="act-rename" class="dropdown-item" type="button"><span>Rename Workflow</span></button>
+            <button id="act-duplicate-wf" class="dropdown-item" type="button"><span>Duplicate Workflow</span></button>
+            <div class="dropdown-sep"></div>
+            <button id="act-import" class="dropdown-item" type="button"><span>Import JSON</span></button>
+            <button id="act-export" class="dropdown-item" type="button"><span>Export JSON</span></button>
+            <button id="act-copy-json" class="dropdown-item" type="button"><span>Copy JSON</span></button>
+            <div class="dropdown-sep"></div>
+            <button id="act-delete" class="dropdown-item danger" type="button"><span>Delete Workflow</span></button>
+          </div>
+        </div>
+
+        <button id="btn-save" class="btn btn-primary btn-sm" type="button" title="Save workflow (Ctrl+S)">Save</button>
       </div>
-      <div class="topbar-group">
-        <button id="btn-undo" class="btn" type="button" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
-        <button id="btn-redo" class="btn" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ Redo</button>
+
+      <div class="topbar-center">
+        <div class="run-cluster">
+          <button id="btn-run" class="btn btn-run" type="button">
+            <svg class="ico-fill" viewBox="0 0 16 16"><path d="M4.2 2.8a.75.75 0 0 1 1.13-.65l8.2 4.85a.75.75 0 0 1 0 1.3l-8.2 4.85A.75.75 0 0 1 4.2 12.5V2.8z"/></svg>
+            <span>Run</span>
+          </button>
+          <button id="btn-pause" class="btn btn-pause" type="button" disabled>
+            <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>
+            <span id="btn-pause-label">Pause</span>
+          </button>
+          <button id="btn-step" class="btn btn-step" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+            <span>Step</span>
+          </button>
+          <button id="btn-stop" class="btn btn-danger-soft" type="button" disabled>
+            <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6"/></svg>
+            <span>Stop</span>
+          </button>
+          <div class="run-cluster-sep"></div>
+          <span id="run-status-pill" class="run-status-pill">
+            <span class="status-dot"></span>
+            <span id="run-status-text">IDLE</span>
+          </span>
+        </div>
       </div>
-      <div class="topbar-group">
-        <button id="btn-run" class="btn btn-success" type="button">▶ Run</button>
-        <button id="btn-pause" class="btn" type="button">⏸ Pause</button>
-        <button id="btn-step" class="btn" type="button">⏭ Step</button>
-        <button id="btn-stop" class="btn btn-danger" type="button">⏹ Stop</button>
-      </div>
-      <div class="topbar-group status-group">
-        <span id="game-pill" class="pill">FFXIV: Offline</span>
-        <span id="run-pill" class="pill">IDLE</span>
-        <span id="ws-pill" class="pill pill-warn">Connecting...</span>
+
+      <div class="topbar-right">
+        <span id="ws-pill" class="chip chip-warn" title="Loopback WebSocket bridge status">
+          <span class="chip-dot"></span>
+          <span id="ws-pill-text">Connecting</span>
+        </span>
+        <button id="val-chip" class="chip chip-ok chip-btn" type="button" title="Inspect validation status in left Console">
+          <span class="chip-dot"></span>
+          <span id="val-chip-text">Valid</span>
+        </button>
+        <button id="btn-settings" class="btn btn-ghost btn-sm" type="button" title="Plugin & Studio Settings">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="Switch light / dark canvas">Light</button>
       </div>
     </header>
 
-    <section id="validation-banner" class="validation-banner hidden" aria-live="polite">
-      <div class="validation-summary" id="validation-summary">
-        <div class="validation-badges">
-          <span id="val-err-badge" class="badge badge-err hidden">0 Errors</span>
-          <span id="val-warn-badge" class="badge badge-warn hidden">0 Warnings</span>
-          <span id="val-ok-badge" class="badge badge-ok hidden">✓ Valid</span>
-          <span id="val-hint" class="hint">Click an issue to focus its node on the canvas.</span>
-        </div>
-        <button id="btn-toggle-validation" class="btn btn-xs" type="button">Hide</button>
+    <main id="stage-container" class="stage-container">
+      <div id="canvas-stage" class="canvas-stage">
+        <svg id="edge-layer" class="edge-layer"></svg>
+        <div id="node-layer" class="node-layer"></div>
+        <svg id="edge-overlay-layer" class="edge-overlay-layer"></svg>
       </div>
-      <div id="validation-list" class="validation-list"></div>
-    </section>
 
-    <div class="workspace">
-      <!-- Left Palette & Variables -->
-      <aside class="sidebar left">
-        <div class="panel-header">
-          <span>Node Palette</span>
-          <span class="hint">Click to add</span>
-        </div>
-        <input id="palette-search" class="input" placeholder="Search nodes..." />
-        <div id="palette-list" class="scroll-list"></div>
+      <!-- Top-Left Canvas Floating Action Rail: Add Node + Variables + Game State -->
+      <div id="dock-reopen-bar" class="dock-reopen-bar">
+        <button id="btn-dock-open" class="btn btn-primary btn-sm" type="button">+ Add Node</button>
+        <button id="btn-dock-open-vars" class="btn btn-ghost btn-sm" type="button">Variables</button>
+        <button id="btn-dock-open-game" class="btn btn-ghost btn-sm" type="button">Game State</button>
+      </div>
 
-        <div class="panel-header" style="margin-top: 10px;">
-          <span>Workflow Variables</span>
-          <button id="btn-add-var" class="btn btn-xs" type="button">+ Var</button>
+      <!-- Floating Left Dock: Nodes / Variables / Game State -->
+      <aside id="left-dock" class="floating-dock collapsed">
+        <div class="dock-head">
+          <div class="seg-tabs" role="tablist">
+            <button id="tab-nodes" class="seg-tab active" type="button" role="tab">Nodes</button>
+            <button id="tab-vars" class="seg-tab" type="button" role="tab">Variables</button>
+            <button id="tab-game" class="seg-tab" type="button" role="tab">Game State</button>
+          </div>
+          <button id="btn-dock-close" class="btn btn-ghost btn-xs" type="button" title="Collapse sidebar">Hide</button>
         </div>
-        <div id="var-list" class="scroll-list var-scroll"></div>
+
+        <!-- Nodes Tab -->
+        <div id="pane-nodes" class="dock-body">
+          <input id="palette-search" class="search-input" type="search" placeholder="Search built-in nodes..." />
+          <div id="palette-list" class="scroll-area"></div>
+        </div>
+
+        <!-- Variables Tab -->
+        <div id="pane-vars" class="dock-body hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:11.5px;color:var(--muted);">Click chip to copy expression</span>
+            <button id="btn-add-var" class="btn btn-primary btn-xs" type="button">+ Variable</button>
+          </div>
+          <div id="var-list" class="scroll-area"></div>
+        </div>
+
+        <!-- Game State Tab -->
+        <div id="pane-game" class="dock-body hidden">
+          <div id="gs-status-banner" class="gs-status-banner">
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="chip-dot"></span><span id="gs-status-label">Live Snapshot</span></span>
+            <button id="btn-gs-refresh" class="btn btn-xs" type="button" title="Request fresh FFXIV snapshot">Refresh</button>
+          </div>
+          <div id="game-state-list" class="scroll-area"></div>
+        </div>
       </aside>
 
-      <!-- Center Graph Canvas -->
-      <main class="canvas-wrap" id="canvas-wrap">
-        <div class="canvas-toolbar">
-          <button id="btn-fit" class="btn btn-xs" type="button">Fit View</button>
-          <span id="zoom-label" class="hint">100%</span>
-          <span class="hint">Drag background to pan · Wheel to zoom · Drag port to connect · Click wire to remove · Ctrl+Z/Y/C/V/D/S</span>
-        </div>
-        <div id="canvas-stage" class="canvas-stage">
-          <svg id="edge-layer" class="edge-layer"></svg>
-          <div id="node-layer" class="node-layer"></div>
-        </div>
-      </main>
-
-      <!-- Right Inspector -->
-      <aside class="sidebar right">
-        <div class="panel-header">
-          <span id="insp-heading">Inspector</span>
-          <div class="header-actions">
-            <button id="btn-duplicate-node" class="btn btn-xs hidden" type="button" title="Duplicate selected node (Ctrl+D)">Duplicate</button>
-            <button id="btn-delete-node" class="btn btn-xs btn-danger hidden" type="button" title="Delete selected node (Del)">Delete</button>
+      <!-- Floating LEFT-SIDE Console & Diagnostics Drawer -->
+      <aside id="console-drawer" class="console-drawer-left closed" aria-label="Console and diagnostics">
+        <div class="console-head">
+          <div class="console-head-top">
+            <span class="console-title">Console &amp; Diagnostics</span>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button id="btn-clear-logs" class="btn btn-ghost btn-xs" type="button">Clear</button>
+              <button id="btn-close-console" class="btn btn-ghost btn-xs" type="button">Close</button>
+            </div>
+          </div>
+          <div class="console-head-tabs">
+            <div class="seg-tabs">
+              <button id="ctab-logs" class="seg-tab active" type="button">Logs</button>
+              <button id="ctab-val" class="seg-tab" type="button">Validation</button>
+              <button id="ctab-history" class="seg-tab" type="button">History</button>
+            </div>
+            <span id="drawer-step-counter" class="mono tabular" style="font-size:11px;color:var(--muted);">0 steps</span>
           </div>
         </div>
-        <div id="inspector-body" class="scroll-list">
-          <div class="empty-state">Select a node on the canvas to configure parameters, resilience, breakpoints, and live pin data.</div>
-        </div>
+        <div id="console-logs-pane" class="console-body"></div>
+        <div id="console-val-pane" class="console-body hidden"></div>
+        <div id="console-history-pane" class="console-body hidden"></div>
       </aside>
-    </div>
 
-    <footer class="logbar">
-      <div class="logbar-header">
-        <span>Live Engine Console</span>
-        <span id="step-counter" class="hint">0 steps</span>
+      <!-- Floating Edge Customizer Bar -->
+      <div id="edge-customizer" class="edge-customizer hidden" role="toolbar" aria-label="Customize selected wire">
+        <span class="edge-cust-title">Wire</span>
+        <div class="seg-tabs" id="edge-style-tabs">
+          <button class="seg-tab" data-edge-style="bezier" type="button">Bezier</button>
+          <button class="seg-tab" data-edge-style="step" type="button">Step</button>
+          <button class="seg-tab" data-edge-style="straight" type="button">Straight</button>
+        </div>
+        <div class="seg-tabs hidden" id="edge-loop-side-tabs">
+          <button class="seg-tab" data-loop-side="top" type="button">Loop Top</button>
+          <button class="seg-tab" data-loop-side="bottom" type="button">Loop Bottom</button>
+        </div>
+        <button id="btn-edge-above" class="btn btn-xs" type="button" title="Keep wire rendered above node cards">Above Nodes</button>
+        <div class="dock-divider"></div>
+        <div id="edge-color-swatches" class="color-swatches" title="Wire color"></div>
+        <div class="dock-divider"></div>
+        <button id="btn-edge-label" class="btn btn-ghost btn-xs" type="button">Label</button>
+        <button id="btn-edge-reset" class="btn btn-ghost btn-xs" type="button">Reset Bend</button>
+        <button id="btn-edge-delete" class="btn btn-danger-soft btn-xs" type="button">Delete</button>
+        <button id="btn-edge-close" class="btn btn-ghost btn-xs" type="button">Done</button>
       </div>
-      <div id="log-list" class="log-list"></div>
-    </footer>
+
+      <!-- Floating Right Node Settings Inspector Drawer -->
+      <aside id="inspector-drawer" class="inspector-drawer closed" aria-label="Node settings">
+        <div class="insp-header">
+          <div class="insp-header-top">
+            <div id="insp-heading" class="insp-heading">Node Settings</div>
+            <div class="insp-header-right">
+              <span id="insp-node-id" class="insp-node-id-badge"></span>
+              <button id="btn-close-insp" class="btn btn-ghost btn-xs" type="button" title="Close panel">Close</button>
+            </div>
+          </div>
+
+          <div class="insp-sub-row">
+            <div id="insp-subtitle" class="insp-subtitle">core.start</div>
+            <div class="insp-actions">
+              <button id="btn-expand-studio" class="btn btn-xs" type="button" title="Open full 3-column studio (double-click node)">Expand</button>
+              <button id="btn-dup-node" class="btn btn-ghost btn-xs" type="button" title="Duplicate (Ctrl+D)">Dup</button>
+              <button id="btn-del-node" class="btn btn-danger-soft btn-xs" type="button" title="Delete (Del)">Del</button>
+            </div>
+          </div>
+
+          <div class="insp-tabs-row">
+            <div class="seg-tabs" role="tablist">
+              <button class="seg-tab active" data-insp-tab="params" type="button">Parameters</button>
+              <button class="seg-tab" data-insp-tab="resilience" type="button">Resilience</button>
+              <button class="seg-tab" data-insp-tab="pin" type="button">Pin Output</button>
+            </div>
+          </div>
+        </div>
+        <div id="insp-body" class="insp-body"></div>
+      </aside>
+
+      <!-- Bottom-Left Console Toggle Pill -->
+      <button id="console-pill" class="console-pill" type="button" title="Toggle left-side Console panel">
+        <span class="console-pill-label" style="font-weight:700;font-size:11.5px;">Console</span>
+        <span id="console-step-count" class="console-step-badge mono tabular" style="font-size:11px;color:var(--accent);">0 steps</span>
+        <span id="console-last-msg" class="console-pill-preview">Right-click canvas, nodes, or wires for quick actions.</span>
+      </button>
+
+      <!-- Floating Bottom-Center Canvas Toolbar -->
+      <div class="canvas-dock-bottom">
+        <button id="btn-undo" class="btn btn-ghost btn-xs" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
+        <button id="btn-redo" class="btn btn-ghost btn-xs" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
+        <div class="dock-divider"></div>
+        <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom out">−</button>
+        <span id="zoom-label" class="zoom-readout tabular">100%</span>
+        <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom in">+</button>
+        <button id="btn-fit" class="btn btn-ghost btn-xs" type="button" title="Fit graph to view">Fit</button>
+        <button id="btn-auto-layout" class="btn btn-ghost btn-xs" type="button" title="Collision-free layered layout">Tidy</button>
+      </div>
+    </main>
   </div>
 
-  <!-- Inline HTML Modal Host (replaces browser prompt/confirm) -->
-  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3 id="modal-title" class="modal-title">Dialog</h3>
-        <button id="modal-close" class="btn btn-xs" type="button" aria-label="Close">✕</button>
+  <!-- Custom Context Menu Host -->
+  <div id="context-menu" class="context-menu hidden" role="menu"></div>
+
+  <!-- Expanded 3-Column n8n-Style Node Studio Modal -->
+  <div id="studio-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="studio-modal">
+      <div class="studio-head">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+          <span id="studio-cat-pill" class="node-cat-pill" style="flex-shrink:0;">CATEGORY</span>
+          <span id="studio-title" style="font-size:16px;font-weight:700;letter-spacing:-0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">Node Studio</span>
+          <span id="studio-type" class="mono" style="font-size:11.5px;color:var(--muted);flex-shrink:0;"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="btn-studio-test" class="btn btn-run btn-sm" type="button">Test This Node</button>
+          <button id="btn-studio-close" class="btn btn-sm" type="button">Done</button>
+        </div>
       </div>
-      <form id="modal-form" class="modal-body" novalidate>
-        <div id="modal-content"></div>
-        <div id="modal-error" class="modal-error hidden"></div>
-        <div class="modal-footer">
-          <button id="modal-cancel" class="btn" type="button">Cancel</button>
-          <button id="modal-confirm" class="btn btn-primary" type="submit">Confirm</button>
+      <div class="studio-cols">
+        <div class="studio-col">
+          <div class="studio-col-head"><span>Available Context</span><span style="font-weight:500;">Click to insert</span></div>
+          <div id="studio-context-list" class="studio-col-body"></div>
+        </div>
+        <div class="studio-col">
+          <div class="studio-col-head"><span>Parameters &amp; Resilience</span><span id="studio-node-id" class="mono"></span></div>
+          <div id="studio-params-body" class="studio-col-body"></div>
+        </div>
+        <div class="studio-col">
+          <div class="studio-col-head"><span>Pin Output</span><span id="studio-pin-status" class="mono"></span></div>
+          <div id="studio-output-body" class="studio-col-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plugin & Studio Settings Modal -->
+  <div id="settings-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Plugin Settings">
+    <div class="settings-modal">
+      <div class="studio-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="brand-logo" style="width:24px;height:24px;font-size:11px;">AF</span>
+          <span style="font-size:15.5px;font-weight:700;letter-spacing:-0.02em;">Plugin &amp; Studio Settings</span>
+          <span class="mono" style="font-size:11px;color:var(--muted);">AetherFlow Configuration v1</span>
+        </div>
+        <button id="btn-settings-close" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </div>
+      <div class="settings-layout">
+        <div class="settings-nav">
+          <button class="settings-nav-btn active" data-settings-tab="safety" type="button">Safety &amp; Failsafes</button>
+          <button class="settings-nav-btn" data-settings-tab="server" type="button">Web Bridge</button>
+          <button class="settings-nav-btn" data-settings-tab="canvas" type="button">Canvas &amp; Wires</button>
+          <button class="settings-nav-btn" data-settings-tab="diagnostics" type="button">Diagnostics</button>
+        </div>
+        <div id="settings-content" class="settings-content"></div>
+      </div>
+      <div class="settings-footer">
+        <button id="btn-settings-reset" class="btn btn-ghost btn-sm" type="button">Reset Defaults</button>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-settings-cancel" class="btn btn-sm" type="button">Cancel</button>
+          <button id="btn-settings-save" class="btn btn-primary btn-sm" type="button">Save Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Inline Dialog Modal (zero browser prompt/confirm) -->
+  <div id="dialog-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="dialog-card">
+      <div class="dialog-head">
+        <h3 id="dialog-title" class="dialog-title">Dialog</h3>
+        <button id="dialog-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <form id="dialog-form" class="dialog-body" novalidate>
+        <div id="dialog-content"></div>
+        <div id="dialog-error" class="dialog-error hidden"></div>
+        <div class="dialog-footer">
+          <button id="dialog-cancel" class="btn" type="button">Cancel</button>
+          <button id="dialog-confirm" class="btn btn-primary" type="submit">Confirm</button>
         </div>
       </form>
     </div>
   </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
