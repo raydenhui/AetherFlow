@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 
@@ -14,19 +15,95 @@ public sealed record ExpressionContext(
 public sealed class ExpressionException(string message) : Exception(message);
 
 /// <summary>
-/// Zero-dependency pure-C# Pratt parser with cached ASTs.
+/// Zero-dependency pure-C# Pratt parser with bounded cached ASTs.
 /// Runs completely off FFXIV's main thread.
 /// </summary>
 public sealed class ExpressionEvaluator
 {
+    public const int MaxCacheEntries = 2048;
+    private const int MaxParseDepth = 128;
+
+    public static readonly IReadOnlyList<string> BuiltInFunctionNames =
+    [
+        "itemCount",
+        "leveAllowances",
+        "acceptedLeves",
+        "gil",
+        "territoryId",
+        "isLoggedIn",
+        "isBetweenAreas",
+        "isDead",
+        "isInCombat",
+        "isMounted",
+        "isOccupied",
+        "targetDataId",
+        "targetName",
+        "addonVisible",
+        "hasCondition",
+        "distanceTo",
+        "len",
+        "contains",
+        "min",
+        "max"
+    ];
+
     private readonly ConcurrentDictionary<string, ExprNode> _cache = new(StringComparer.Ordinal);
+
+    internal int CacheCount => _cache.Count;
+
+    /// <summary>
+    /// Validates expression syntax without evaluating it.
+    /// Returns null if valid, or a descriptive error message if invalid.
+    /// </summary>
+    public static string? ValidateSyntax(string? expression)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return null;
+
+        try
+        {
+            _ = new Parser(expression).Parse();
+            return null;
+        }
+        catch (ExpressionException ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// Validates template interpolation syntax (including string-aware '{{ }}' blocks and '\{{' escapes).
+    /// Returns null if valid, or the first syntax error message if invalid.
+    /// </summary>
+    public static string? ValidateTemplate(string? template)
+    {
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
+            return null;
+
+        try
+        {
+            var segments = ScanTemplate(template);
+            foreach (var seg in segments)
+            {
+                if (!seg.IsExpression) continue;
+                var error = ValidateSyntax(seg.Text);
+                if (error is not null)
+                    return error;
+            }
+            return null;
+        }
+        catch (ExpressionException ex)
+        {
+            return ex.Message;
+        }
+    }
 
     public async ValueTask<WorkflowValue> EvaluateAsync(string expression, ExpressionContext ctx, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(expression))
             return WorkflowValue.Null;
 
-        var ast = _cache.GetOrAdd(expression, static src => new Parser(src).Parse());
+        var ast = GetOrParse(expression);
         return await ast.EvalAsync(ctx, ct).ConfigureAwait(false);
     }
 
@@ -35,26 +112,19 @@ public sealed class ExpressionEvaluator
         if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
             return template;
 
+        var segments = ScanTemplate(template);
         var sb = new StringBuilder(template.Length);
-        var idx = 0;
-        while (idx < template.Length)
+        foreach (var seg in segments)
         {
-            var open = template.IndexOf("{{", idx, StringComparison.Ordinal);
-            if (open < 0)
+            if (seg.IsExpression)
             {
-                sb.Append(template, idx, template.Length - idx);
-                break;
+                var evaluated = await EvaluateAsync(seg.Text, ctx, ct).ConfigureAwait(false);
+                sb.Append(evaluated.AsString());
             }
-
-            sb.Append(template, idx, open - idx);
-            var close = template.IndexOf("}}", open + 2, StringComparison.Ordinal);
-            if (close < 0)
-                throw new ExpressionException("Unclosed '{{' template expression.");
-
-            var inner = template.Substring(open + 2, close - open - 2).Trim();
-            var evaluated = await EvaluateAsync(inner, ctx, ct).ConfigureAwait(false);
-            sb.Append(evaluated.AsString());
-            idx = close + 2;
+            else
+            {
+                sb.Append(seg.Text);
+            }
         }
 
         return sb.ToString();
@@ -65,28 +135,154 @@ public sealed class ExpressionEvaluator
         if (raw.Kind != WorkflowValueKind.String || raw.StringValue is null)
             return raw;
 
-        var text = raw.StringValue.Trim();
-        if (text.StartsWith("{{", StringComparison.Ordinal) &&
-            text.EndsWith("}}", StringComparison.Ordinal) &&
-            text.IndexOf("{{", 2, StringComparison.Ordinal) < 0)
+        if (!raw.StringValue.Contains("{{", StringComparison.Ordinal))
+            return raw;
+
+        var segments = ScanTemplate(raw.StringValue);
+        var exprCount = 0;
+        var hasNonWhitespaceLiteral = false;
+        string? singleExpr = null;
+
+        foreach (var seg in segments)
         {
-            var inner = text[2..^2].Trim();
-            return await EvaluateAsync(inner, ctx, ct).ConfigureAwait(false);
+            if (seg.IsExpression)
+            {
+                exprCount++;
+                singleExpr = seg.Text;
+            }
+            else if (seg.IsEscapedOpen || !string.IsNullOrWhiteSpace(seg.Text))
+            {
+                hasNonWhitespaceLiteral = true;
+            }
         }
 
-        if (raw.StringValue.Contains("{{", StringComparison.Ordinal))
+        if (exprCount == 1 && !hasNonWhitespaceLiteral && singleExpr is not null)
+            return await EvaluateAsync(singleExpr, ctx, ct).ConfigureAwait(false);
+
+        var sb = new StringBuilder(raw.StringValue.Length);
+        foreach (var seg in segments)
         {
-            var rendered = await RenderTemplateAsync(raw.StringValue, ctx, ct).ConfigureAwait(false);
-            return WorkflowValue.FromString(rendered);
+            if (seg.IsExpression)
+            {
+                var evaluated = await EvaluateAsync(seg.Text, ctx, ct).ConfigureAwait(false);
+                sb.Append(evaluated.AsString());
+            }
+            else
+            {
+                sb.Append(seg.Text);
+            }
         }
 
-        return raw;
+        return WorkflowValue.FromString(sb.ToString());
+    }
+
+    private ExprNode GetOrParse(string expression)
+    {
+        if (_cache.TryGetValue(expression, out var cached))
+            return cached;
+
+        var parsed = new Parser(expression).Parse();
+        if (_cache.Count >= MaxCacheEntries)
+            _cache.Clear();
+
+        _cache.TryAdd(expression, parsed);
+        return parsed;
+    }
+
+    private readonly record struct TemplateSegment(bool IsExpression, string Text, bool IsEscapedOpen = false);
+
+    private static List<TemplateSegment> ScanTemplate(string template)
+    {
+        var segments = new List<TemplateSegment>();
+        var literal = new StringBuilder();
+        var i = 0;
+
+        while (i < template.Length)
+        {
+            // Literal escape: \{{ emits literal {{ without starting an expression.
+            if (template[i] == '\\' && i + 2 < template.Length && template[i + 1] == '{' && template[i + 2] == '{')
+            {
+                if (literal.Length > 0)
+                {
+                    segments.Add(new TemplateSegment(false, literal.ToString()));
+                    literal.Clear();
+                }
+                segments.Add(new TemplateSegment(false, "{{", IsEscapedOpen: true));
+                i += 3;
+                continue;
+            }
+
+            if (template[i] == '{' && i + 1 < template.Length && template[i + 1] == '{')
+            {
+                if (literal.Length > 0)
+                {
+                    segments.Add(new TemplateSegment(false, literal.ToString()));
+                    literal.Clear();
+                }
+
+                var exprStart = i + 2;
+                var close = FindTemplateClose(template, exprStart);
+                if (close < 0)
+                    throw new ExpressionException("Unclosed '{{' template expression.");
+
+                var inner = template.Substring(exprStart, close - exprStart).Trim();
+                segments.Add(new TemplateSegment(true, inner));
+                i = close + 2;
+                continue;
+            }
+
+            literal.Append(template[i]);
+            i++;
+        }
+
+        if (literal.Length > 0)
+            segments.Add(new TemplateSegment(false, literal.ToString()));
+
+        return segments;
+    }
+
+    private static int FindTemplateClose(string template, int startIndex)
+    {
+        char inQuote = '\0';
+        var i = startIndex;
+
+        while (i < template.Length)
+        {
+            var c = template[i];
+
+            if (inQuote != '\0')
+            {
+                if (c == '\\' && i + 1 < template.Length)
+                {
+                    i += 2;
+                    continue;
+                }
+                if (c == inQuote)
+                    inQuote = '\0';
+                i++;
+                continue;
+            }
+
+            if (c is '"' or '\'')
+            {
+                inQuote = c;
+                i++;
+                continue;
+            }
+
+            if (c == '}' && i + 1 < template.Length && template[i + 1] == '}')
+                return i;
+
+            i++;
+        }
+
+        return -1;
     }
 
     private enum TokenKind
     {
         Eof, Number, String, Identifier, True, False, Null,
-        LParen, RParen, Comma, Dot,
+        LParen, RParen, LBracket, RBracket, Comma, Dot,
         Plus, Minus, Star, Slash, Percent, Bang,
         EqEq, BangEq, Lt, LtEq, Gt, GtEq,
         AndAnd, OrOr
@@ -115,7 +311,30 @@ public sealed class ExpressionEvaluator
 
                 if (char.IsDigit(c))
                 {
-                    while (_pos < src.Length && (char.IsDigit(src[_pos]) || src[_pos] == '.')) _pos++;
+                    while (_pos < src.Length)
+                    {
+                        var ch = src[_pos];
+                        if (char.IsDigit(ch))
+                        {
+                            _pos++;
+                            continue;
+                        }
+
+                        if (ch == '.')
+                        {
+                            // Do not consume '.' into a number when it introduces a property identifier
+                            // (e.g. $vars.items.0.qty), while still keeping malformed numbers like 12. or 1.2.3.
+                            var nextChar = _pos + 1 < src.Length ? src[_pos + 1] : '\0';
+                            if (char.IsLetter(nextChar) || nextChar is '_' or '$')
+                                break;
+
+                            _pos++;
+                            continue;
+                        }
+
+                        break;
+                    }
+
                     tokens.Add(new Token(TokenKind.Number, src[start.._pos], start));
                     continue;
                 }
@@ -153,7 +372,7 @@ public sealed class ExpressionEvaluator
 
                 if (char.IsLetter(c) || c == '_' || c == '$')
                 {
-                    while (_pos < src.Length && (char.IsLetterOrDigit(src[_pos]) || src[_pos] is '_' or '-' or '$')) _pos++;
+                    while (_pos < src.Length && (char.IsLetterOrDigit(src[_pos]) || src[_pos] is '_' or '$')) _pos++;
                     var text = src[start.._pos];
                     var kind = text switch
                     {
@@ -178,6 +397,8 @@ public sealed class ExpressionEvaluator
             {
                 case '(': return new Token(TokenKind.LParen, "(", start);
                 case ')': return new Token(TokenKind.RParen, ")", start);
+                case '[': return new Token(TokenKind.LBracket, "[", start);
+                case ']': return new Token(TokenKind.RBracket, "]", start);
                 case ',': return new Token(TokenKind.Comma, ",", start);
                 case '.': return new Token(TokenKind.Dot, ".", start);
                 case '+': return new Token(TokenKind.Plus, "+", start);
@@ -215,30 +436,128 @@ public sealed class ExpressionEvaluator
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct) => ValueTask.FromResult(value);
     }
 
-    private sealed class PathExpr(IReadOnlyList<string> segments) : ExprNode
+    private readonly record struct PathStep(string? PropertyName, ExprNode? IndexExpr);
+
+    private sealed class PathExpr(string root, IReadOnlyList<PathStep> steps) : ExprNode
     {
-        public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
+        public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
-            if (segments.Count == 0) return ValueTask.FromResult(WorkflowValue.Null);
-            var root = segments[0];
+            WorkflowValue current;
+            int nextStep;
 
-            if ((root is "vars" or "$vars") && segments.Count >= 2)
+            if ((root is "vars" or "$vars") && steps.Count >= 1)
             {
-                return ValueTask.FromResult(ctx.Variables.TryGetValue(segments[1], out var val) ? val : WorkflowValue.Null);
+                var varName = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                if (varName is null || !ctx.Variables.TryGetValue(varName, out current))
+                    return WorkflowValue.Null;
+                nextStep = 1;
+            }
+            else if ((root is "nodes" or "$nodes") && steps.Count >= 2)
+            {
+                var nodeId = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                var outputKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
+                if (nodeId is null || outputKey is null ||
+                    !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs) ||
+                    !outputs.TryGetValue(outputKey, out current))
+                {
+                    return WorkflowValue.Null;
+                }
+                nextStep = 2;
+            }
+            else if (ctx.Variables.TryGetValue(root, out current))
+            {
+                nextStep = 0;
+            }
+            else
+            {
+                return WorkflowValue.Null;
             }
 
-            if ((root is "nodes" or "$nodes") && segments.Count >= 3)
+            if (nextStep >= steps.Count)
+                return current;
+
+            return await TraverseJsonAsync(current, steps, nextStep, ctx, ct).ConfigureAwait(false);
+        }
+
+        private static async ValueTask<string?> ResolveStepKeyAsync(PathStep step, ExpressionContext ctx, CancellationToken ct)
+        {
+            if (step.PropertyName is not null)
+                return step.PropertyName;
+            if (step.IndexExpr is not null)
+                return (await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false)).AsString();
+            return null;
+        }
+
+        private static async ValueTask<WorkflowValue> TraverseJsonAsync(
+            WorkflowValue value,
+            IReadOnlyList<PathStep> steps,
+            int startIndex,
+            ExpressionContext ctx,
+            CancellationToken ct)
+        {
+            if (value.Kind != WorkflowValueKind.Json || string.IsNullOrWhiteSpace(value.StringValue))
+                return WorkflowValue.Null;
+
+            JsonDocument doc;
+            try
             {
-                if (ctx.NodeOutputs.TryGetValue(segments[1], out var outputs) &&
-                    outputs.TryGetValue(segments[2], out var val))
-                    return ValueTask.FromResult(val);
-                return ValueTask.FromResult(WorkflowValue.Null);
+                doc = JsonDocument.Parse(value.StringValue);
+            }
+            catch (JsonException)
+            {
+                return WorkflowValue.Null;
             }
 
-            if (segments.Count == 1 && ctx.Variables.TryGetValue(root, out var direct))
-                return ValueTask.FromResult(direct);
+            using (doc)
+            {
+                var element = doc.RootElement;
+                for (var i = startIndex; i < steps.Count; i++)
+                {
+                    var step = steps[i];
+                    if (step.PropertyName is not null)
+                    {
+                        if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(step.PropertyName, out var prop))
+                        {
+                            element = prop;
+                        }
+                        else if (element.ValueKind == JsonValueKind.Array &&
+                                 int.TryParse(step.PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIdx) &&
+                                 arrIdx >= 0 && arrIdx < element.GetArrayLength())
+                        {
+                            element = element[arrIdx];
+                        }
+                        else
+                        {
+                            return WorkflowValue.Null;
+                        }
+                    }
+                    else if (step.IndexExpr is not null)
+                    {
+                        var idxVal = await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false);
+                        if (element.ValueKind == JsonValueKind.Array)
+                        {
+                            if (!idxVal.IsNumber) return WorkflowValue.Null;
+                            var arrIdx = idxVal.AsInt(-1);
+                            if (arrIdx < 0 || arrIdx >= element.GetArrayLength())
+                                return WorkflowValue.Null;
+                            element = element[(int)arrIdx];
+                        }
+                        else if (element.ValueKind == JsonValueKind.Object)
+                        {
+                            var key = idxVal.AsString();
+                            if (!element.TryGetProperty(key, out var prop))
+                                return WorkflowValue.Null;
+                            element = prop;
+                        }
+                        else
+                        {
+                            return WorkflowValue.Null;
+                        }
+                    }
+                }
 
-            return ValueTask.FromResult(WorkflowValue.Null);
+                return WorkflowValue.FromJsonElement(element);
+            }
         }
     }
 
@@ -250,8 +569,13 @@ public sealed class ExpressionEvaluator
             return op switch
             {
                 TokenKind.Bang => WorkflowValue.FromBool(!val.AsBool()),
+                TokenKind.Plus => val.Kind == WorkflowValueKind.Int
+                    ? val
+                    : WorkflowValue.FromDouble(val.AsDouble()),
                 TokenKind.Minus => val.Kind == WorkflowValueKind.Int
-                    ? WorkflowValue.FromInt(-val.IntValue)
+                    ? (val.IntValue == long.MinValue
+                        ? WorkflowValue.FromDouble(-(double)val.IntValue)
+                        : WorkflowValue.FromInt(-val.IntValue))
                     : WorkflowValue.FromDouble(-val.AsDouble()),
                 _ => throw new ExpressionException($"Unsupported unary operator '{op}'.")
             };
@@ -290,10 +614,10 @@ public sealed class ExpressionEvaluator
                 TokenKind.Percent => EvalMod(lv, rv),
                 TokenKind.EqEq => WorkflowValue.FromBool(ValuesEqual(lv, rv)),
                 TokenKind.BangEq => WorkflowValue.FromBool(!ValuesEqual(lv, rv)),
-                TokenKind.Lt => WorkflowValue.FromBool(Compare(lv, rv) < 0),
-                TokenKind.LtEq => WorkflowValue.FromBool(Compare(lv, rv) <= 0),
-                TokenKind.Gt => WorkflowValue.FromBool(Compare(lv, rv) > 0),
-                TokenKind.GtEq => WorkflowValue.FromBool(Compare(lv, rv) >= 0),
+                TokenKind.Lt => WorkflowValue.FromBool(TryCompare(lv, rv, out var c1) && c1 < 0),
+                TokenKind.LtEq => WorkflowValue.FromBool(TryCompare(lv, rv, out var c2) && c2 <= 0),
+                TokenKind.Gt => WorkflowValue.FromBool(TryCompare(lv, rv, out var c3) && c3 > 0),
+                TokenKind.GtEq => WorkflowValue.FromBool(TryCompare(lv, rv, out var c4) && c4 >= 0),
                 _ => throw new ExpressionException($"Unsupported binary operator '{op}'.")
             };
         }
@@ -308,17 +632,26 @@ public sealed class ExpressionEvaluator
         private static WorkflowValue EvalDiv(WorkflowValue l, WorkflowValue r)
         {
             var denom = r.AsDouble();
-            if (Math.Abs(denom) < double.Epsilon)
+            if (double.IsNaN(denom) || Math.Abs(denom) < double.Epsilon)
                 throw new ExpressionException("Division by zero.");
             return WorkflowValue.FromDouble(l.AsDouble() / denom);
         }
 
         private static WorkflowValue EvalMod(WorkflowValue l, WorkflowValue r)
         {
-            var denom = r.AsInt();
-            if (denom == 0)
+            if (l.Kind == WorkflowValueKind.Int && r.Kind == WorkflowValueKind.Int)
+            {
+                if (r.IntValue == 0)
+                    throw new ExpressionException("Modulo by zero.");
+                if (l.IntValue == long.MinValue && r.IntValue == -1)
+                    return WorkflowValue.FromInt(0);
+                return WorkflowValue.FromInt(l.IntValue % r.IntValue);
+            }
+
+            var denom = r.AsDouble();
+            if (double.IsNaN(denom) || Math.Abs(denom) < double.Epsilon)
                 throw new ExpressionException("Modulo by zero.");
-            return WorkflowValue.FromInt(l.AsInt() % denom);
+            return WorkflowValue.FromDouble(l.AsDouble() % denom);
         }
 
         private static WorkflowValue EvalNum(WorkflowValue l, WorkflowValue r, Func<long, long, long> intOp, Func<double, double, double> dblOp)
@@ -330,16 +663,68 @@ public sealed class ExpressionEvaluator
 
         private static bool ValuesEqual(WorkflowValue l, WorkflowValue r)
         {
-            if (l.Kind == WorkflowValueKind.Null && r.Kind == WorkflowValueKind.Null) return true;
-            if (l.IsNumber && r.IsNumber) return Math.Abs(l.AsDouble() - r.AsDouble()) < 1e-9;
-            if (l.Kind == WorkflowValueKind.Bool && r.Kind == WorkflowValueKind.Bool) return l.BoolValue == r.BoolValue;
-            return string.Equals(l.AsString(), r.AsString(), StringComparison.Ordinal);
+            if (l.Kind == WorkflowValueKind.Null || r.Kind == WorkflowValueKind.Null)
+                return l.Kind == r.Kind;
+
+            if (l.Kind == WorkflowValueKind.Bool || r.Kind == WorkflowValueKind.Bool)
+                return l.Kind == WorkflowValueKind.Bool && r.Kind == WorkflowValueKind.Bool && l.BoolValue == r.BoolValue;
+
+            if (l.IsNumber && r.IsNumber)
+            {
+                if (l.Kind == WorkflowValueKind.Int && r.Kind == WorkflowValueKind.Int)
+                    return l.IntValue == r.IntValue;
+                return Math.Abs(l.AsDouble() - r.AsDouble()) < 1e-9;
+            }
+
+            if (l.Kind == WorkflowValueKind.String && r.Kind == WorkflowValueKind.String)
+                return string.Equals(l.StringValue, r.StringValue, StringComparison.Ordinal);
+
+            if (l.Kind == WorkflowValueKind.Json && r.Kind == WorkflowValueKind.Json)
+                return string.Equals(l.StringValue, r.StringValue, StringComparison.Ordinal);
+
+            return false;
         }
 
-        private static int Compare(WorkflowValue l, WorkflowValue r)
+        private static bool TryCompare(WorkflowValue l, WorkflowValue r, out int result)
         {
-            if (l.IsNumber && r.IsNumber) return l.AsDouble().CompareTo(r.AsDouble());
-            return string.Compare(l.AsString(), r.AsString(), StringComparison.Ordinal);
+            if (l.Kind == WorkflowValueKind.Null || r.Kind == WorkflowValueKind.Null)
+            {
+                result = 0;
+                return false;
+            }
+
+            if (l.IsNumber && r.IsNumber)
+            {
+                if (l.Kind == WorkflowValueKind.Int && r.Kind == WorkflowValueKind.Int)
+                {
+                    result = l.IntValue.CompareTo(r.IntValue);
+                    return true;
+                }
+                var ld = l.AsDouble();
+                var rd = r.AsDouble();
+                if (double.IsNaN(ld) || double.IsNaN(rd))
+                {
+                    result = 0;
+                    return false;
+                }
+                result = ld.CompareTo(rd);
+                return true;
+            }
+
+            if (l.Kind == WorkflowValueKind.String && r.Kind == WorkflowValueKind.String)
+            {
+                result = string.Compare(l.StringValue, r.StringValue, StringComparison.Ordinal);
+                return true;
+            }
+
+            if (l.Kind == WorkflowValueKind.Bool && r.Kind == WorkflowValueKind.Bool)
+            {
+                result = l.BoolValue.CompareTo(r.BoolValue);
+                return true;
+            }
+
+            result = 0;
+            return false;
         }
     }
 
@@ -370,10 +755,10 @@ public sealed class ExpressionEvaluator
                 "addonvisible" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.VisibleAddons.Contains(evalArgs[0].AsString())),
                 "hascondition" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.ActiveConditions.Contains(evalArgs[0].AsString())),
                 "distanceto" => EvalDistance(evalArgs, snap),
-                "len" => WorkflowValue.FromInt(evalArgs.Length >= 1 ? evalArgs[0].AsString().Length : 0),
+                "len" => EvalLen(evalArgs),
                 "contains" => WorkflowValue.FromBool(evalArgs.Length >= 2 && evalArgs[0].AsString().Contains(evalArgs[1].AsString(), StringComparison.OrdinalIgnoreCase)),
-                "min" => evalArgs.Length >= 2 ? WorkflowValue.FromDouble(Math.Min(evalArgs[0].AsDouble(), evalArgs[1].AsDouble())) : WorkflowValue.Null,
-                "max" => evalArgs.Length >= 2 ? WorkflowValue.FromDouble(Math.Max(evalArgs[0].AsDouble(), evalArgs[1].AsDouble())) : WorkflowValue.Null,
+                "min" => EvalMin(evalArgs),
+                "max" => EvalMax(evalArgs),
                 _ => throw new ExpressionException($"Unknown function '{name}'.")
             };
         }
@@ -395,12 +780,53 @@ public sealed class ExpressionEvaluator
             var target = new Vec3((float)evalArgs[0].AsDouble(), (float)evalArgs[1].AsDouble(), (float)evalArgs[2].AsDouble());
             return WorkflowValue.FromDouble(snap.PlayerPosition.DistanceTo(target));
         }
+
+        private static WorkflowValue EvalLen(WorkflowValue[] evalArgs)
+        {
+            if (evalArgs.Length < 1)
+                return WorkflowValue.FromInt(0);
+
+            var arg = evalArgs[0];
+            if (arg.Kind == WorkflowValueKind.Json && !string.IsNullOrWhiteSpace(arg.StringValue))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(arg.StringValue);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                        return WorkflowValue.FromInt(doc.RootElement.GetArrayLength());
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                        return WorkflowValue.FromInt(doc.RootElement.EnumerateObject().Count());
+                }
+                catch (JsonException) { }
+            }
+
+            return WorkflowValue.FromInt(arg.AsString().Length);
+        }
+
+        private static WorkflowValue EvalMin(WorkflowValue[] evalArgs)
+        {
+            if (evalArgs.Length < 2)
+                return WorkflowValue.Null;
+            if (evalArgs[0].Kind == WorkflowValueKind.Int && evalArgs[1].Kind == WorkflowValueKind.Int)
+                return WorkflowValue.FromInt(Math.Min(evalArgs[0].IntValue, evalArgs[1].IntValue));
+            return WorkflowValue.FromDouble(Math.Min(evalArgs[0].AsDouble(), evalArgs[1].AsDouble()));
+        }
+
+        private static WorkflowValue EvalMax(WorkflowValue[] evalArgs)
+        {
+            if (evalArgs.Length < 2)
+                return WorkflowValue.Null;
+            if (evalArgs[0].Kind == WorkflowValueKind.Int && evalArgs[1].Kind == WorkflowValueKind.Int)
+                return WorkflowValue.FromInt(Math.Max(evalArgs[0].IntValue, evalArgs[1].IntValue));
+            return WorkflowValue.FromDouble(Math.Max(evalArgs[0].AsDouble(), evalArgs[1].AsDouble()));
+        }
     }
 
     private sealed class Parser(string src)
     {
         private readonly List<Token> _tokens = new Lexer(src).Tokenize();
         private int _pos;
+        private int _depth;
 
         private Token Current => _tokens[_pos];
 
@@ -411,6 +837,14 @@ public sealed class ExpressionEvaluator
                 throw new ExpressionException($"Unexpected token '{Current.Text}' at position {Current.Position}.");
             return expr;
         }
+
+        private void EnterDepth()
+        {
+            if (++_depth > MaxParseDepth)
+                throw new ExpressionException($"Expression exceeds maximum nesting depth of {MaxParseDepth}.");
+        }
+
+        private void ExitDepth() => _depth--;
 
         private ExprNode ParseOr()
         {
@@ -474,10 +908,18 @@ public sealed class ExpressionEvaluator
 
         private ExprNode ParseUnary()
         {
-            if (Current.Kind is TokenKind.Bang or TokenKind.Minus)
+            if (Current.Kind is TokenKind.Bang or TokenKind.Minus or TokenKind.Plus)
             {
-                var op = Consume().Kind;
-                return new UnaryExpr(op, ParseUnary());
+                EnterDepth();
+                try
+                {
+                    var op = Consume().Kind;
+                    return new UnaryExpr(op, ParseUnary());
+                }
+                finally
+                {
+                    ExitDepth();
+                }
             }
             return ParsePrimary();
         }
@@ -489,9 +931,7 @@ public sealed class ExpressionEvaluator
             {
                 case TokenKind.Number:
                     Consume();
-                    return tok.Text.Contains('.')
-                        ? new LiteralExpr(WorkflowValue.FromDouble(double.Parse(tok.Text, CultureInfo.InvariantCulture)))
-                        : new LiteralExpr(WorkflowValue.FromInt(long.Parse(tok.Text, CultureInfo.InvariantCulture)));
+                    return ParseNumberLiteral(tok);
 
                 case TokenKind.String:
                     Consume();
@@ -510,38 +950,114 @@ public sealed class ExpressionEvaluator
                     return new LiteralExpr(WorkflowValue.Null);
 
                 case TokenKind.LParen:
-                    Consume();
-                    var inner = ParseOr();
-                    Expect(TokenKind.RParen, "Expected ')' to close grouped expression.");
-                    return inner;
+                    EnterDepth();
+                    try
+                    {
+                        Consume();
+                        var inner = ParseOr();
+                        Expect(TokenKind.RParen, "Expected ')' to close grouped expression.");
+                        return inner;
+                    }
+                    finally
+                    {
+                        ExitDepth();
+                    }
 
                 case TokenKind.Identifier:
                     Consume();
                     if (Match(TokenKind.LParen))
                     {
-                        var args = new List<ExprNode>();
-                        if (Current.Kind != TokenKind.RParen)
+                        EnterDepth();
+                        try
                         {
-                            do
+                            var args = new List<ExprNode>();
+                            if (Current.Kind != TokenKind.RParen)
                             {
-                                args.Add(ParseOr());
-                            } while (Match(TokenKind.Comma));
+                                do
+                                {
+                                    args.Add(ParseOr());
+                                } while (Match(TokenKind.Comma));
+                            }
+                            Expect(TokenKind.RParen, $"Expected ')' after arguments to '{tok.Text}'.");
+                            return new CallExpr(tok.Text, args);
                         }
-                        Expect(TokenKind.RParen, $"Expected ')' after arguments to '{tok.Text}'.");
-                        return new CallExpr(tok.Text, args);
+                        finally
+                        {
+                            ExitDepth();
+                        }
                     }
 
-                    var segments = new List<string> { tok.Text };
-                    while (Match(TokenKind.Dot))
+                    var steps = new List<PathStep>();
+                    while (true)
                     {
-                        var seg = Expect(TokenKind.Identifier, "Expected identifier after '.'.");
-                        segments.Add(seg.Text);
+                        if (Match(TokenKind.Dot))
+                        {
+                            if (Current.Kind == TokenKind.Identifier)
+                            {
+                                steps.Add(new PathStep(Consume().Text, null));
+                            }
+                            else if (Current.Kind == TokenKind.Number)
+                            {
+                                var numTok = Consume();
+                                var parts = numTok.Text.Split('.');
+                                if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
+                                {
+                                    foreach (var part in parts)
+                                        steps.Add(new PathStep(part, null));
+                                }
+                                else
+                                {
+                                    throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
+                                }
+                            }
+                            else
+                            {
+                                throw new ExpressionException($"Expected identifier or index after '.'. Got '{Current.Text}' at position {Current.Position}.");
+                            }
+                        }
+                        else if (Match(TokenKind.LBracket))
+                        {
+                            EnterDepth();
+                            try
+                            {
+                                var indexExpr = ParseOr();
+                                Expect(TokenKind.RBracket, "Expected ']' to close index expression.");
+                                steps.Add(new PathStep(null, indexExpr));
+                            }
+                            finally
+                            {
+                                ExitDepth();
+                            }
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
-                    return new PathExpr(segments);
+                    return new PathExpr(tok.Text, steps);
 
                 default:
                     throw new ExpressionException($"Unexpected token '{tok.Text}' at position {tok.Position}.");
             }
+        }
+
+        private static LiteralExpr ParseNumberLiteral(Token tok)
+        {
+            if (tok.Text.Contains('.'))
+            {
+                if (tok.Text.EndsWith('.') ||
+                    !double.TryParse(tok.Text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var dbl) ||
+                    double.IsNaN(dbl) || double.IsInfinity(dbl))
+                {
+                    throw new ExpressionException($"Invalid floating-point literal '{tok.Text}' at position {tok.Position}.");
+                }
+                return new LiteralExpr(WorkflowValue.FromDouble(dbl));
+            }
+
+            if (!long.TryParse(tok.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var l))
+                throw new ExpressionException($"Integer literal '{tok.Text}' is out of range at position {tok.Position}.");
+
+            return new LiteralExpr(WorkflowValue.FromInt(l));
         }
 
         private bool Match(TokenKind kind)

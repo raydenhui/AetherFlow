@@ -1,0 +1,635 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Expressions;
+using AetherFlow.Core.Runtime;
+
+namespace AetherFlow.Core.Model;
+
+/// <summary>
+/// Static validator for workflow graphs.
+/// ValidateForSave warns on unknown/Ghost node types so unloaded pack nodes remain saveable.
+/// ValidateForRun treats unknown node types and unresolved sub-workflows as hard errors.
+/// </summary>
+public static class WorkflowValidator
+{
+    private const int MaxStaticSubWorkflowDepth = 32;
+
+    public static IReadOnlyList<ValidationIssue> ValidateForSave(
+        WorkflowGraph graph,
+        INodeRegistry? registry = null,
+        IWorkflowResolver? resolver = null)
+        => Validate(graph, registry, resolver, strictRunMode: false);
+
+    public static IReadOnlyList<ValidationIssue> ValidateForRun(
+        WorkflowGraph graph,
+        INodeRegistry registry,
+        IWorkflowResolver? resolver = null)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        return Validate(graph, registry, resolver, strictRunMode: true);
+    }
+
+    private static IReadOnlyList<ValidationIssue> Validate(
+        WorkflowGraph graph,
+        INodeRegistry? registry,
+        IWorkflowResolver? resolver,
+        bool strictRunMode)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        var issues = new List<ValidationIssue>();
+
+        if (graph.SchemaVersion <= 0 || graph.SchemaVersion > WorkflowGraph.CurrentSchemaVersion)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_SCHEMA_VERSION",
+                $"Unsupported schemaVersion '{graph.SchemaVersion}'."));
+        }
+
+        if (string.IsNullOrWhiteSpace(graph.Id))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_WORKFLOW_ID",
+                "Workflow Id cannot be empty."));
+        }
+        else if (!WorkflowGraph.IsValidId(graph.Id))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_WORKFLOW_ID",
+                $"Invalid workflow Id '{graph.Id}'. Use 1-64 characters: letters, digits, '-' or '_'."));
+        }
+
+        if (string.IsNullOrWhiteSpace(graph.Name))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "EMPTY_WORKFLOW_NAME",
+                "Workflow Name cannot be empty."));
+        }
+
+        var nodesById = new Dictionary<string, WorkflowNode>(StringComparer.Ordinal);
+        var startNodes = new List<WorkflowNode>();
+
+        foreach (var node in graph.Nodes)
+        {
+            if (string.IsNullOrWhiteSpace(node.Id))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "EMPTY_NODE_ID",
+                    "Node Id cannot be empty."));
+                continue;
+            }
+
+            if (!nodesById.TryAdd(node.Id, node))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "DUPLICATE_NODE_ID",
+                    $"Duplicate node Id '{node.Id}'.",
+                    NodeId: node.Id));
+            }
+
+            if (string.IsNullOrWhiteSpace(node.Type))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "EMPTY_NODE_TYPE",
+                    $"Node '{node.Id}' has an empty Type.",
+                    NodeId: node.Id));
+            }
+            else if (string.Equals(node.Type, "core.start", StringComparison.Ordinal))
+            {
+                startNodes.Add(node);
+            }
+
+            ValidateNodeResilience(node, issues);
+            ValidateNodeParameters(graph, node, registry, resolver, strictRunMode, issues);
+        }
+
+        if (startNodes.Count == 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "MISSING_START_NODE",
+                "Workflow must contain a 'core.start' entry node."));
+        }
+        else if (startNodes.Count > 1)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "MULTIPLE_START_NODES",
+                "Workflow cannot contain more than one 'core.start' node."));
+        }
+
+        var edgeIds = new HashSet<string>(StringComparer.Ordinal);
+        var outgoingPorts = new HashSet<(string FromNode, string FromPort)>();
+        var adjacency = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var edge in graph.Edges)
+        {
+            if (string.IsNullOrWhiteSpace(edge.Id))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "EMPTY_EDGE_ID",
+                    "Edge Id cannot be empty."));
+            }
+            else if (!edgeIds.Add(edge.Id))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "DUPLICATE_EDGE_ID",
+                    $"Duplicate edge Id '{edge.Id}'.",
+                    EdgeId: edge.Id));
+            }
+
+            var hasSource = nodesById.TryGetValue(edge.FromNode, out var sourceNode);
+            var hasTarget = nodesById.TryGetValue(edge.ToNode, out var targetNode);
+
+            if (!hasSource)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "MISSING_EDGE_SOURCE",
+                    $"Edge '{edge.Id}' references missing source node '{edge.FromNode}'.",
+                    EdgeId: edge.Id));
+            }
+
+            if (!hasTarget)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "MISSING_EDGE_TARGET",
+                    $"Edge '{edge.Id}' references missing target node '{edge.ToNode}'.",
+                    EdgeId: edge.Id));
+            }
+
+            if (hasSource && string.IsNullOrWhiteSpace(edge.FromPort))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_SOURCE_PORT",
+                    $"Edge '{edge.Id}' has an empty FromPort.",
+                    NodeId: edge.FromNode,
+                    EdgeId: edge.Id));
+            }
+
+            if (hasTarget && string.IsNullOrWhiteSpace(edge.ToPort))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_TARGET_PORT",
+                    $"Edge '{edge.Id}' has an empty ToPort.",
+                    NodeId: edge.ToNode,
+                    EdgeId: edge.Id));
+            }
+
+            if (hasSource && !string.IsNullOrWhiteSpace(edge.FromPort))
+            {
+                if (!outgoingPorts.Add((edge.FromNode, edge.FromPort)))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "DUPLICATE_OUTGOING_EDGE",
+                        $"Node '{edge.FromNode}' has multiple outgoing edges from port '{edge.FromPort}'.",
+                        NodeId: edge.FromNode,
+                        EdgeId: edge.Id));
+                }
+            }
+
+            if (registry is not null)
+            {
+                if (hasSource && sourceNode is not null &&
+                    !string.IsNullOrWhiteSpace(edge.FromPort) &&
+                    registry.TryGet(sourceNode.Type, out var sourceHandler) &&
+                    !sourceHandler.Definition.ExecOutputs.Any(p => string.Equals(p.Id, edge.FromPort, StringComparison.Ordinal)))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_SOURCE_PORT",
+                        $"Node '{sourceNode.Id}' ({sourceNode.Type}) does not define output port '{edge.FromPort}'.",
+                        NodeId: sourceNode.Id,
+                        EdgeId: edge.Id));
+                }
+
+                if (hasTarget && targetNode is not null &&
+                    !string.IsNullOrWhiteSpace(edge.ToPort) &&
+                    registry.TryGet(targetNode.Type, out var targetHandler) &&
+                    !targetHandler.Definition.ExecInputs.Any(p => string.Equals(p.Id, edge.ToPort, StringComparison.Ordinal)))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_TARGET_PORT",
+                        $"Node '{targetNode.Id}' ({targetNode.Type}) does not define input port '{edge.ToPort}'.",
+                        NodeId: targetNode.Id,
+                        EdgeId: edge.Id));
+                }
+            }
+
+            if (hasSource && hasTarget)
+            {
+                if (!adjacency.TryGetValue(edge.FromNode, out var targets))
+                {
+                    targets = [];
+                    adjacency[edge.FromNode] = targets;
+                }
+                targets.Add(edge.ToNode);
+            }
+        }
+
+        // BFS from core.start to report unreachable nodes as warnings.
+        if (startNodes.Count > 0)
+        {
+            var reachable = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            foreach (var start in startNodes)
+            {
+                if (reachable.Add(start.Id))
+                    queue.Enqueue(start.Id);
+            }
+
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                if (!adjacency.TryGetValue(current, out var nextList)) continue;
+                foreach (var next in nextList)
+                {
+                    if (reachable.Add(next))
+                        queue.Enqueue(next);
+                }
+            }
+
+            foreach (var node in graph.Nodes)
+            {
+                if (!string.IsNullOrWhiteSpace(node.Id) && !reachable.Contains(node.Id))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Warning,
+                        "UNREACHABLE_NODE",
+                        $"Node '{node.Id}' is not reachable from 'core.start'.",
+                        NodeId: node.Id));
+                }
+            }
+        }
+
+        return issues;
+    }
+
+    private static void ValidateNodeResilience(WorkflowNode node, List<ValidationIssue> issues)
+    {
+        if (node.Resilience.TimeoutMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_RESILIENCE",
+                $"Node '{node.Id}' has negative resilience timeoutMs ({node.Resilience.TimeoutMs}).",
+                NodeId: node.Id));
+        }
+
+        if (node.Resilience.MaxRetries < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_RESILIENCE",
+                $"Node '{node.Id}' has negative resilience maxRetries ({node.Resilience.MaxRetries}).",
+                NodeId: node.Id));
+        }
+
+        if (node.Resilience.RetryDelayMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_RESILIENCE",
+                $"Node '{node.Id}' has negative resilience retryDelayMs ({node.Resilience.RetryDelayMs}).",
+                NodeId: node.Id));
+        }
+    }
+
+    private static void ValidateNodeParameters(
+        WorkflowGraph graph,
+        WorkflowNode node,
+        INodeRegistry? registry,
+        IWorkflowResolver? resolver,
+        bool strictRunMode,
+        List<ValidationIssue> issues)
+    {
+        INodeHandler? handler = null;
+        if (registry is not null && !string.IsNullOrWhiteSpace(node.Type))
+        {
+            if (!registry.TryGet(node.Type, out handler))
+            {
+                issues.Add(new ValidationIssue(
+                    strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
+                    "UNKNOWN_NODE_TYPE",
+                    $"Node '{node.Id}' uses unknown or unloaded node type '{node.Type}'.",
+                    NodeId: node.Id));
+            }
+        }
+
+        var checkedKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        if (handler is not null)
+        {
+            foreach (var param in handler.Definition.Parameters)
+            {
+                if (!node.Config.TryGetValue(param.Key, out var rawVal))
+                    continue;
+
+                checkedKeys.Add(param.Key);
+                if (rawVal.Kind != WorkflowValueKind.String || rawVal.StringValue is null)
+                    continue;
+
+                if (param.FieldType == ParameterFieldType.Expression)
+                {
+                    var exprErr = ExpressionEvaluator.ValidateSyntax(rawVal.StringValue);
+                    if (exprErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_EXPRESSION",
+                            $"Node '{node.Id}' parameter '{param.Key}' has invalid expression syntax: {exprErr}",
+                            NodeId: node.Id));
+                    }
+                }
+                else if (param.AllowExpression && rawVal.StringValue.Contains("{{", StringComparison.Ordinal))
+                {
+                    var tmplErr = ExpressionEvaluator.ValidateTemplate(rawVal.StringValue);
+                    if (tmplErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TEMPLATE",
+                            $"Node '{node.Id}' parameter '{param.Key}' has invalid template syntax: {tmplErr}",
+                            NodeId: node.Id));
+                    }
+                }
+            }
+        }
+        else
+        {
+            // When no registry is provided, still check well-known expression keys on built-in control-flow/data nodes.
+            if (node.Type is "core.if" or "core.while" or "core.waitUntil" &&
+                node.Config.TryGetValue("condition", out var condVal) &&
+                condVal.Kind == WorkflowValueKind.String &&
+                condVal.StringValue is not null)
+            {
+                checkedKeys.Add("condition");
+                var exprErr = ExpressionEvaluator.ValidateSyntax(condVal.StringValue);
+                if (exprErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_EXPRESSION",
+                        $"Node '{node.Id}' parameter 'condition' has invalid expression syntax: {exprErr}",
+                        NodeId: node.Id));
+                }
+            }
+            else if (node.Type == "core.setVariable" &&
+                     node.Config.TryGetValue("expression", out var exprVal) &&
+                     exprVal.Kind == WorkflowValueKind.String &&
+                     exprVal.StringValue is not null)
+            {
+                checkedKeys.Add("expression");
+                var exprErr = ExpressionEvaluator.ValidateSyntax(exprVal.StringValue);
+                if (exprErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_EXPRESSION",
+                        $"Node '{node.Id}' parameter 'expression' has invalid expression syntax: {exprErr}",
+                        NodeId: node.Id));
+                }
+            }
+        }
+
+        // Validate {{ }} template syntax on any remaining string config entries.
+        foreach (var (key, val) in node.Config)
+        {
+            if (checkedKeys.Contains(key)) continue;
+            if (val.Kind == WorkflowValueKind.String && val.StringValue is not null &&
+                val.StringValue.Contains("{{", StringComparison.Ordinal))
+            {
+                var tmplErr = ExpressionEvaluator.ValidateTemplate(val.StringValue);
+                if (tmplErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_TEMPLATE",
+                        $"Node '{node.Id}' parameter '{key}' has invalid template syntax: {tmplErr}",
+                        NodeId: node.Id));
+                }
+            }
+        }
+
+        // Static literal bounds for loop/timing nodes.
+        if (string.Equals(node.Type, "core.for", StringComparison.Ordinal) &&
+            TryGetLiteralInt(node.Config, "step", out var stepVal) &&
+            stepVal <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_FOR_STEP",
+                $"Node '{node.Id}' For loop 'step' must be greater than 0 (got {stepVal}).",
+                NodeId: node.Id));
+        }
+
+        if (string.Equals(node.Type, "core.while", StringComparison.Ordinal) &&
+            TryGetLiteralInt(node.Config, "maxIterations", out var maxIter) &&
+            maxIter <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_MAX_ITERATIONS",
+                $"Node '{node.Id}' While loop 'maxIterations' must be greater than 0 (got {maxIter}).",
+                NodeId: node.Id));
+        }
+
+        if (string.Equals(node.Type, "core.delay", StringComparison.Ordinal) &&
+            TryGetLiteralInt(node.Config, "durationMs", out var durationMs) &&
+            durationMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_DELAY",
+                $"Node '{node.Id}' Delay 'durationMs' cannot be negative (got {durationMs}).",
+                NodeId: node.Id));
+        }
+
+        if (string.Equals(node.Type, "core.waitUntil", StringComparison.Ordinal) &&
+            TryGetLiteralInt(node.Config, "pollIntervalMs", out var pollMs) &&
+            pollMs <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_POLL_INTERVAL",
+                $"Node '{node.Id}' WaitUntil 'pollIntervalMs' must be greater than 0 (got {pollMs}).",
+                NodeId: node.Id));
+        }
+
+        // Regex syntax validation on game.selectMenu.
+        if (string.Equals(node.Type, "game.selectMenu", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("textPattern", out var patVal) &&
+            patVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(patVal.StringValue) &&
+            !patVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            try
+            {
+                _ = new Regex(patVal.StringValue, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            }
+            catch (ArgumentException ex)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_REGEX",
+                    $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Sub-workflow reference & cycle validation.
+        if (string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
+        {
+            ValidateSubWorkflowNode(graph, node, resolver, strictRunMode, issues);
+        }
+    }
+
+    private static void ValidateSubWorkflowNode(
+        WorkflowGraph rootGraph,
+        WorkflowNode node,
+        IWorkflowResolver? resolver,
+        bool strictRunMode,
+        List<ValidationIssue> issues)
+    {
+        if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
+            wfIdVal.Kind != WorkflowValueKind.String ||
+            string.IsNullOrWhiteSpace(wfIdVal.StringValue))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "MISSING_SUBWORKFLOW_ID",
+                $"Sub-workflow node '{node.Id}' requires a non-empty 'workflowId'.",
+                NodeId: node.Id));
+            return;
+        }
+
+        var targetId = wfIdVal.StringValue.Trim();
+        if (targetId.Contains("{{", StringComparison.Ordinal))
+            return;
+
+        if (!WorkflowGraph.IsValidId(targetId))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_SUBWORKFLOW_ID",
+                $"Sub-workflow node '{node.Id}' has invalid target workflowId '{targetId}'.",
+                NodeId: node.Id));
+            return;
+        }
+
+        if (string.Equals(targetId, rootGraph.Id, StringComparison.Ordinal))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "SUBWORKFLOW_CYCLE",
+                $"Sub-workflow node '{node.Id}' directly references its own workflow '{rootGraph.Id}'.",
+                NodeId: node.Id));
+            return;
+        }
+
+        if (resolver is null)
+            return;
+
+        var targetGraph = resolver.Get(targetId);
+        if (targetGraph is null)
+        {
+            issues.Add(new ValidationIssue(
+                strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
+                "MISSING_SUBWORKFLOW",
+                $"Sub-workflow node '{node.Id}' references missing workflow '{targetId}'.",
+                NodeId: node.Id));
+            return;
+        }
+
+        var stack = new HashSet<string>(StringComparer.Ordinal) { rootGraph.Id };
+        if (HasSubWorkflowCycle(targetGraph, resolver, stack, 1))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "SUBWORKFLOW_CYCLE",
+                $"Sub-workflow node '{node.Id}' creates a cyclic call chain through '{targetId}'.",
+                NodeId: node.Id));
+        }
+    }
+
+    private static bool HasSubWorkflowCycle(
+        WorkflowGraph current,
+        IWorkflowResolver resolver,
+        HashSet<string> activePath,
+        int depth)
+    {
+        if (depth > MaxStaticSubWorkflowDepth)
+            return true;
+
+        if (!activePath.Add(current.Id))
+            return true;
+
+        try
+        {
+            foreach (var node in current.Nodes)
+            {
+                if (!string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
+                    continue;
+                if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
+                    wfIdVal.Kind != WorkflowValueKind.String ||
+                    string.IsNullOrWhiteSpace(wfIdVal.StringValue))
+                    continue;
+
+                var nextId = wfIdVal.StringValue.Trim();
+                if (nextId.Contains("{{", StringComparison.Ordinal) || !WorkflowGraph.IsValidId(nextId))
+                    continue;
+
+                if (activePath.Contains(nextId))
+                    return true;
+
+                var nextGraph = resolver.Get(nextId);
+                if (nextGraph is not null && HasSubWorkflowCycle(nextGraph, resolver, activePath, depth + 1))
+                    return true;
+            }
+            return false;
+        }
+        finally
+        {
+            activePath.Remove(current.Id);
+        }
+    }
+
+    private static bool TryGetLiteralInt(Dictionary<string, WorkflowValue> config, string key, out long value)
+    {
+        value = 0;
+        if (!config.TryGetValue(key, out var raw))
+            return false;
+
+        switch (raw.Kind)
+        {
+            case WorkflowValueKind.Int:
+                value = raw.IntValue;
+                return true;
+            case WorkflowValueKind.Double when !double.IsNaN(raw.DoubleValue) && !double.IsInfinity(raw.DoubleValue):
+                value = (long)raw.DoubleValue;
+                return true;
+            case WorkflowValueKind.String when raw.StringValue is not null &&
+                !raw.StringValue.Contains("{{", StringComparison.Ordinal) &&
+                long.TryParse(raw.StringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed):
+                value = parsed;
+                return true;
+            default:
+                return false;
+        }
+    }
+}

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
@@ -8,26 +7,35 @@ namespace AetherFlow.Core.Runtime;
 
 /// <summary>
 /// Off-thread asynchronous workflow runner. All graph traversal, loop evaluation, expressions,
-/// waits, and debugging run on a background Task — never blocking FFXIV's IFramework.Update thread.
+/// sub-workflow call stacks, waits, and debugging run on a background Task — never blocking
+/// FFXIV's IFramework.Update thread.
 /// </summary>
 public sealed class WorkflowRunner : IDisposable
 {
-    private const int MaxLogEntries = 250;
-    private const int MaxGlobalStepsPerRun = 50_000;
+    public const int MaxLogEntries = 250;
+    public const int MaxGlobalStepsPerRun = 50_000;
+    public const int MaxCallDepth = 16;
+    public const int MaxRunHistory = 50;
 
     private readonly INodeRegistry _registry;
     private readonly IGameGateway _game;
     private readonly ExpressionEvaluator _expressions;
     private readonly TimeProvider _time;
+    private readonly IWorkflowResolver? _workflowResolver;
 
     private readonly object _gate = new();
     private readonly HashSet<string> _breakpoints = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<RunLogEntry> _logs = new();
+    private readonly ConcurrentQueue<RunSummary> _recentRuns = new();
 
     private CancellationTokenSource? _runCts;
     private Task? _runTask;
     private TaskCompletionSource<bool>? _pauseTcs;
+    private string? _pauseReason;
     private bool _stepOnce;
+    private string? _stopReason;
+    private string? _activeRunId;
+    private bool _disposed;
 
     private RunSnapshot _latestSnapshot = new(
         RunId: null,
@@ -40,18 +48,21 @@ public sealed class WorkflowRunner : IDisposable
         StatusReason: null,
         Variables: new Dictionary<string, WorkflowValue>(),
         NodePins: new Dictionary<string, NodePinSnapshot>(),
-        Breakpoints: []);
+        Breakpoints: [],
+        CallStack: []);
 
     public WorkflowRunner(
         INodeRegistry registry,
         IGameGateway game,
         ExpressionEvaluator? expressions = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IWorkflowResolver? workflowResolver = null)
     {
         _registry = registry;
         _game = game;
         _expressions = expressions ?? new ExpressionEvaluator();
         _time = time ?? TimeProvider.System;
+        _workflowResolver = workflowResolver;
     }
 
     public event Action<RunSnapshot>? SnapshotChanged;
@@ -61,6 +72,8 @@ public sealed class WorkflowRunner : IDisposable
 
     public IReadOnlyList<RunLogEntry> RecentLogs => _logs.ToArray();
 
+    public IReadOnlyList<RunSummary> RecentRuns => _recentRuns.ToArray();
+
     public Task? ActiveRunTask
     {
         get { lock (_gate) return _runTask; }
@@ -68,237 +81,513 @@ public sealed class WorkflowRunner : IDisposable
 
     public void SetBreakpoints(IEnumerable<string> nodeIds)
     {
+        RunSnapshot next;
         lock (_gate)
         {
             _breakpoints.Clear();
             foreach (var id in nodeIds)
                 if (!string.IsNullOrWhiteSpace(id))
                     _breakpoints.Add(id);
+
+            next = _latestSnapshot with { Breakpoints = GetBreakpointsSnapshotLocked() };
+            Volatile.Write(ref _latestSnapshot, next);
         }
 
-        PublishSnapshot(LatestSnapshot with { Breakpoints = GetBreakpointsSnapshot() });
+        NotifySnapshotChanged(next);
     }
 
     public Task StartAsync(WorkflowGraph graph, IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null)
     {
-        var errors = graph.Validate();
+        ArgumentNullException.ThrowIfNull(graph);
+
+        var errors = WorkflowValidator.ValidateForRun(graph, _registry, _workflowResolver)
+            .Where(static i => i.Severity == ValidationSeverity.Error)
+            .Select(static i => i.Message)
+            .ToList();
         if (errors.Count > 0)
             throw new InvalidOperationException("Workflow validation failed: " + string.Join("; ", errors));
 
-        CancellationTokenSource cts;
+        var runId = Guid.NewGuid().ToString("N")[..10];
+        var startedAtUtc = _time.GetUtcNow();
+        var runStartTs = _time.GetTimestamp();
+
         Task runTask;
+        RunSnapshot initialSnapshot;
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_runTask is { IsCompleted: false })
                 throw new InvalidOperationException("A workflow is already running. Stop it before starting another.");
 
-            _runCts?.Dispose();
-            cts = new CancellationTokenSource();
+            var cts = new CancellationTokenSource();
             _runCts = cts;
             _pauseTcs = null;
+            _pauseReason = null;
             _stepOnce = false;
+            _stopReason = null;
+            _activeRunId = runId;
 
-            runTask = Task.Run(() => ExecuteGraphLoopAsync(graph, variableOverrides, cts.Token), cts.Token);
+            var startNode = graph.Nodes.First(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
+            var initVars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            foreach (var (k, v) in graph.Variables)
+                initVars[k] = v.Default;
+            if (variableOverrides is not null)
+            {
+                foreach (var (k, v) in variableOverrides)
+                    initVars[k] = v;
+            }
+
+            initialSnapshot = new RunSnapshot(
+                RunId: runId,
+                WorkflowId: graph.Id,
+                WorkflowName: graph.Name,
+                Status: RunStatus.Running,
+                ActiveNodeId: startNode.Id,
+                LastEdgeId: null,
+                StepsExecuted: 0,
+                StatusReason: null,
+                Variables: initVars,
+                NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal),
+                Breakpoints: GetBreakpointsSnapshotLocked(),
+                CallStack: [new ExecutionFrameSnapshot(graph.Id, graph.Name, startNode.Id, 0)],
+                StartedAtUtc: startedAtUtc,
+                FinishedAtUtc: null,
+                ElapsedMs: 0);
+            Volatile.Write(ref _latestSnapshot, initialSnapshot);
+
+            // Do not pass cts.Token to Task.Run so ExecuteGraphLoopAsync always executes its
+            // cancellation/finalization path and owns cts disposal in finally.
+            runTask = Task.Run(() => ExecuteGraphLoopAsync(runId, graph, variableOverrides, startedAtUtc, runStartTs, cts));
             _runTask = runTask;
         }
 
+        NotifySnapshotChanged(initialSnapshot);
         return runTask;
     }
 
     public void Pause(string reason = "Paused by user")
     {
+        RunSnapshot? next = null;
+        string? activeNodeId = null;
+        string? runId = null;
+
         lock (_gate)
         {
             if (_runTask is null || _runTask.IsCompleted) return;
+            if (_latestSnapshot.Status is not (RunStatus.Running or RunStatus.Paused)) return;
+
             _pauseTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pauseReason = reason;
             _stepOnce = false;
+
+            next = _latestSnapshot with { Status = RunStatus.Paused, StatusReason = reason };
+            Volatile.Write(ref _latestSnapshot, next);
+            activeNodeId = next.ActiveNodeId;
+            runId = _activeRunId;
         }
 
-        PublishSnapshot(LatestSnapshot with { Status = RunStatus.Paused, StatusReason = reason });
-        AppendLog("INFO", LatestSnapshot.ActiveNodeId, reason);
+        if (next is not null)
+        {
+            NotifySnapshotChanged(next);
+            AppendLog("INFO", activeNodeId, reason, runId);
+        }
     }
 
     public void Resume()
     {
         TaskCompletionSource<bool>? toRelease;
+        RunSnapshot? next = null;
+
         lock (_gate)
         {
             _stepOnce = false;
             toRelease = _pauseTcs;
             _pauseTcs = null;
+            _pauseReason = null;
+
+            if (toRelease is not null && _latestSnapshot.Status == RunStatus.Paused)
+            {
+                next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = null };
+                Volatile.Write(ref _latestSnapshot, next);
+            }
         }
 
-        if (toRelease is not null)
-        {
-            PublishSnapshot(LatestSnapshot with { Status = RunStatus.Running, StatusReason = null });
-            toRelease.TrySetResult(true);
-        }
+        if (next is not null)
+            NotifySnapshotChanged(next);
+
+        toRelease?.TrySetResult(true);
     }
 
     public void StepOver()
     {
         TaskCompletionSource<bool>? toRelease;
+        RunSnapshot? next = null;
+
         lock (_gate)
         {
             if (_runTask is null || _runTask.IsCompleted) return;
+            if (_latestSnapshot.Status is not (RunStatus.Running or RunStatus.Paused)) return;
+
             _stepOnce = true;
             toRelease = _pauseTcs;
             _pauseTcs = null;
+            _pauseReason = null;
+
+            if (toRelease is not null && _latestSnapshot.Status == RunStatus.Paused)
+            {
+                next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = "Stepping" };
+                Volatile.Write(ref _latestSnapshot, next);
+            }
         }
 
-        if (toRelease is not null)
-        {
-            PublishSnapshot(LatestSnapshot with { Status = RunStatus.Running, StatusReason = "Stepping" });
-            toRelease.TrySetResult(true);
-        }
+        if (next is not null)
+            NotifySnapshotChanged(next);
+
+        toRelease?.TrySetResult(true);
     }
 
     public void Stop(string reason = "Stopped by user")
     {
         CancellationTokenSource? cts;
         TaskCompletionSource<bool>? pauseTcs;
+        string? activeNodeId;
+        string? runId;
+
         lock (_gate)
         {
             cts = _runCts;
             pauseTcs = _pauseTcs;
             _pauseTcs = null;
+            _stepOnce = false;
+            if (cts is not null)
+                _stopReason ??= reason;
+            activeNodeId = _latestSnapshot.ActiveNodeId;
+            runId = _activeRunId;
         }
 
-        AppendLog("WARN", LatestSnapshot.ActiveNodeId, reason);
+        if (cts is not null)
+            AppendLog("WARN", activeNodeId, reason, runId);
+
         pauseTcs?.TrySetCanceled();
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private async Task ExecuteGraphLoopAsync(
-        WorkflowGraph graph,
+        string runId,
+        WorkflowGraph rootGraph,
         IReadOnlyDictionary<string, WorkflowValue>? variableOverrides,
-        CancellationToken ct)
+        DateTimeOffset startedAtUtc,
+        long runStartTs,
+        CancellationTokenSource cts)
     {
-        var runId = Guid.NewGuid().ToString("N")[..10];
-        var variables = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
-        foreach (var (k, v) in graph.Variables)
-            variables[k] = v.Default;
-        if (variableOverrides is not null)
-            foreach (var (k, v) in variableOverrides)
-                variables[k] = v;
+        var ct = cts.Token;
+        var rootFrame = ExecutionFrame.Create(rootGraph, variableOverrides, depth: 0, startedTimestamp: runStartTs);
+        var callStack = new Stack<ExecutionFrame>();
+        callStack.Push(rootFrame);
 
-        var nodesById = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var edgesBySource = graph.Edges
-            .GroupBy(e => (e.FromNode, e.FromPort))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var nodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
         var nodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
-        var loopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        var currentNode = graph.Nodes.First(n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
         var steps = 0;
         string? lastEdgeId = null;
 
-        AppendLog("INFO", currentNode.Id, $"Started workflow '{graph.Name}' (run {runId}).");
-        PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Running, currentNode.Id, null, 0, null, variables, nodePins));
+        void LogForRun(string level, string? nodeId, string message) => AppendLog(level, nodeId, message, runId);
+
+        LogForRun("INFO", rootFrame.CurrentNode?.Id, $"Started workflow '{rootGraph.Name}' (run {runId}).");
 
         try
         {
-            while (currentNode is not null)
+            while (callStack.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
+
+                var frame = callStack.Peek();
+                if (frame.CurrentNode is null)
+                {
+                    var finishedFrame = callStack.Pop();
+                    if (callStack.Count == 0)
+                        break;
+
+                    var parent = callStack.Peek();
+                    var callNodeId = finishedFrame.CallingNodeId!;
+                    var callOutputs = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["workflowId"] = WorkflowValue.FromString(finishedFrame.Graph.Id)
+                    };
+
+                    foreach (var (parentVar, childVar) in finishedFrame.OutputBindings)
+                    {
+                        if (finishedFrame.Variables.TryGetValue(childVar, out var boundVal))
+                        {
+                            parent.Variables[parentVar] = boundVal;
+                            callOutputs[parentVar] = boundVal;
+                        }
+                    }
+
+                    parent.NodeOutputs[callNodeId] = callOutputs;
+                    var callElapsed = Math.Round(_time.GetElapsedTime(finishedFrame.StartedTimestamp).TotalMilliseconds, 1);
+                    if (parent.Depth == 0)
+                        nodePins[callNodeId] = new NodePinSnapshot(callNodeId, "completed", callElapsed, callOutputs);
+
+                    AdvanceFrameOnPort(parent, callNodeId, "exec.out", ref lastEdgeId);
+                    ArmPauseIfStepOnce();
+                    await Task.Yield();
+                    continue;
+                }
+
+                var currentNode = frame.CurrentNode;
 
                 if (++steps > MaxGlobalStepsPerRun)
                 {
                     var msg = $"Aborted: exceeded safety cap of {MaxGlobalStepsPerRun} node transitions.";
-                    AppendLog("ERROR", currentNode.Id, msg);
-                    PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, variables, nodePins));
+                    LogForRun("ERROR", currentNode.Id, msg);
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
                     return;
                 }
 
-                // Honor breakpoint or pause/step gate before executing this node
-                await WaitIfPausedOrBreakpointAsync(runId, graph, currentNode.Id, lastEdgeId, steps, variables, nodePins, ct).ConfigureAwait(false);
+                // Honor breakpoint or pause/step gate before executing this node.
+                await WaitIfPausedOrBreakpointAsync(runId, rootGraph, currentNode.Id, lastEdgeId, steps, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, ct).ConfigureAwait(false);
 
                 if (!_registry.TryGet(currentNode.Type, out var handler))
                 {
                     var msg = $"Missing node handler for type '{currentNode.Type}'.";
-                    nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "faulted", 0, new Dictionary<string, WorkflowValue>(), "MISSING_NODE", msg);
-                    AppendLog("ERROR", currentNode.Id, msg);
-                    PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, variables, nodePins));
-                    return;
-                }
+                    if (frame.Depth == 0)
+                        nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "faulted", 0, new Dictionary<string, WorkflowValue>(), "MISSING_NODE", msg);
+                    LogForRun("ERROR", currentNode.Id, msg);
 
-                nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "running", 0, new Dictionary<string, WorkflowValue>());
-                PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, variables, nodePins));
-
-                var sw = Stopwatch.StartNew();
-                var result = await ExecuteWithResilienceAsync(
-                    handler,
-                    new NodeExecutionContext(currentNode, _game, _expressions, _time, variables, nodeOutputs, loopCounters, AppendLog),
-                    currentNode.Resilience,
-                    ct).ConfigureAwait(false);
-                sw.Stop();
-
-                var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>();
-                nodeOutputs[currentNode.Id] = outputs;
-
-                if (result.Kind == NodeOutcomeKind.Fault)
-                {
-                    nodePins[currentNode.Id] = new NodePinSnapshot(
-                        currentNode.Id, "faulted", Math.Round(sw.Elapsed.TotalMilliseconds, 1),
-                        outputs, result.ErrorCode, result.ErrorMessage);
-                    AppendLog("ERROR", currentNode.Id, $"[{result.ErrorCode}] {result.ErrorMessage}");
-
-                    if (edgesBySource.TryGetValue((currentNode.Id, "exec.error"), out var errEdge) &&
-                        nodesById.TryGetValue(errEdge.ToNode, out var errNext))
+                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, "MISSING_NODE", msg, nodePins, ref lastEdgeId, LogForRun))
                     {
-                        variables["lastErrorCode"] = WorkflowValue.FromString(result.ErrorCode ?? "FAULT");
-                        variables["lastErrorMessage"] = WorkflowValue.FromString(result.ErrorMessage ?? string.Empty);
-                        lastEdgeId = errEdge.Id;
-                        currentNode = errNext;
-                        AppendLog("WARN", currentNode.Id, $"Routed fault to OnError handler '{currentNode.Id}'.");
+                        ArmPauseIfStepOnce();
                         await Task.Yield();
                         continue;
                     }
 
-                    PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, result.ErrorMessage ?? result.ErrorCode, variables, nodePins));
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
                     return;
                 }
 
-                nodePins[currentNode.Id] = new NodePinSnapshot(
-                    currentNode.Id, "completed", Math.Round(sw.Elapsed.TotalMilliseconds, 1), outputs);
+                if (frame.Depth == 0)
+                    nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "running", 0, new Dictionary<string, WorkflowValue>());
+
+                PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+
+                var nodeStartTs = _time.GetTimestamp();
+                var result = await ExecuteWithResilienceAsync(
+                    handler,
+                    new NodeExecutionContext(currentNode, _game, _expressions, _time, frame.Variables, frame.NodeOutputs, frame.LoopCounters, LogForRun),
+                    currentNode.Resilience,
+                    LogForRun,
+                    ct).ConfigureAwait(false);
+                var nodeElapsedMs = Math.Round(_time.GetElapsedTime(nodeStartTs).TotalMilliseconds, 1);
+
+                var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>();
+                frame.NodeOutputs[currentNode.Id] = outputs;
+
+                // Handle sub-workflow frame push
+                if (result.Kind == NodeOutcomeKind.Next && result.SubWorkflowCall is { } subCall)
+                {
+                    var pushFault = TryPushSubWorkflowFrame(callStack, currentNode.Id, subCall, nodeStartTs);
+                    if (pushFault is null)
+                    {
+                        ArmPauseIfStepOnce();
+                        await Task.Yield();
+                        continue;
+                    }
+
+                    result = pushFault.Value;
+                }
+
+                if (result.Kind == NodeOutcomeKind.Fault)
+                {
+                    var errCode = result.ErrorCode ?? "FAULT";
+                    var errMessage = result.ErrorMessage ?? errCode;
+                    if (frame.Depth == 0)
+                    {
+                        nodePins[currentNode.Id] = new NodePinSnapshot(
+                            currentNode.Id, "faulted", nodeElapsedMs,
+                            outputs, errCode, errMessage);
+                    }
+                    LogForRun("ERROR", currentNode.Id, $"[{errCode}] {errMessage}");
+
+                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, nodePins, ref lastEdgeId, LogForRun))
+                    {
+                        ArmPauseIfStepOnce();
+                        await Task.Yield();
+                        continue;
+                    }
+
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, errMessage, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+                    return;
+                }
+
+                if (frame.Depth == 0)
+                {
+                    nodePins[currentNode.Id] = new NodePinSnapshot(
+                        currentNode.Id, "completed", nodeElapsedMs, outputs);
+                }
 
                 var outPort = result.ExecOutPort ?? "exec.out";
-                if (edgesBySource.TryGetValue((currentNode.Id, outPort), out var nextEdge) &&
-                    nodesById.TryGetValue(nextEdge.ToNode, out var nextNode))
+                if (AdvanceFrameOnPort(frame, currentNode.Id, outPort, ref lastEdgeId))
                 {
-                    lastEdgeId = nextEdge.Id;
-                    currentNode = nextNode;
-
-                    // If user clicked StepOver, arm pause before next node executes
                     ArmPauseIfStepOnce();
                     await Task.Yield();
                 }
-                else
-                {
-                    currentNode = null;
-                }
             }
 
-            AppendLog("INFO", null, $"Workflow '{graph.Name}' completed in {steps} step(s).");
-            PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Completed, null, lastEdgeId, steps, "Completed", variables, nodePins));
+            LogForRun("INFO", null, $"Workflow '{rootGraph.Name}' completed in {steps} step(s).");
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Completed, null, lastEdgeId, steps, "Completed", rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
         }
         catch (OperationCanceledException)
         {
-            PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Aborted, LatestSnapshot.ActiveNodeId, lastEdgeId, steps, "Aborted", variables, nodePins));
+            string stopReason;
+            lock (_gate)
+                stopReason = _stopReason ?? "Aborted";
+
+            var activeNode = callStack.Count > 0 ? callStack.Peek().CurrentNode?.Id : LatestSnapshot.ActiveNodeId;
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Aborted, activeNode, lastEdgeId, steps, stopReason, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
         }
         catch (Exception ex)
         {
-            AppendLog("ERROR", LatestSnapshot.ActiveNodeId, $"Unhandled exception: {ex.Message}");
-            PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Faulted, LatestSnapshot.ActiveNodeId, lastEdgeId, steps, ex.Message, variables, nodePins));
+            var activeNode = callStack.Count > 0 ? callStack.Peek().CurrentNode?.Id : LatestSnapshot.ActiveNodeId;
+            LogForRun("ERROR", activeNode, $"Unhandled exception: {ex.Message}");
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, activeNode, lastEdgeId, steps, ex.Message, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
         }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_runCts, cts))
+                    _runCts = null;
+                _pauseTcs = null;
+                _pauseReason = null;
+                _stepOnce = false;
+                _stopReason = null;
+                if (string.Equals(_activeRunId, runId, StringComparison.Ordinal))
+                    _activeRunId = null;
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private NodeResult? TryPushSubWorkflowFrame(
+        Stack<ExecutionFrame> callStack,
+        string callingNodeId,
+        SubWorkflowCallRequest call,
+        long startedTimestamp)
+    {
+        if (callStack.Count >= MaxCallDepth)
+        {
+            return NodeResult.Fault(
+                "CALL_DEPTH_EXCEEDED",
+                $"Maximum sub-workflow call depth ({MaxCallDepth}) exceeded while calling '{call.WorkflowId}'.");
+        }
+
+        if (_workflowResolver is null)
+        {
+            return NodeResult.Fault(
+                "SUBWORKFLOW_RESOLVER_MISSING",
+                $"Cannot resolve sub-workflow '{call.WorkflowId}' because no IWorkflowResolver was configured.");
+        }
+
+        var childGraph = _workflowResolver.Get(call.WorkflowId);
+        if (childGraph is null)
+        {
+            return NodeResult.Fault(
+                "SUBWORKFLOW_NOT_FOUND",
+                $"Sub-workflow '{call.WorkflowId}' was not found.");
+        }
+
+        // Validate child graph structure and node types (allow dynamic recursion to hit MaxCallDepth cleanly).
+        var validationErrors = WorkflowValidator.ValidateForRun(childGraph, _registry, resolver: null)
+            .Where(static i => i.Severity == ValidationSeverity.Error)
+            .Select(static i => i.Message)
+            .ToList();
+        if (validationErrors.Count > 0)
+        {
+            return NodeResult.Fault(
+                "SUBWORKFLOW_INVALID",
+                $"Sub-workflow '{call.WorkflowId}' failed validation: {string.Join("; ", validationErrors)}");
+        }
+
+        var childFrame = ExecutionFrame.Create(
+            childGraph,
+            call.InputVariables,
+            depth: callStack.Count,
+            startedTimestamp: startedTimestamp,
+            callingNodeId: callingNodeId,
+            outputBindings: call.OutputBindings);
+
+        callStack.Push(childFrame);
+        return null;
+    }
+
+    private static bool AdvanceFrameOnPort(ExecutionFrame frame, string fromNodeId, string port, ref string? lastEdgeId)
+    {
+        if (frame.EdgesBySource.TryGetValue((fromNodeId, port), out var nextEdge) &&
+            frame.NodesById.TryGetValue(nextEdge.ToNode, out var nextNode))
+        {
+            if (frame.Depth == 0)
+                lastEdgeId = nextEdge.Id;
+            frame.CurrentNode = nextNode;
+            return true;
+        }
+
+        frame.CurrentNode = null;
+        return false;
+    }
+
+    private bool TryRouteFaultAcrossFrames(
+        Stack<ExecutionFrame> callStack,
+        string faultingNodeId,
+        string errorCode,
+        string errorMessage,
+        Dictionary<string, NodePinSnapshot> nodePins,
+        ref string? lastEdgeId,
+        Action<string, string?, string> log)
+    {
+        var nodeId = faultingNodeId;
+
+        while (callStack.Count > 0)
+        {
+            var frame = callStack.Peek();
+            if (frame.EdgesBySource.TryGetValue((nodeId, "exec.error"), out var errEdge) &&
+                frame.NodesById.TryGetValue(errEdge.ToNode, out var errNext))
+            {
+                frame.Variables["lastErrorCode"] = WorkflowValue.FromString(errorCode);
+                frame.Variables["lastErrorMessage"] = WorkflowValue.FromString(errorMessage);
+                if (frame.Depth == 0)
+                    lastEdgeId = errEdge.Id;
+                frame.CurrentNode = errNext;
+                log("WARN", errNext.Id, $"Routed fault to OnError handler '{errNext.Id}'.");
+                return true;
+            }
+
+            if (callStack.Count == 1)
+                return false;
+
+            // Unwind child frame and try the calling core.subWorkflow node's exec.error port in parent.
+            var popped = callStack.Pop();
+            nodeId = popped.CallingNodeId!;
+            if (callStack.Peek().Depth == 0)
+            {
+                var elapsed = Math.Round(_time.GetElapsedTime(popped.StartedTimestamp).TotalMilliseconds, 1);
+                nodePins[nodeId] = new NodePinSnapshot(
+                    nodeId, "faulted", elapsed,
+                    new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["workflowId"] = WorkflowValue.FromString(popped.Graph.Id)
+                    },
+                    errorCode, errorMessage);
+            }
+        }
+
+        return false;
     }
 
     private async Task<NodeResult> ExecuteWithResilienceAsync(
         INodeHandler handler,
         NodeExecutionContext ctx,
         NodeResilienceConfig resilience,
+        Action<string, string?, string> log,
         CancellationToken runCt)
     {
         var maxAttempts = Math.Max(1, resilience.MaxRetries + 1);
@@ -343,7 +632,7 @@ public sealed class WorkflowRunner : IDisposable
             if (attempt < maxAttempts)
             {
                 var delay = Math.Max(50, resilience.RetryDelayMs);
-                AppendLog("WARN", ctx.Node.Id, $"Attempt {attempt}/{maxAttempts} failed ({lastFault.ErrorCode}); retrying in {delay}ms.");
+                log("WARN", ctx.Node.Id, $"Attempt {attempt}/{maxAttempts} failed ({lastFault.ErrorCode}); retrying in {delay}ms.");
                 await Task.Delay(TimeSpan.FromMilliseconds(delay), _time, runCt).ConfigureAwait(false);
             }
         }
@@ -353,12 +642,15 @@ public sealed class WorkflowRunner : IDisposable
 
     private async Task WaitIfPausedOrBreakpointAsync(
         string runId,
-        WorkflowGraph graph,
+        WorkflowGraph rootGraph,
         string nodeId,
         string? lastEdgeId,
         int steps,
         Dictionary<string, WorkflowValue> variables,
         Dictionary<string, NodePinSnapshot> nodePins,
+        Stack<ExecutionFrame> callStack,
+        DateTimeOffset startedAtUtc,
+        long runStartTs,
         CancellationToken ct)
     {
         Task<bool>? waitTask = null;
@@ -373,12 +665,15 @@ public sealed class WorkflowRunner : IDisposable
             }
 
             if (_pauseTcs is not null)
+            {
                 waitTask = _pauseTcs.Task;
+                pauseReason ??= _pauseReason;
+            }
         }
 
         if (waitTask is not null)
         {
-            PublishSnapshot(BuildSnapshot(runId, graph, RunStatus.Paused, nodeId, lastEdgeId, steps, pauseReason ?? "Paused", variables, nodePins));
+            PublishRunningSnapshot(runId, rootGraph, RunStatus.Paused, nodeId, lastEdgeId, steps, pauseReason ?? "Paused", variables, nodePins, callStack, startedAtUtc, runStartTs);
             await waitTask.WaitAsync(ct).ConfigureAwait(false);
         }
     }
@@ -391,60 +686,192 @@ public sealed class WorkflowRunner : IDisposable
             {
                 _stepOnce = false;
                 _pauseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _pauseReason = "Stepped";
             }
         }
     }
 
-    private RunSnapshot BuildSnapshot(
+    private void PublishRunningSnapshot(
         string runId,
-        WorkflowGraph graph,
+        WorkflowGraph rootGraph,
         RunStatus status,
         string? activeNodeId,
         string? lastEdgeId,
         int steps,
         string? reason,
         Dictionary<string, WorkflowValue> variables,
-        Dictionary<string, NodePinSnapshot> nodePins)
-        => new(
+        Dictionary<string, NodePinSnapshot> nodePins,
+        Stack<ExecutionFrame> callStack,
+        DateTimeOffset startedAtUtc,
+        long runStartTs)
+    {
+        var elapsedMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
+        var stackSnapshot = BuildCallStackSnapshot(callStack);
+        RunSnapshot snapshot;
+
+        lock (_gate)
+        {
+            snapshot = new RunSnapshot(
+                RunId: runId,
+                WorkflowId: rootGraph.Id,
+                WorkflowName: rootGraph.Name,
+                Status: status,
+                ActiveNodeId: activeNodeId,
+                LastEdgeId: lastEdgeId,
+                StepsExecuted: steps,
+                StatusReason: reason,
+                Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
+                NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
+                Breakpoints: GetBreakpointsSnapshotLocked(),
+                CallStack: stackSnapshot,
+                StartedAtUtc: startedAtUtc,
+                FinishedAtUtc: null,
+                ElapsedMs: elapsedMs);
+
+            Volatile.Write(ref _latestSnapshot, snapshot);
+        }
+
+        NotifySnapshotChanged(snapshot);
+    }
+
+    private void PublishTerminalSnapshot(
+        string runId,
+        WorkflowGraph rootGraph,
+        RunStatus status,
+        string? activeNodeId,
+        string? lastEdgeId,
+        int steps,
+        string? reason,
+        Dictionary<string, WorkflowValue> variables,
+        Dictionary<string, NodePinSnapshot> nodePins,
+        Stack<ExecutionFrame> callStack,
+        DateTimeOffset startedAtUtc,
+        long runStartTs)
+    {
+        var finishedAtUtc = _time.GetUtcNow();
+        var durationMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
+        var stackSnapshot = BuildCallStackSnapshot(callStack);
+        RunSnapshot snapshot;
+
+        lock (_gate)
+        {
+            snapshot = new RunSnapshot(
+                RunId: runId,
+                WorkflowId: rootGraph.Id,
+                WorkflowName: rootGraph.Name,
+                Status: status,
+                ActiveNodeId: activeNodeId,
+                LastEdgeId: lastEdgeId,
+                StepsExecuted: steps,
+                StatusReason: reason,
+                Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
+                NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
+                Breakpoints: GetBreakpointsSnapshotLocked(),
+                CallStack: stackSnapshot,
+                StartedAtUtc: startedAtUtc,
+                FinishedAtUtc: finishedAtUtc,
+                ElapsedMs: durationMs);
+
+            Volatile.Write(ref _latestSnapshot, snapshot);
+        }
+
+        var summary = new RunSummary(
             RunId: runId,
-            WorkflowId: graph.Id,
-            WorkflowName: graph.Name,
+            WorkflowId: rootGraph.Id,
+            WorkflowName: rootGraph.Name,
             Status: status,
-            ActiveNodeId: activeNodeId,
-            LastEdgeId: lastEdgeId,
-            StepsExecuted: steps,
             StatusReason: reason,
-            Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
-            NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
-            Breakpoints: GetBreakpointsSnapshot());
+            StepsExecuted: steps,
+            StartedAtUtc: startedAtUtc,
+            FinishedAtUtc: finishedAtUtc,
+            DurationMs: durationMs);
 
-    private IReadOnlyList<string> GetBreakpointsSnapshot()
-    {
-        lock (_gate) return _breakpoints.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
+        _recentRuns.Enqueue(summary);
+        while (_recentRuns.Count > MaxRunHistory)
+            _recentRuns.TryDequeue(out _);
+
+        NotifySnapshotChanged(snapshot);
     }
 
-    private void PublishSnapshot(RunSnapshot snapshot)
+    private static IReadOnlyList<ExecutionFrameSnapshot> BuildCallStackSnapshot(Stack<ExecutionFrame> callStack)
     {
-        Volatile.Write(ref _latestSnapshot, snapshot);
-        SnapshotChanged?.Invoke(snapshot);
+        if (callStack.Count == 0)
+            return [];
+
+        // Stack enumerates top-to-bottom; reverse so index 0 is root (depth 0) and last is active frame.
+        var arr = new ExecutionFrameSnapshot[callStack.Count];
+        var idx = callStack.Count - 1;
+        foreach (var frame in callStack)
+            arr[idx--] = frame.ToSnapshot();
+        return arr;
     }
 
-    private void AppendLog(string level, string? nodeId, string message)
+    private IReadOnlyList<string> GetBreakpointsSnapshotLocked()
+        => _breakpoints.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
+
+    private void NotifySnapshotChanged(RunSnapshot snapshot)
     {
-        var entry = new RunLogEntry(_time.GetUtcNow(), level, nodeId, message);
+        var handlers = SnapshotChanged;
+        if (handlers is null) return;
+
+        foreach (var d in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<RunSnapshot>)d)(snapshot);
+            }
+            catch
+            {
+                // Isolate subscriber exceptions so UI/bridge bugs never crash the runner loop.
+            }
+        }
+    }
+
+    private void AppendLog(string level, string? nodeId, string message, string? runId)
+    {
+        var entry = new RunLogEntry(_time.GetUtcNow(), level, nodeId, message, runId);
         _logs.Enqueue(entry);
         while (_logs.Count > MaxLogEntries)
             _logs.TryDequeue(out _);
-        LogAdded?.Invoke(entry);
+
+        var handlers = LogAdded;
+        if (handlers is null) return;
+
+        foreach (var d in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<RunLogEntry>)d)(entry);
+            }
+            catch
+            {
+                // Isolate log subscriber exceptions from runner execution.
+            }
+        }
     }
 
     public void Dispose()
     {
-        Stop("Runner disposed");
+        CancellationTokenSource? ctsToDispose = null;
+
         lock (_gate)
         {
-            _runCts?.Dispose();
-            _runCts = null;
+            if (_disposed) return;
+            _disposed = true;
         }
+
+        Stop("Runner disposed");
+
+        lock (_gate)
+        {
+            // Only dispose _runCts here if no active worker task exists to own disposal in its finally block.
+            if (_runTask is null || _runTask.IsCompleted)
+            {
+                ctsToDispose = _runCts;
+                _runCts = null;
+            }
+        }
+
+        ctsToDispose?.Dispose();
     }
 }
