@@ -1,20 +1,20 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Runtime;
 
 namespace AetherFlow.Plugin.Game;
 
 /// <summary>
 /// Sole owner of ECommons and FFXIVClientStructs game interaction.
 /// - Publishes a lightweight immutable GameStateSnapshot via Volatile.Write at <= 20 Hz (< 0.05 ms).
-/// - Marshals off-thread async requests onto IFramework.Update via a bounded queue capped at
-///   <= 2 micro-operations OR 0.5 ms per frame so workflow execution can never freeze FFXIV.
-/// - Every TaskCompletionSource uses RunContinuationsAsynchronously so async continuations never
-///   hijack the game render thread.
+/// - Marshals off-thread async requests onto IFramework.Update via MainThreadMicroDispatcher
+///   (<= 2 micro-operations OR 0.5 ms per frame, RunContinuationsAsynchronously, clean dispose cancellation).
 /// </summary>
 public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 {
     private const int SnapshotIntervalMs = 50; // 20 Hz
     private const int MaxOpsPerFrame = 2;
     private const double MaxFrameBudgetMs = 0.5;
+    private static readonly TimeSpan MenuRegexTimeout = TimeSpan.FromMilliseconds(250);
 
     private static readonly string[] TrackedAddons =
     [
@@ -35,15 +35,14 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private readonly ICondition _condition;
     private readonly IGameGui _gameGui;
     private readonly IAddonLifecycle _addonLifecycle;
-    private readonly IPluginLog _log;
 
-    private readonly ConcurrentQueue<Action> _mainThreadQueue = new();
+    private readonly MainThreadMicroDispatcher _dispatcher = new();
     private readonly HashSet<string> _visibleAddons = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _addonLock = new();
 
     private GameStateSnapshot _latestSnapshot = GameStateSnapshot.Disconnected;
     private long _lastSnapshotTimestamp;
-    private bool _disposed;
+    private int _disposed;
 
     public ECommonsGameGateway(
         IClientState clientState,
@@ -51,8 +50,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         ITargetManager targetManager,
         ICondition condition,
         IGameGui gameGui,
-        IAddonLifecycle addonLifecycle,
-        IPluginLog log)
+        IAddonLifecycle addonLifecycle)
     {
         _clientState = clientState;
         _objectTable = objectTable;
@@ -60,7 +58,6 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         _condition = condition;
         _gameGui = gameGui;
         _addonLifecycle = addonLifecycle;
-        _log = log;
 
         foreach (var name in TrackedAddons)
         {
@@ -84,31 +81,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             PublishSnapshot();
         }
 
-        DrainMicroDispatchQueue();
+        _dispatcher.Drain(MaxOpsPerFrame, MaxFrameBudgetMs);
         return LatestSnapshot;
-    }
-
-    private void DrainMicroDispatchQueue()
-    {
-        if (_mainThreadQueue.IsEmpty) return;
-
-        var start = Stopwatch.GetTimestamp();
-        var executed = 0;
-        while (executed < MaxOpsPerFrame && _mainThreadQueue.TryDequeue(out var op))
-        {
-            try
-            {
-                op();
-            }
-            catch (Exception ex)
-            {
-                _log.Error(ex, "Unhandled exception inside AetherFlow main-thread micro-dispatch.");
-            }
-
-            executed++;
-            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= MaxFrameBudgetMs)
-                break;
-        }
     }
 
     private void PublishSnapshot()
@@ -175,39 +149,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     }
 
     private Task<T> DispatchAsync<T>(Func<T> mainThreadFunc, CancellationToken ct)
-    {
-        if (_disposed)
-            return Task.FromCanceled<T>(ct);
-
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationTokenRegistration reg = default;
-        if (ct.CanBeCanceled)
-        {
-            reg = ct.Register(static state => ((TaskCompletionSource<T>)state!).TrySetCanceled(), tcs);
-        }
-
-        _mainThreadQueue.Enqueue(() =>
-        {
-            try
-            {
-                if (ct.IsCancellationRequested || tcs.Task.IsCanceled)
-                    return;
-
-                var result = mainThreadFunc();
-                tcs.TrySetResult(result);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-            finally
-            {
-                reg.Dispose();
-            }
-        });
-
-        return tcs.Task;
-    }
+        => _dispatcher.DispatchAsync(mainThreadFunc, ct);
 
     public Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct)
         => DispatchAsync(() =>
@@ -227,7 +169,9 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 
             if (dismountFirst && _condition[ConditionFlag.Mounted])
             {
-                ActionManager.Instance()->UseAction(ActionType.GeneralAction, 23); // Dismount
+                var actionManager = ActionManager.Instance();
+                if (actionManager == null) return false;
+                actionManager->UseAction(ActionType.GeneralAction, 23); // Dismount
                 return false; // Retry loop will interact once dismounted
             }
 
@@ -292,14 +236,25 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 
         if (!string.IsNullOrWhiteSpace(pattern))
         {
-            var regex = new Regex(pattern, RegexOptions.IgnoreCase);
-            foreach (var entry in entries)
+            try
             {
-                if (regex.IsMatch(entry.Text))
+                var regex = new Regex(pattern, RegexOptions.IgnoreCase, MenuRegexTimeout);
+                foreach (var entry in entries)
                 {
-                    entry.Select();
-                    return new MenuSelectResult(true, entry.Text, entry.Index);
+                    if (regex.IsMatch(entry.Text))
+                    {
+                        entry.Select();
+                        return new MenuSelectResult(true, entry.Text, entry.Index);
+                    }
                 }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return new MenuSelectResult(false, Error: $"Menu pattern '{pattern}' timed out after {MenuRegexTimeout.TotalMilliseconds:0} ms.");
+            }
+            catch (ArgumentException ex)
+            {
+                return new MenuSelectResult(false, Error: $"Invalid menu regex '{pattern}': {ex.Message}");
             }
         }
 
@@ -433,12 +388,15 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 
     public void Dispose()
     {
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         foreach (var name in TrackedAddons)
         {
             _addonLifecycle.UnregisterListener(AddonEvent.PostSetup, name, OnAddonSetup);
             _addonLifecycle.UnregisterListener(AddonEvent.PreFinalize, name, OnAddonFinalize);
         }
-        while (_mainThreadQueue.TryDequeue(out _)) { }
+
+        _dispatcher.Dispose();
     }
 }
