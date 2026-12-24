@@ -78,7 +78,15 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
 
-        _hudWindow = new RunnerHudWindow(_config, _repository, _registry, _runner, _webBridge);
+        _hudWindow = new RunnerHudWindow(
+            _config,
+            _repository,
+            _registry,
+            _gateway,
+            _runner,
+            _webBridge,
+            _settingsBridge,
+            PluginInterface.UiBuilder);
         _windowSystem.AddWindow(_hudWindow);
 
         PluginInterface.UiBuilder.Draw += DrawUi;
