@@ -358,6 +358,70 @@ test('computeTidyLayout guarantees zero overlaps across 100 seeded random graphs
   }
 });
 
+test('computeTidyLayout wraps long linear chains into balanced multi-row bands with clean gutter routing', () => {
+  const nodes = [{ id: 'n_0', type: 'core.start', position: { x: 0, y: 0 } }];
+  const edges = [];
+  for (let i = 1; i < 13; i++) {
+    nodes.push({ id: `n_${i}`, type: 'core.log', position: { x: 0, y: 0 } });
+    edges.push({ id: `e_${i}`, fromNode: `n_${i - 1}`, fromPort: 'exec.out', toNode: `n_${i}`, toPort: 'exec.in' });
+  }
+  const dims = new Map(nodes.map(n => [n.id, { w: n.type === 'core.start' ? 210 : 284, h: 164 }]));
+  const measure = n => dims.get(n.id);
+
+  const pos = computeTidyLayout({ nodes, edges }, measure, { snapToGrid: true });
+  assert.equal(pos.size, 13);
+  assertZeroOverlaps(pos, dims, 24);
+
+  // 13 layers with default maxColumnsPerRow=5 wrap into 3 balanced rows: 5, 4, 4
+  const rowYs = Array.from(new Set(Array.from(pos.values()).map(p => p.y))).sort((a, b) => a - b);
+  assert.equal(rowYs.length, 3);
+
+  // Row 1 has n_0..n_4, Row 2 has n_5..n_8, Row 3 has n_9..n_12
+  assert.equal(pos.get('n_0').y, rowYs[0]);
+  assert.equal(pos.get('n_4').y, rowYs[0]);
+  assert.equal(pos.get('n_5').y, rowYs[1]);
+  assert.equal(pos.get('n_8').y, rowYs[1]);
+  assert.equal(pos.get('n_9').y, rowYs[2]);
+  assert.equal(pos.get('n_12').y, rowYs[2]);
+
+  // Bounded width (~5 columns wide instead of 13 columns wide)
+  const maxX = Math.max(...Array.from(pos.values()).map(p => p.x));
+  assert.ok(maxX < 2000, `Expected wrapped layout width < 2000px, got ${maxX}`);
+
+  // Row-wrap wire from n_4 (end of Row 1) to n_5 (start of Row 2) routes cleanly in the horizontal gutter
+  const laidOutWf = {
+    nodes: nodes.map(n => ({ ...n, position: pos.get(n.id) })),
+    edges
+  };
+  const p4 = pos.get('n_4');
+  const p5 = pos.get('n_5');
+  const geom = computeEdgeGeometry(
+    { x: p4.x + 284, y: p4.y + 140 },
+    { x: p5.x, y: p5.y + 140 },
+    edges[4],
+    laidOutWf,
+    { measureFn: measure }
+  );
+  assert.equal(geom.isLoopBack, false);
+  assert.ok(geom.my > p4.y + 164 && geom.my < p5.y, `Expected gutter Y in (${p4.y + 164}, ${p5.y}), got ${geom.my}`);
+});
+
+test('computeTidyLayout keeps short graphs on one row and respects custom maxColumnsPerRow', () => {
+  const nodes = [{ id: 'n_0', type: 'core.start', position: { x: 0, y: 0 } }];
+  const edges = [];
+  for (let i = 1; i < 5; i++) {
+    nodes.push({ id: `n_${i}`, type: 'core.log', position: { x: 0, y: 0 } });
+    edges.push({ id: `e_${i}`, fromNode: `n_${i - 1}`, fromPort: 'exec.out', toNode: `n_${i}`, toPort: 'exec.in' });
+  }
+  const measure = () => ({ w: 260, h: 150 });
+
+  const singleRow = computeTidyLayout({ nodes, edges }, measure);
+  assert.equal(new Set(Array.from(singleRow.values()).map(p => p.y)).size, 1);
+
+  const wrapped3 = computeTidyLayout({ nodes, edges }, measure, { maxColumnsPerRow: 3 });
+  assert.equal(new Set(Array.from(wrapped3.values()).map(p => p.y)).size, 2);
+});
+
 // --- Dashboard, validation, settings & slug helper tests ---
 
 test('slugifyWorkflowId creates safe slugs and fallbacks', () => {

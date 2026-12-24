@@ -439,6 +439,69 @@ export function isEdgePinnedAbove(edge, isLoopBack, floatLoopEdgesAboveNodes = t
   return Boolean(isLoopBack && floatLoopEdgesAboveNodes);
 }
 
+function getRowWrapChannelY(rawA, rawB, edge, workflow, measureFn) {
+  const nodes = (workflow && Array.isArray(workflow.nodes)) ? workflow.nodes : [];
+  if (nodes.length === 0 || !edge) return Math.round((rawA.y + rawB.y) / 2);
+
+  const srcNode = nodes.find(n => n.id === edge.fromNode);
+  const dstNode = nodes.find(n => n.id === edge.toNode);
+  if (!srcNode || !dstNode || !srcNode.position || !dstNode.position) {
+    return Math.round((rawA.y + rawB.y) / 2);
+  }
+
+  const dSrc = measureFn(srcNode);
+  const dDst = measureFn(dstNode);
+  const srcTop = srcNode.position.y;
+  const srcBottom = srcTop + dSrc.h;
+  const dstTop = dstNode.position.y;
+  const dstBottom = dstTop + dDst.h;
+
+  const spanMinX = Math.min(rawA.x, rawB.x) - 40;
+  const spanMaxX = Math.max(rawA.x, rawB.x) + 40;
+
+  if (dstTop > srcBottom + 16) {
+    let upperMaxBottom = srcBottom;
+    let lowerMinTop = dstTop;
+    for (const n of nodes) {
+      if (!n.position) continue;
+      const d = measureFn(n);
+      const nx0 = n.position.x;
+      const nx1 = nx0 + d.w;
+      if (nx1 < spanMinX || nx0 > spanMaxX) continue;
+      const nTop = n.position.y;
+      const nBottom = nTop + d.h;
+      if (nBottom <= dstTop && nBottom > upperMaxBottom) upperMaxBottom = nBottom;
+      if (nTop >= srcBottom && nTop < lowerMinTop) lowerMinTop = nTop;
+    }
+    if (lowerMinTop > upperMaxBottom + 12) {
+      return Math.round((upperMaxBottom + lowerMinTop) / 2);
+    }
+    return Math.round((srcBottom + dstTop) / 2);
+  }
+
+  if (srcTop > dstBottom + 16) {
+    let upperMaxBottom = dstBottom;
+    let lowerMinTop = srcTop;
+    for (const n of nodes) {
+      if (!n.position) continue;
+      const d = measureFn(n);
+      const nx0 = n.position.x;
+      const nx1 = nx0 + d.w;
+      if (nx1 < spanMinX || nx0 > spanMaxX) continue;
+      const nTop = n.position.y;
+      const nBottom = nTop + d.h;
+      if (nBottom <= srcTop && nBottom > upperMaxBottom) upperMaxBottom = nBottom;
+      if (nTop >= dstBottom && nTop < lowerMinTop) lowerMinTop = nTop;
+    }
+    if (lowerMinTop > upperMaxBottom + 12) {
+      return Math.round((upperMaxBottom + lowerMinTop) / 2);
+    }
+    return Math.round((dstBottom + srcTop) / 2);
+  }
+
+  return Math.round((rawA.y + rawB.y) / 2);
+}
+
 /**
  * Compute SVG path `d` and midpoint/bend-handle coordinates `(hx, hy, mx, my)` for any wire.
  */
@@ -512,7 +575,7 @@ export function computeEdgeGeometry(rawA, rawB, edge, workflow, options = {}) {
       const padX = 24;
       const x1 = a.x + padX;
       const x2 = b.x - padX;
-      const channelY = bend ? bend.y : Math.round((a.y + b.y) / 2);
+      const channelY = bend ? bend.y : getRowWrapChannelY(rawA, rawB, edge, workflow, measureFn);
       const pts = [
         { x: a.x, y: a.y },
         { x: x1, y: a.y },
@@ -570,7 +633,7 @@ export function computeEdgeGeometry(rawA, rawB, edge, workflow, options = {}) {
   }
 
   if (isHorizReversed) {
-    const midY = (a.y + b.y) / 2;
+    const midY = getRowWrapChannelY(rawA, rawB, edge, workflow, measureFn);
     const padX = 36;
     const pts = [
       { x: a.x, y: a.y },
@@ -595,8 +658,31 @@ export function computeEdgeGeometry(rawA, rawB, edge, workflow, options = {}) {
 }
 
 /**
- * Collision-free, height-aware Sugiyama-inspired layered Tidy layout.
- * Guarantees zero 2D AABB overlaps even when snapToGrid is enabled.
+ * Partition an ordered list of layer keys into balanced horizontal row bands
+ * so long workflows wrap cleanly onto multiple lines instead of one giant strip.
+ */
+function partitionColumnBands(colKeys, maxColumnsPerRow) {
+  if (colKeys.length === 0) return [];
+  const cap = Math.max(2, Math.floor(maxColumnsPerRow || 5));
+  if (colKeys.length <= cap) return [colKeys];
+
+  const bandCount = Math.ceil(colKeys.length / cap);
+  const baseSize = Math.floor(colKeys.length / bandCount);
+  const remainder = colKeys.length % bandCount;
+  const bands = [];
+  let offset = 0;
+  for (let b = 0; b < bandCount; b++) {
+    const size = baseSize + (b < remainder ? 1 : 0);
+    bands.push(colKeys.slice(offset, offset + size));
+    offset += size;
+  }
+  return bands;
+}
+
+/**
+ * Collision-free, height-aware multi-row Sugiyama-inspired layered Tidy layout.
+ * Wraps long workflows into balanced horizontal lines with clean inter-row wire gutters,
+ * and guarantees zero 2D AABB overlaps even when snapToGrid is enabled.
  */
 export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, options = {}) {
   const nodes = (workflow && Array.isArray(workflow.nodes)) ? workflow.nodes : [];
@@ -604,6 +690,9 @@ export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, opti
   if (nodes.length === 0) return new Map();
 
   const snap = Boolean(options.snapToGrid);
+  const maxColsPerRow = Number.isFinite(options.maxColumnsPerRow) && options.maxColumnsPerRow >= 2
+    ? Math.floor(options.maxColumnsPerRow)
+    : 5;
   const nodeMap = new Map(nodes.map(n => [n.id, n]));
   const dims = new Map(nodes.map(n => [n.id, measureFn(n)]));
 
@@ -686,57 +775,71 @@ export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, opti
     list.forEach((n, idx) => rowOrderIndex.set(n.id, idx));
   }
 
-  const H_GAP = 108;
+  const H_GAP = 104;
   const V_GAP = 64;
-  const colX = new Map();
-  let cursorX = 56;
-  for (const colIdx of sortedColKeys) {
-    colX.set(colIdx, cursorX);
-    let maxW = 0;
-    for (const n of cols.get(colIdx)) maxW = Math.max(maxW, dims.get(n.id).w);
-    cursorX += maxW + H_GAP;
-  }
-
+  const BAND_GAP = 104;
+  const START_X = 56;
   const positions = new Map();
-  const colTotalHeights = new Map();
-  let tallestColH = 0;
-  for (const colIdx of sortedColKeys) {
-    const list = cols.get(colIdx);
-    const totalH = list.reduce((acc, n) => acc + dims.get(n.id).h, 0) + Math.max(0, list.length - 1) * V_GAP;
-    colTotalHeights.set(colIdx, totalH);
-    tallestColH = Math.max(tallestColH, totalH);
-  }
+
+  const layoutBucketInBands = (bucketMap, colKeys, initialTop) => {
+    if (colKeys.length === 0) return initialTop;
+    const bands = partitionColumnBands(colKeys, maxColsPerRow);
+
+    // Align relative column slots (0..colsInBand-1) across bands for a crisp multi-line grid.
+    const maxSlots = bands.reduce((acc, b) => Math.max(acc, b.length), 0);
+    const slotMaxW = new Array(maxSlots).fill(0);
+    for (const band of bands) {
+      for (let s = 0; s < band.length; s++) {
+        for (const n of bucketMap.get(band[s])) {
+          slotMaxW[s] = Math.max(slotMaxW[s], dims.get(n.id).w);
+        }
+      }
+    }
+
+    const slotX = new Array(maxSlots).fill(START_X);
+    let cursorX = START_X;
+    for (let s = 0; s < maxSlots; s++) {
+      slotX[s] = cursorX;
+      cursorX += slotMaxW[s] + H_GAP;
+    }
+
+    let bandTop = initialTop;
+    for (const band of bands) {
+      let bandTallestH = 0;
+      const colHeights = new Map();
+      for (const colIdx of band) {
+        const list = bucketMap.get(colIdx);
+        const totalH = list.reduce((acc, n) => acc + dims.get(n.id).h, 0) + Math.max(0, list.length - 1) * V_GAP;
+        colHeights.set(colIdx, totalH);
+        bandTallestH = Math.max(bandTallestH, totalH);
+      }
+
+      let bandBottom = bandTop;
+      for (let s = 0; s < band.length; s++) {
+        const colIdx = band[s];
+        const list = bucketMap.get(colIdx);
+        const totalH = colHeights.get(colIdx);
+        let cursorY = bandTop + Math.round((bandTallestH - totalH) * (list.length === 1 ? 0.35 : 0.18));
+        for (const n of list) {
+          const d = dims.get(n.id);
+          positions.set(n.id, { x: Math.round(slotX[s]), y: Math.round(cursorY) });
+          cursorY += d.h + V_GAP;
+          bandBottom = Math.max(bandBottom, cursorY - V_GAP);
+        }
+      }
+
+      bandTop = Math.round(bandBottom + BAND_GAP);
+    }
+
+    return bandTop - BAND_GAP;
+  };
 
   const BASE_TOP = 90;
-  let maxGraphBottom = BASE_TOP;
-  for (const colIdx of sortedColKeys) {
-    const list = cols.get(colIdx);
-    const totalH = colTotalHeights.get(colIdx);
-    let cursorY = BASE_TOP + Math.round((tallestColH - totalH) * (list.length === 1 ? 0.35 : 0.18));
-    for (const n of list) {
-      const d = dims.get(n.id);
-      positions.set(n.id, { x: Math.round(colX.get(colIdx)), y: Math.round(cursorY) });
-      cursorY += d.h + V_GAP;
-      maxGraphBottom = Math.max(maxGraphBottom, cursorY);
-    }
-  }
+  const maxGraphBottom = layoutBucketInBands(cols, sortedColKeys, BASE_TOP);
 
   if (orphanCols.size > 0) {
     const orphanKeys = Array.from(orphanCols.keys()).sort((a, b) => a - b);
-    let ox = 56;
-    const baseOrphanY = Math.round(maxGraphBottom + 36);
-    for (const cKey of orphanKeys) {
-      const list = orphanCols.get(cKey);
-      let oy = baseOrphanY;
-      let maxW = 0;
-      for (const n of list) {
-        const d = dims.get(n.id);
-        positions.set(n.id, { x: ox, y: oy });
-        oy += d.h + V_GAP;
-        maxW = Math.max(maxW, d.w);
-      }
-      ox += maxW + H_GAP;
-    }
+    layoutBucketInBands(orphanCols, orphanKeys, Math.round(maxGraphBottom + BAND_GAP));
   }
 
   if (snap) {
