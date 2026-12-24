@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Nodes;
 
@@ -54,8 +54,9 @@ public sealed class WebUiContractTests
 
         // Local embedded SVG favicon prevents browser 404 /favicon.ico errors under strict CSP
         Assert.Contains("rel=\"icon\"", html, StringComparison.Ordinal);
-        Assert.Contains("href=\"/favicon.svg\"", html, StringComparison.Ordinal);
-        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "favicon.svg")));
+        Assert.Contains("href=\"/icon.png\"", html, StringComparison.Ordinal);
+        Assert.Contains("src=\"/icon.png\"", html, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "icon.png")));
     }
 
     [Fact]

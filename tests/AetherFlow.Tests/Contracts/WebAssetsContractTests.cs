@@ -11,7 +11,8 @@ public sealed class WebAssetsContractTests
         "styles.css",
         "app.js",
         "graph-store.js",
-        "node-catalog.js"
+        "node-catalog.js",
+        "icon.png"
     ];
 
     [Fact]
@@ -52,7 +53,26 @@ public sealed class WebAssetsContractTests
             Assert.True(File.Exists(Path.Combine(webDir, rel)), $"index.html references missing stylesheet '{rel}'.");
         }
 
+        var imgMatches = Regex.Matches(html, @"<img\b[^>]*\bsrc\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(imgMatches);
+        foreach (Match m in imgMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"index.html references missing image '{rel}'.");
+        }
+
         Assert.Contains(@"<script type=""module"" src=""/app.js"">", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedWebIconMatchesPluginIconAndHasPngContentType()
+    {
+        var repoIcon = File.ReadAllBytes(RepoPaths.PathFromRoot("images", "icon.png"));
+        var webIcon = File.ReadAllBytes(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "icon.png"));
+        Assert.Equal(repoIcon, webIcon);
+
+        var pluginCs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+        Assert.Contains("\".png\" => \"image/png\"", pluginCs, StringComparison.Ordinal);
     }
 
     [Fact]
