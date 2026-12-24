@@ -56,9 +56,11 @@ public sealed class SessionLogFile : IDisposable
                 AutoFlush = false
             };
 
+            // Use Wait mode with non-blocking TryWrite so TryWrite returns false immediately on full,
+            // allowing DroppedCount to accurately track every dropped line without ever blocking callers.
             _channel = Channel.CreateBounded<string>(new BoundedChannelOptions(Math.Max(1, capacity))
             {
-                FullMode = BoundedChannelFullMode.DropWrite,
+                FullMode = BoundedChannelFullMode.Wait,
                 SingleReader = true,
                 SingleWriter = false
             });
@@ -90,7 +92,7 @@ public sealed class SessionLogFile : IDisposable
             return;
 
         var line = FormatLine(_time.GetUtcNow(), level, category, message);
-        if (!_channel.Writer.TryWrite(line))
+        if (!_channel.Writer.TryWrite(line) && Volatile.Read(ref _disposed) == 0)
             Interlocked.Increment(ref _droppedCount);
     }
 

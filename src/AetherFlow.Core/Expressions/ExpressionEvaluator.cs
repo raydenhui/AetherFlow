@@ -311,7 +311,30 @@ public sealed class ExpressionEvaluator
 
                 if (char.IsDigit(c))
                 {
-                    while (_pos < src.Length && (char.IsDigit(src[_pos]) || src[_pos] == '.')) _pos++;
+                    while (_pos < src.Length)
+                    {
+                        var ch = src[_pos];
+                        if (char.IsDigit(ch))
+                        {
+                            _pos++;
+                            continue;
+                        }
+
+                        if (ch == '.')
+                        {
+                            // Do not consume '.' into a number when it introduces a property identifier
+                            // (e.g. $vars.items.0.qty), while still keeping malformed numbers like 12. or 1.2.3.
+                            var nextChar = _pos + 1 < src.Length ? src[_pos + 1] : '\0';
+                            if (char.IsLetter(nextChar) || nextChar is '_' or '$')
+                                break;
+
+                            _pos++;
+                            continue;
+                        }
+
+                        break;
+                    }
+
                     tokens.Add(new Token(TokenKind.Number, src[start.._pos], start));
                     continue;
                 }
@@ -973,9 +996,19 @@ public sealed class ExpressionEvaluator
                             {
                                 steps.Add(new PathStep(Consume().Text, null));
                             }
-                            else if (Current.Kind == TokenKind.Number && !Current.Text.Contains('.'))
+                            else if (Current.Kind == TokenKind.Number)
                             {
-                                steps.Add(new PathStep(Consume().Text, null));
+                                var numTok = Consume();
+                                var parts = numTok.Text.Split('.');
+                                if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
+                                {
+                                    foreach (var part in parts)
+                                        steps.Add(new PathStep(part, null));
+                                }
+                                else
+                                {
+                                    throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
+                                }
                             }
                             else
                             {
