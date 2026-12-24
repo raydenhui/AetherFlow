@@ -82,6 +82,33 @@ public sealed class LocalWebBridgeTests : IDisposable
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None);
     }
 
+    [Fact]
+    public async Task ServesNodeCatalogModuleWithJavaScriptContentTypeAndStrictCsp()
+    {
+        var gw = new FakeGameGateway();
+        var repo = new WorkflowRepository(_tempDir);
+        repo.EnsureStarterWorkflow();
+        var registry = new BuiltInNodeRegistry();
+        using var runner = new WorkflowRunner(registry, gw);
+
+        var catalogBytes = File.ReadAllBytes(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "node-catalog.js"));
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, path =>
+            path == "node-catalog.js" ? (catalogBytes, "application/javascript; charset=utf-8") : null);
+
+        bridge.Start(preferredPort: 0);
+
+        using var http = new HttpClient();
+        using var resp = await http.GetAsync($"http://127.0.0.1:{bridge.BoundPort}/node-catalog.js");
+        Assert.Equal(System.Net.HttpStatusCode.OK, resp.StatusCode);
+        Assert.Equal("application/javascript", resp.Content.Headers.ContentType?.MediaType);
+        Assert.True(resp.Headers.TryGetValues("Content-Security-Policy", out var cspValues));
+        Assert.Contains("default-src 'self'", string.Join(" ", cspValues), StringComparison.Ordinal);
+
+        var body = await resp.Content.ReadAsStringAsync();
+        Assert.Contains("export function groupNodeCatalog", body, StringComparison.Ordinal);
+        Assert.Contains("export function buildSampleNodeId", body, StringComparison.Ordinal);
+    }
+
     private static async Task<string> ReceiveTextAsync(ClientWebSocket ws)
     {
         var buf = new byte[16 * 1024];

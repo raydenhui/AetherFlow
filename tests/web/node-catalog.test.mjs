@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  EXPRESSION_FUNCTIONS,
+  NODE_GUIDE_META,
+  buildNodeCatalogItem,
+  buildNodeExampleSnippet,
+  buildSampleNodeId,
+  filterExpressionFunctions,
+  getCategoryAppearance,
+  groupNodeCatalog
+} from '../../src/AetherFlow.Plugin/Resources/Web/node-catalog.js';
+
+const SAMPLE_SCHEMAS = [
+  {
+    typeId: 'core.start',
+    displayName: 'Start',
+    category: 'Control Flow',
+    description: 'Entry point for the workflow.',
+    accentColor: '#22c55e',
+    execInputs: [],
+    execOutputs: [{ id: 'exec.out', label: 'Out' }],
+    parameters: []
+  },
+  {
+    typeId: 'game.interactNpc',
+    displayName: 'Interact NPC',
+    category: 'NPC & UI',
+    description: 'Targets and interacts with the nearest matching NPC by DataId.',
+    accentColor: '#ec4899',
+    execInputs: [{ id: 'exec.in', label: 'In' }],
+    execOutputs: [
+      { id: 'exec.out', label: 'Out' },
+      { id: 'exec.error', label: 'OnError' }
+    ],
+    parameters: [
+      { key: 'dataId', label: 'NPC DataId', fieldType: 'npcPicker', defaultValue: 0, allowExpression: true, description: 'Stable NPC DataId.' },
+      { key: 'settleMs', label: 'Settle (ms)', fieldType: 'int', defaultValue: 250, allowExpression: true }
+    ]
+  },
+  {
+    typeId: 'core.setVariable',
+    displayName: 'Set Variable',
+    category: 'State & Data',
+    description: 'Evaluates an expression and stores the result.',
+    accentColor: '#f59e0b',
+    execInputs: [{ id: 'exec.in', label: 'In' }],
+    execOutputs: [
+      { id: 'exec.out', label: 'Out' },
+      { id: 'exec.error', label: 'OnError' }
+    ],
+    parameters: [
+      { key: 'name', label: 'Variable Name', fieldType: 'string', defaultValue: 'counter', allowExpression: false },
+      { key: 'expression', label: 'Value Expression', fieldType: 'expression', defaultValue: 'vars.counter + 1', allowExpression: true }
+    ]
+  },
+  {
+    typeId: 'vnav.pathfindTo',
+    displayName: 'Pathfind To Point',
+    category: 'Movement & Travel',
+    description: 'Walks or flies to target coordinates via vnavmesh IPC.',
+    accentColor: '#06b6d4',
+    execInputs: [{ id: 'exec.in', label: 'In' }],
+    execOutputs: [
+      { id: 'exec.out', label: 'Arrived' },
+      { id: 'exec.error', label: 'OnError' }
+    ],
+    parameters: [
+      { key: 'x', label: 'X', fieldType: 'float', defaultValue: 0, allowExpression: true },
+      { key: 'fly', label: 'Fly', fieldType: 'bool', defaultValue: true, allowExpression: true }
+    ]
+  },
+  {
+    typeId: 'alpha.customOp',
+    displayName: 'Alpha Custom Op',
+    category: 'Alpha Pack',
+    description: 'Third-party addon node with no curated metadata.',
+    execInputs: [{ id: 'exec.in', label: 'In' }],
+    execOutputs: [{ id: 'exec.out', label: 'Out' }],
+    parameters: [
+      {
+        key: 'mode',
+        label: 'Mode',
+        fieldType: 'select',
+        defaultValue: 'fast',
+        allowExpression: false,
+        options: [{ value: 'fast', label: 'Fast' }, { value: 'safe', label: 'Safe' }]
+      }
+    ]
+  }
+];
+
+function createRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+test('buildNodeCatalogItem enriches built-in nodes and supports arbitrary future pack nodes', () => {
+  const npc = buildNodeCatalogItem(SAMPLE_SCHEMAS[1]);
+  assert.equal(npc.typeId, 'game.interactNpc');
+  assert.equal(npc.isBuiltIn, true);
+  assert.equal(npc.canAddToCanvas, true);
+  assert.equal(npc.packPrefix, 'game');
+  assert.ok(npc.outputs.length >= 2);
+  assert.ok(npc.errors.includes('NPC_INTERACT_FAILED'));
+  assert.equal(npc.parameters[0].exprMode, 'template');
+
+  const setVar = buildNodeCatalogItem(SAMPLE_SCHEMAS[2]);
+  assert.equal(setVar.parameters[0].exprMode, 'fixed');
+  assert.equal(setVar.parameters[1].exprMode, 'raw');
+
+  const future = buildNodeCatalogItem(SAMPLE_SCHEMAS[4]);
+  assert.equal(future.isBuiltIn, false);
+  assert.equal(future.category, 'Alpha Pack');
+  assert.equal(future.packPrefix, 'alpha');
+  assert.equal(future.parameters[0].exprMode, 'fixed');
+  assert.equal(future.parameters[0].typeLabel, 'Select (fast | safe)');
+  assert.deepEqual(future.exampleConfig, { mode: 'fast' });
+
+  const start = buildNodeCatalogItem(SAMPLE_SCHEMAS[0]);
+  assert.equal(start.canAddToCanvas, false);
+
+  assert.equal(buildNodeCatalogItem(null), null);
+  assert.equal(buildNodeCatalogItem({}), null);
+  assert.equal(buildNodeCatalogItem({ typeId: '   ' }), null);
+});
+
+test('groupNodeCatalog preserves built-in category order and sorts future categories alphabetically', () => {
+  const res = groupNodeCatalog(SAMPLE_SCHEMAS);
+  assert.equal(res.totalCount, 5);
+  assert.equal(res.filteredCount, 5);
+  assert.deepEqual(
+    res.groups.map((g) => g.name),
+    ['Control Flow', 'State & Data', 'NPC & UI', 'Alpha Pack', 'Movement & Travel']
+  );
+  assert.deepEqual(
+    res.categories.map((c) => `${c.id}:${c.count}`),
+    ['all:5', 'Control Flow:1', 'State & Data:1', 'NPC & UI:1', 'Alpha Pack:1', 'Movement & Travel:1']
+  );
+});
+
+test('groupNodeCatalog supports includeStart=false, category filtering, search, and deduplication', () => {
+  const withDupes = [...SAMPLE_SCHEMAS, SAMPLE_SCHEMAS[1], null, { typeId: '' }];
+  const paletteRes = groupNodeCatalog(withDupes, { includeStart: false });
+  assert.equal(paletteRes.totalCount, 4);
+  assert.ok(!paletteRes.groups.some((g) => g.items.some((i) => i.typeId === 'core.start')));
+
+  const byCat = groupNodeCatalog(withDupes, { category: 'NPC & UI' });
+  assert.equal(byCat.filteredCount, 1);
+  assert.equal(byCat.totalCount, 5);
+  assert.equal(byCat.groups.length, 1);
+  assert.equal(byCat.groups[0].name, 'NPC & UI');
+
+  // Search matches error code inside supplemental metadata
+  const byErr = groupNodeCatalog(withDupes, { search: 'NPC_INTERACT_FAILED' });
+  assert.equal(byErr.filteredCount, 1);
+  assert.equal(byErr.groups[0].items[0].typeId, 'game.interactNpc');
+
+  // Search matches parameter key on future pack node
+  const byParam = groupNodeCatalog(withDupes, { search: 'vnavmesh' });
+  assert.equal(byParam.filteredCount, 1);
+  assert.equal(byParam.groups[0].items[0].typeId, 'vnav.pathfindTo');
+
+  // Empty / malformed inputs never throw
+  const empty = groupNodeCatalog(null, { search: 'anything', category: 'Missing' });
+  assert.equal(empty.totalCount, 0);
+  assert.equal(empty.filteredCount, 0);
+  assert.deepEqual(empty.groups, []);
+  assert.deepEqual(empty.categories, [{ id: 'all', name: 'All', count: 0, accent: null }]);
+});
+
+test('getCategoryAppearance is deterministic for arbitrary future categories and handles blanks and invalid accents', () => {
+  const a1 = getCategoryAppearance('Fishing Automation');
+  const a2 = getCategoryAppearance('Fishing Automation');
+  assert.deepEqual(a1, a2);
+  assert.match(a1.accent, /^#[0-9a-f]{6}$/i);
+
+  const blank = getCategoryAppearance('   ');
+  assert.equal(blank.name, 'Other');
+
+  const badAccent = getCategoryAppearance('Alpha Pack', 'not-a-hex; color:red');
+  assert.match(badAccent.accent, /^#[0-9a-f]{6}$/i);
+
+  const badItem = buildNodeCatalogItem({ typeId: 'alpha.bad', displayName: 'Bad', category: 'Alpha Pack', accentColor: 'javascript:alert(1)' });
+  assert.match(badItem.accentColor, /^#[0-9a-f]{6}$/i);
+});
+
+test('filterExpressionFunctions returns all 20 functions and filters cleanly', () => {
+  assert.equal(EXPRESSION_FUNCTIONS.length, 20);
+  assert.equal(filterExpressionFunctions('').length, 20);
+  assert.equal(filterExpressionFunctions(null).length, 20);
+
+  const micro = filterExpressionFunctions('micro-dispatched');
+  assert.equal(micro.length, 1);
+  assert.equal(micro[0].name, 'itemCount');
+
+  const none = filterExpressionFunctions('nonexistent_xyz_fn');
+  assert.deepEqual(none, []);
+});
+
+test('buildSampleNodeId produces valid expression-safe identifiers for built-in, multi-dot, no-dot, and special-char IDs', () => {
+  assert.equal(buildSampleNodeId('game.interactNpc'), 'n_interactnpc');
+  assert.equal(buildSampleNodeId('pack.v2.walkTo'), 'n_v2_walkto');
+  assert.equal(buildSampleNodeId('pack-1.weird-op!'), 'n_weirdop');
+  assert.equal(buildSampleNodeId('customNode'), 'n_customnode');
+  assert.equal(buildSampleNodeId('pack.---!'), 'n_node');
+  assert.equal(buildSampleNodeId(''), 'n_node');
+  assert.equal(buildSampleNodeId(null), 'n_node');
+});
+
+test('buildNodeExampleSnippet outputs valid JSON for built-in and custom nodes', () => {
+  const npc = buildNodeCatalogItem(SAMPLE_SCHEMAS[1]);
+  const parsedNpc = JSON.parse(buildNodeExampleSnippet(npc));
+  assert.equal(parsedNpc.id, buildSampleNodeId(npc.typeId));
+  assert.equal(parsedNpc.type, 'game.interactNpc');
+  assert.equal(parsedNpc.config.expectedAddon, 'SelectString');
+
+  const custom = buildNodeCatalogItem({
+    typeId: 'pack-1.weird-op!',
+    displayName: 'Weird Op',
+    category: 'Experimental',
+    parameters: [{ key: 'limit', fieldType: 'int', defaultValue: 42 }]
+  });
+  const parsedCustom = JSON.parse(buildNodeExampleSnippet(custom));
+  assert.equal(parsedCustom.id, buildSampleNodeId(custom.typeId));
+  assert.equal(parsedCustom.id, 'n_weirdop');
+  assert.equal(parsedCustom.config.limit, 42);
+  assert.equal(buildNodeExampleSnippet(null), '{}');
+});
+
+test('100 seeded multi-pack node catalogs satisfy grouping, count, uniqueness, and JSON invariants', () => {
+  const rng = createRng(20261224);
+  const poolCategories = [
+    'Control Flow',
+    'State & Data',
+    'NPC & UI',
+    'Movement & Travel',
+    'Crafting & Gathering',
+    'Retainers',
+    'Marketboard',
+    'Community JS',
+    ''
+  ];
+
+  for (let trial = 0; trial < 100; trial++) {
+    const count = 1 + Math.floor(rng() * 45);
+    const schemas = [];
+    for (let i = 0; i < count; i++) {
+      const cat = poolCategories[Math.floor(rng() * poolCategories.length)];
+      const pack = ['core', 'game', 'vnav', 'craft', 'ipc'][Math.floor(rng() * 5)];
+      const idNum = Math.floor(rng() * 30);
+      schemas.push({
+        typeId: `${pack}.node_${idNum}`,
+        displayName: `Node ${idNum}`,
+        category: cat,
+        description: `Generated node ${idNum} in ${cat || 'default'}.`,
+        execInputs: [{ id: 'exec.in', label: 'In' }],
+        execOutputs: [{ id: 'exec.out', label: 'Out' }],
+        parameters: [
+          { key: 'val', label: 'Val', fieldType: 'int', defaultValue: i, allowExpression: true }
+        ]
+      });
+    }
+
+    const filterCat = rng() < 0.35 ? poolCategories[Math.floor(rng() * 6)] : 'all';
+    const search = rng() < 0.35 ? 'node_1' : '';
+    const res = groupNodeCatalog(schemas, { category: filterCat, search });
+
+    const seen = new Set();
+    let sum = 0;
+    for (const grp of res.groups) {
+      assert.equal(grp.count, grp.items.length);
+      sum += grp.items.length;
+      for (const item of grp.items) {
+        assert.ok(!seen.has(item.typeId), `Duplicate typeId ${item.typeId}`);
+        seen.add(item.typeId);
+        assert.ok(item.displayName.length > 0);
+        assert.ok(item.shortDesc.length > 0);
+        assert.ok(item.category.length > 0);
+        assert.ok(item.accentColor.length > 0);
+        assert.doesNotThrow(() => JSON.parse(buildNodeExampleSnippet(item)));
+      }
+    }
+
+    assert.equal(sum, res.filteredCount);
+    assert.ok(res.filteredCount <= res.totalCount);
+    assert.equal(res.categories[0].id, 'all');
+    assert.equal(res.categories[0].count, res.totalCount);
+  }
+});
+
+test('NODE_GUIDE_META covers all 16 built-in node IDs with concise shortDesc', () => {
+  const keys = Object.keys(NODE_GUIDE_META);
+  assert.equal(keys.length, 16);
+  for (const key of keys) {
+    const meta = NODE_GUIDE_META[key];
+    assert.ok(meta.shortDesc && meta.shortDesc.length <= 80, `shortDesc for ${key} should stay concise`);
+    assert.ok(Array.isArray(meta.outputs));
+    assert.ok(Array.isArray(meta.errors));
+  }
+});

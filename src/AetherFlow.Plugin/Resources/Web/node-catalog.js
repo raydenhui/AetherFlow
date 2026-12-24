@@ -1,0 +1,626 @@
+/**
+ * Pure, zero-dependency ES module for grouping, filtering, and enriching the
+ * AetherFlow node catalog and built-in expression reference.
+ *
+ * Designed to scale dynamically as future Tier 1/2/3 node packs register new
+ * categories and nodes over `registry.getNodeSchemas` / `registry.changed`.
+ * Zero DOM or browser global references so it runs in both browsers and `node --test`.
+ */
+
+const BUILTIN_CATEGORY_ORDER = ['Control Flow', 'State & Data', 'NPC & UI'];
+
+const KNOWN_CATEGORY_META = {
+  'Control Flow': {
+    accent: '#8b5cf6',
+    tagline: 'Branching, loops, timing, and sub-workflows',
+    icon: 'flow'
+  },
+  'State & Data': {
+    accent: '#f59e0b',
+    tagline: 'Variables and structured console logging',
+    icon: 'data'
+  },
+  'NPC & UI': {
+    accent: '#ec4899',
+    tagline: 'Safe FFXIV NPC, menu, leve, and addon actions',
+    icon: 'game'
+  }
+};
+
+const FALLBACK_CATEGORY_PALETTE = [
+  '#06b6d4',
+  '#10b981',
+  '#6366f1',
+  '#f97316',
+  '#14b8a6',
+  '#a855f7',
+  '#3b82f6',
+  '#ef4444'
+];
+
+/**
+ * Concise supplemental documentation metadata for the 16 built-in MVP nodes.
+ * Displayed progressively inside the Node Detail drawer rather than cluttering cards.
+ */
+export const NODE_GUIDE_META = {
+  'core.start': {
+    shortDesc: 'Single entry point that begins a workflow run.',
+    tip: 'Every runnable graph needs exactly one Start node.',
+    portNotes: {
+      'exec.out': 'Fires immediately when the workflow begins.'
+    },
+    outputs: [
+      { key: 'startedAtUtc', type: 'string', desc: 'ISO-8601 UTC run start time.' }
+    ],
+    errors: [],
+    exampleConfig: {}
+  },
+  'core.if': {
+    shortDesc: 'Routes to True or False using an off-thread expression.',
+    tip: 'Put lock-free checks before itemCount() so && short-circuits cleanly.',
+    portNotes: {
+      'exec.in': 'Enters the conditional check.',
+      'exec.true': 'Taken when condition evaluates to true.',
+      'exec.false': 'Taken when condition evaluates to false.',
+      'exec.error': 'Taken if expression evaluation faults.'
+    },
+    outputs: [
+      { key: 'result', type: 'bool', desc: 'Evaluated boolean outcome.' }
+    ],
+    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { condition: 'leveAllowances() > 0 && itemCount(vars.itemId, true) >= 3' }
+  },
+  'core.while': {
+    shortDesc: 'Repeats while true, guarded by a maxIterations cap.',
+    tip: 'Bind maxIterations to {{ vars.maxLoops }} to adjust limits from the in-game HUD.',
+    portNotes: {
+      'exec.in': 'Connect initial entry and the end of the loop body here.',
+      'exec.body': 'Runs one iteration while true and under cap.',
+      'exec.done': 'Exits when false or maxIterations is reached.',
+      'exec.error': 'Taken if condition evaluation faults.'
+    },
+    outputs: [
+      { key: 'iteration', type: 'int', desc: 'Current 1-based iteration (on Body).' },
+      { key: 'passed', type: 'bool', desc: 'True when entering Body.' },
+      { key: 'iterations', type: 'int', desc: 'Total completed iterations (on Done).' },
+      { key: 'stoppedByCap', type: 'bool', desc: 'True if stopped by maxIterations (on Done).' }
+    ],
+    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { condition: 'leveAllowances() >= 1', maxIterations: 50 }
+  },
+  'core.for': {
+    shortDesc: 'Iterates a numeric range and updates an index variable.',
+    tip: 'Step must be greater than 0. Loop exits when index >= to.',
+    portNotes: {
+      'exec.in': 'Connect initial entry and the loop return wire here.',
+      'exec.body': 'Runs while current index < to.',
+      'exec.done': 'Runs once the range finishes.',
+      'exec.error': 'Runs on invalid step (<= 0).'
+    },
+    outputs: [
+      { key: 'index', type: 'int', desc: 'Current numeric index (on Body).' },
+      { key: 'iteration', type: 'int', desc: '1-based count (on Body).' },
+      { key: 'iterations', type: 'int', desc: 'Total completed iterations (on Done).' }
+    ],
+    errors: ['INVALID_STEP', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { from: 0, to: 5, step: 1, indexVar: 'i' }
+  },
+  'core.delay': {
+    shortDesc: 'Pauses off-thread for a fixed duration (0–600,000 ms).',
+    tip: 'Raise node timeoutMs above durationMs for waits longer than 10s.',
+    portNotes: {
+      'exec.in': 'Starts the off-thread timer.',
+      'exec.out': 'Fires after durationMs elapses.'
+    },
+    outputs: [
+      { key: 'waitedMs', type: 'int', desc: 'Actual clamped duration waited.' }
+    ],
+    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { durationMs: 300 }
+  },
+  'core.waitUntil': {
+    shortDesc: 'Polls a condition off-thread until it turns true.',
+    tip: 'Pair with Resilience timeoutMs so a missed state never hangs.',
+    portNotes: {
+      'exec.in': 'Starts polling against the lock-free snapshot.',
+      'exec.out': 'Fires as soon as condition returns true.',
+      'exec.error': 'Fires on TIMEOUT or expression error.'
+    },
+    outputs: [
+      { key: 'polls', type: 'int', desc: 'Number of poll checks performed.' }
+    ],
+    errors: ['TIMEOUT', 'EXPRESSION_ERROR'],
+    exampleConfig: { condition: '!isOccupied() && !isBetweenAreas()', pollIntervalMs: 100 }
+  },
+  'core.subWorkflow': {
+    shortDesc: 'Calls another workflow with isolated scope and bindings.',
+    tip: 'Use comma-separated key=value pairs or JSON objects for bindings.',
+    portNotes: {
+      'exec.in': 'Invokes the target child workflow.',
+      'exec.out': 'Fires after child finishes and outputs copy back.',
+      'exec.error': 'Fires on missing ID, bad bindings, or child fault.'
+    },
+    outputs: [
+      { key: 'workflowId', type: 'string', desc: 'Invoked child workflow ID.' }
+    ],
+    errors: [
+      'INVALID_SUBWORKFLOW',
+      'INVALID_INPUT_BINDINGS',
+      'INVALID_OUTPUT_BINDINGS',
+      'SUBWORKFLOW_NOT_FOUND',
+      'SUBWORKFLOW_INVALID',
+      'CALL_DEPTH_EXCEEDED',
+      'SUBWORKFLOW_RESOLVER_MISSING',
+      'TIMEOUT'
+    ],
+    exampleConfig: {
+      workflowId: 'accept-single-leve',
+      inputBindings: 'npcDataId=vars.npcDataId',
+      outputBindings: 'doneCount=completed'
+    }
+  },
+  'core.setVariable': {
+    shortDesc: 'Evaluates an expression and writes to vars.<name>.',
+    tip: 'Declare defaults in the Variables tab so counters never start null.',
+    portNotes: {
+      'exec.in': 'Evaluates and assigns the variable.',
+      'exec.out': 'Fires after vars.<name> is updated.',
+      'exec.error': 'Fires if variable name is empty or expression faults.'
+    },
+    outputs: [
+      { key: '<name>', copyKey: 'counter', type: 'any', desc: 'Newly assigned variable value.' }
+    ],
+    errors: ['INVALID_VAR', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { name: 'counter', expression: 'vars.counter + 1' }
+  },
+  'core.log': {
+    shortDesc: 'Writes a formatted message to Console and Runner HUD.',
+    tip: 'Use {{ vars.lastErrorCode }} inside OnError recovery logs.',
+    portNotes: {
+      'exec.in': 'Writes the formatted log entry.',
+      'exec.out': 'Always continues after logging.'
+    },
+    outputs: [
+      { key: 'message', type: 'string', desc: 'Final rendered log message.' }
+    ],
+    errors: ['EXPRESSION_ERROR'],
+    exampleConfig: { level: 'INFO', message: 'Leves left: {{ leveAllowances() }}' }
+  },
+  'game.interactNpc': {
+    shortDesc: 'Targets and interacts with the nearest NPC by DataId.',
+    tip: 'Set expectedAddon (e.g. SelectString) and wire OnError to Close Addons.',
+    portNotes: {
+      'exec.in': 'Targets NPC, dismounts if enabled, and interacts.',
+      'exec.out': 'Fires after expectedAddon is ready and settleMs elapses.',
+      'exec.error': 'Fires if NPC is out of range or addon times out.'
+    },
+    outputs: [
+      { key: 'dataId', type: 'int', desc: 'NPC BaseId interacted with.' },
+      { key: 'expectedAddon', type: 'string', desc: 'Addon waited for (if set).' }
+    ],
+    errors: ['INVALID_NPC', 'NPC_INTERACT_FAILED', 'TIMEOUT'],
+    exampleConfig: {
+      dataId: '{{ vars.npcDataId }}',
+      maxDistance: 6.0,
+      dismount: true,
+      expectedAddon: 'SelectString',
+      settleMs: 250
+    }
+  },
+  'game.talkAdvance': {
+    shortDesc: 'Advances Talk dialog pages until closed (TextAdvance safe).',
+    tip: 'Keep skipIfClosed enabled when using TextAdvance.',
+    portNotes: {
+      'exec.in': 'Clicks through open Talk pages.',
+      'exec.out': 'Fires once Talk is closed.',
+      'exec.error': 'Fires if skipIfClosed is false and Talk was closed.'
+    },
+    outputs: [
+      { key: 'advances', type: 'int', desc: 'Number of Talk clicks performed.' }
+    ],
+    errors: ['TALK_NOT_OPEN', 'TIMEOUT'],
+    exampleConfig: { skipIfClosed: true, settleMs: 250 }
+  },
+  'game.selectMenu': {
+    shortDesc: 'Clicks an option in SelectString or SelectIconString.',
+    tip: 'Set fallbackIndex to -1 to enforce strict regex text matching.',
+    portNotes: {
+      'exec.in': 'Waits for the menu addon and clicks the match.',
+      'exec.out': 'Fires after clicking and settling.',
+      'exec.error': 'Fires if no option matches or menu times out.'
+    },
+    outputs: [
+      { key: 'matchedText', type: 'string', desc: 'Clicked option label text.' },
+      { key: 'matchedIndex', type: 'int', desc: '0-based clicked index.' }
+    ],
+    errors: ['MENU_SELECT_FAILED', 'TIMEOUT'],
+    exampleConfig: {
+      addonName: 'SelectString',
+      textPattern: 'Tradecraft Leves',
+      fallbackIndex: -1,
+      settleMs: 280
+    }
+  },
+  'game.selectYesNo': {
+    shortDesc: 'Clicks Yes or No on SelectYesno (YesAlready safe).',
+    tip: 'Set promptContains to guard against confirming the wrong popup.',
+    portNotes: {
+      'exec.in': 'Confirms or cancels SelectYesno.',
+      'exec.out': 'Fires after clicking and settling.',
+      'exec.error': 'Fires if prompt guard fails or dialog was missing.'
+    },
+    outputs: [
+      { key: 'accepted', type: 'bool', desc: 'True if Yes was clicked, false for No.' }
+    ],
+    errors: ['YESNO_FAILED', 'TIMEOUT'],
+    exampleConfig: { accept: true, promptContains: '', skipIfClosed: true, settleMs: 280 }
+  },
+  'game.leveAction': {
+    shortDesc: 'Accepts, completes, or closes a levequest addon.',
+    tip: 'Use mode="complete" right after Hand Over Item to finish turn-ins.',
+    portNotes: {
+      'exec.in': 'Runs accept, complete, or close.',
+      'exec.out': 'Fires after the action succeeds and settles.',
+      'exec.error': 'Fires if the addon is not ready or action fails.'
+    },
+    outputs: [
+      { key: 'mode', type: 'string', desc: 'Executed mode (accept, complete, close).' },
+      { key: 'leveId', type: 'int', desc: 'Leve ID passed to the action.' }
+    ],
+    errors: ['LEVE_ACTION_FAILED', 'TIMEOUT'],
+    exampleConfig: { mode: 'complete', leveId: 0, titleContains: '', settleMs: 300 }
+  },
+  'game.handOverItem': {
+    shortDesc: 'Submits HQ/NQ items into the Request turn-in addon.',
+    tip: 'Verify itemCount(vars.itemId, true) in a preceding While/If check.',
+    portNotes: {
+      'exec.in': 'Waits for Request and submits matching items.',
+      'exec.out': 'Fires after Hand Over succeeds and settles.',
+      'exec.error': 'Fires if item handover fails or times out.'
+    },
+    outputs: [
+      { key: 'itemId', type: 'int', desc: 'Item ID handed over.' },
+      { key: 'quantity', type: 'int', desc: 'Quantity handed over.' }
+    ],
+    errors: ['HANDOVER_FAILED', 'TIMEOUT'],
+    exampleConfig: { itemId: '{{ vars.itemId }}', hqOnly: true, quantity: 3, settleMs: 320 }
+  },
+  'game.closeAddons': {
+    shortDesc: 'Closes comma-separated UI addons for clean error recovery.',
+    tip: 'Wire risky NPC nodes’ OnError port here to avoid stuck menus.',
+    portNotes: {
+      'exec.in': 'Closes any open addons in the list.',
+      'exec.out': 'Always continues with closedCount.'
+    },
+    outputs: [
+      { key: 'closedCount', type: 'int', desc: 'Number of open addons closed.' }
+    ],
+    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { addonNames: 'GuildLeve,Request,SelectString,Talk' }
+  }
+};
+
+/**
+ * All 20 built-in expression functions synced with ExpressionEvaluator.BuiltInFunctionNames.
+ */
+export const EXPRESSION_FUNCTIONS = [
+  { name: 'itemCount', sig: 'itemCount(itemId[, hqOnly])', ret: 'int', mode: 'Micro-Dispatched', desc: 'Inventory count for an item ID.', ex: 'itemCount(36116, true) >= 3' },
+  { name: 'leveAllowances', sig: 'leveAllowances()', ret: 'int', mode: 'Snapshot', desc: 'Remaining levequest allowances.', ex: 'leveAllowances() >= 1' },
+  { name: 'acceptedLeves', sig: 'acceptedLeves()', ret: 'int', mode: 'Snapshot', desc: 'Currently accepted levequests.', ex: 'acceptedLeves() < 16' },
+  { name: 'gil', sig: 'gil()', ret: 'int', mode: 'Snapshot', desc: 'Player Gil balance.', ex: 'gil() >= 10000' },
+  { name: 'territoryId', sig: 'territoryId()', ret: 'int', mode: 'Snapshot', desc: 'Current zone TerritoryType ID.', ex: 'territoryId() == 962' },
+  { name: 'isLoggedIn', sig: 'isLoggedIn()', ret: 'bool', mode: 'Snapshot', desc: 'True when logged into a character.', ex: 'isLoggedIn()' },
+  { name: 'isBetweenAreas', sig: 'isBetweenAreas()', ret: 'bool', mode: 'Snapshot', desc: 'True during loading screens.', ex: '!isBetweenAreas()' },
+  { name: 'isDead', sig: 'isDead()', ret: 'bool', mode: 'Snapshot', desc: 'True while KO’d.', ex: '!isDead()' },
+  { name: 'isInCombat', sig: 'isInCombat()', ret: 'bool', mode: 'Snapshot', desc: 'True while in combat.', ex: '!isInCombat()' },
+  { name: 'isMounted', sig: 'isMounted()', ret: 'bool', mode: 'Snapshot', desc: 'True while mounted.', ex: '!isMounted()' },
+  { name: 'isOccupied', sig: 'isOccupied()', ret: 'bool', mode: 'Snapshot', desc: 'True during NPC events or cutscenes.', ex: '!isOccupied()' },
+  { name: 'targetDataId', sig: 'targetDataId()', ret: 'int', mode: 'Snapshot', desc: 'Current target BaseId (0 if none).', ex: 'targetDataId() == vars.npcDataId' },
+  { name: 'targetName', sig: 'targetName()', ret: 'string', mode: 'Snapshot', desc: 'Current target display name.', ex: 'contains(targetName(), "Grigge")' },
+  { name: 'addonVisible', sig: 'addonVisible(name)', ret: 'bool', mode: 'Snapshot', desc: 'True if UI addon is open.', ex: 'addonVisible("SelectString")' },
+  { name: 'hasCondition', sig: 'hasCondition(flagName)', ret: 'bool', mode: 'Snapshot', desc: 'True if ConditionFlag is active.', ex: 'hasCondition("OccupiedInQuestEvent")' },
+  { name: 'distanceTo', sig: 'distanceTo(x, y, z)', ret: 'double', mode: 'Snapshot', desc: '3D distance in yalms to (x, y, z).', ex: 'distanceTo(62.4, -14.0, -108.2) < 5.0' },
+  { name: 'len', sig: 'len(value)', ret: 'int', mode: 'Pure', desc: 'Length of string, array, or object.', ex: 'len(vars.lastErrorCode) > 0' },
+  { name: 'contains', sig: 'contains(haystack, needle)', ret: 'bool', mode: 'Pure', desc: 'Case-insensitive substring check.', ex: 'contains(nodes.n_menu.matchedText, "Leve")' },
+  { name: 'min', sig: 'min(a, b)', ret: 'number', mode: 'Pure', desc: 'Smaller of two numbers.', ex: 'min(leveAllowances(), vars.maxLoops)' },
+  { name: 'max', sig: 'max(a, b)', ret: 'number', mode: 'Pure', desc: 'Larger of two numbers.', ex: 'max(vars.retryDelay, 250)' }
+];
+
+function hashCategoryName(name) {
+  let hash = 0;
+  const text = String(name || '');
+  for (let i = 0; i < text.length; i++) {
+    hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
+function sanitizeHexColor(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Return consistent accent color, tagline, and icon key for any category name
+ * (including future custom categories registered by Node Packs or IPC addons).
+ */
+export function getCategoryAppearance(categoryName, fallbackAccent = null) {
+  const clean = typeof categoryName === 'string' && categoryName.trim() !== ''
+    ? categoryName.trim()
+    : 'Other';
+  if (Object.prototype.hasOwnProperty.call(KNOWN_CATEGORY_META, clean)) {
+    return {
+      name: clean,
+      ...KNOWN_CATEGORY_META[clean]
+    };
+  }
+  const paletteAccent = FALLBACK_CATEGORY_PALETTE[hashCategoryName(clean) % FALLBACK_CATEGORY_PALETTE.length];
+  return {
+    name: clean,
+    accent: sanitizeHexColor(fallbackAccent) || paletteAccent,
+    tagline: 'Extension pack nodes',
+    icon: 'pack'
+  };
+}
+
+function getExprMode(param) {
+  if (!param) return 'fixed';
+  const ft = String(param.fieldType || '').toLowerCase();
+  if (ft === 'expression') return 'raw';
+  if (param.allowExpression === false) return 'fixed';
+  if (ft === 'select') return 'fixed';
+  return 'template';
+}
+
+function formatFieldTypeLabel(fieldType, options) {
+  const ft = String(fieldType || 'string').toLowerCase();
+  if (ft === 'select' && Array.isArray(options) && options.length > 0) {
+    return `Select (${options.map((o) => o.value).join(' | ')})`;
+  }
+  const labels = {
+    string: 'String',
+    int: 'Int',
+    float: 'Float',
+    bool: 'Bool',
+    expression: 'Expression',
+    npcpicker: 'NpcPicker',
+    itempicker: 'ItemPicker',
+    addonpicker: 'AddonPicker',
+    select: 'Select'
+  };
+  return labels[ft] || String(fieldType || 'String');
+}
+
+function truncateClean(text, maxLen = 92) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/**
+ * Merge a live `NodeDefinition` schema with optional curated guide metadata.
+ * Works seamlessly for both the 16 built-in nodes and arbitrary future pack nodes.
+ */
+export function buildNodeCatalogItem(schema) {
+  if (!schema || typeof schema !== 'object' || typeof schema.typeId !== 'string' || schema.typeId.trim() === '') {
+    return null;
+  }
+
+  const typeId = schema.typeId.trim();
+  const meta = Object.prototype.hasOwnProperty.call(NODE_GUIDE_META, typeId)
+    ? NODE_GUIDE_META[typeId]
+    : null;
+
+  const category = typeof schema.category === 'string' && schema.category.trim() !== ''
+    ? schema.category.trim()
+    : 'Other';
+  const safeAccent = sanitizeHexColor(schema.accentColor);
+  const catStyle = getCategoryAppearance(category, safeAccent);
+  const dotIdx = typeId.indexOf('.');
+  const packPrefix = dotIdx > 0 ? typeId.slice(0, dotIdx) : 'custom';
+
+  const execInputs = Array.isArray(schema.execInputs)
+    ? schema.execInputs
+        .filter((p) => p && typeof p.id === 'string')
+        .map((p) => ({
+          id: p.id,
+          label: p.label || p.id,
+          desc: (meta && meta.portNotes && meta.portNotes[p.id]) || 'Execution input.'
+        }))
+    : [];
+
+  const execOutputs = Array.isArray(schema.execOutputs)
+    ? schema.execOutputs
+        .filter((p) => p && typeof p.id === 'string')
+        .map((p) => ({
+          id: p.id,
+          label: p.label || p.id,
+          desc: (meta && meta.portNotes && meta.portNotes[p.id]) || 'Execution output.'
+        }))
+    : [];
+
+  const parameters = Array.isArray(schema.parameters)
+    ? schema.parameters
+        .filter((p) => p && typeof p.key === 'string')
+        .map((p) => ({
+          key: p.key,
+          label: p.label || p.key,
+          fieldType: String(p.fieldType || 'string'),
+          typeLabel: formatFieldTypeLabel(p.fieldType, p.options),
+          defaultValue: p.defaultValue !== undefined ? p.defaultValue : '',
+          exprMode: getExprMode(p),
+          desc: p.description || '',
+          options: Array.isArray(p.options) ? p.options : null
+        }))
+    : [];
+
+  const fullDesc = String(schema.description || '').trim();
+  const shortDesc = (meta && meta.shortDesc) || truncateClean(fullDesc || `${schema.displayName || typeId} node.`, 88);
+
+  const defaultConfig = {};
+  for (const p of parameters) {
+    defaultConfig[p.key] = p.defaultValue;
+  }
+
+  return {
+    typeId,
+    displayName: String(schema.displayName || typeId),
+    category,
+    packPrefix,
+    isBuiltIn: Boolean(meta),
+    accentColor: safeAccent || catStyle.accent,
+    shortDesc,
+    description: fullDesc || shortDesc,
+    tip: (meta && meta.tip) || '',
+    execInputs,
+    execOutputs,
+    parameters,
+    outputs: (meta && Array.isArray(meta.outputs)) ? meta.outputs : [],
+    errors: (meta && Array.isArray(meta.errors)) ? meta.errors : [],
+    exampleConfig: (meta && meta.exampleConfig) ? meta.exampleConfig : defaultConfig,
+    canAddToCanvas: typeId !== 'core.start'
+  };
+}
+
+/**
+ * Filter and group live node schemas into ordered category groups ready for
+ * both the Nodes Guide page and the Canvas Editor palette.
+ */
+export function groupNodeCatalog(schemas, options = {}) {
+  const includeStart = options.includeStart !== false;
+  const search = String(options.search || '').trim().toLowerCase();
+  const selectedCategory = typeof options.category === 'string' && options.category.trim() !== ''
+    ? options.category.trim()
+    : 'all';
+
+  const deduped = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(schemas) ? schemas : []) {
+    const item = buildNodeCatalogItem(raw);
+    if (!item || seen.has(item.typeId)) continue;
+    if (!includeStart && item.typeId === 'core.start') continue;
+    seen.add(item.typeId);
+    deduped.push(item);
+  }
+
+  const categoryTotals = new Map();
+  const categoryAccentHint = new Map();
+  for (const item of deduped) {
+    categoryTotals.set(item.category, (categoryTotals.get(item.category) || 0) + 1);
+    if (!categoryAccentHint.has(item.category) && item.accentColor) {
+      categoryAccentHint.set(item.category, item.accentColor);
+    }
+  }
+
+  const orderedCategoryNames = Array.from(categoryTotals.keys()).sort((a, b) => {
+    const ia = BUILTIN_CATEGORY_ORDER.indexOf(a);
+    const ib = BUILTIN_CATEGORY_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  const categories = [
+    { id: 'all', name: 'All', count: deduped.length, accent: null },
+    ...orderedCategoryNames.map((name) => {
+      const style = getCategoryAppearance(name, categoryAccentHint.get(name));
+      return {
+        id: name,
+        name,
+        count: categoryTotals.get(name) || 0,
+        accent: style.accent,
+        tagline: style.tagline
+      };
+    })
+  ];
+
+  const filtered = deduped.filter((item) => {
+    if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
+    if (!search) return true;
+    const haystack = [
+      item.typeId,
+      item.displayName,
+      item.category,
+      item.packPrefix,
+      item.shortDesc,
+      item.description,
+      item.tip,
+      ...item.parameters.map((p) => `${p.key} ${p.label} ${p.desc}`),
+      ...item.outputs.map((o) => `${o.key} ${o.desc}`),
+      ...item.errors
+    ].join(' ').toLowerCase();
+    return haystack.includes(search);
+  });
+
+  const byCategory = new Map();
+  for (const item of filtered) {
+    if (!byCategory.has(item.category)) byCategory.set(item.category, []);
+    byCategory.get(item.category).push(item);
+  }
+
+  const groups = [];
+  for (const name of orderedCategoryNames) {
+    const items = byCategory.get(name);
+    if (!items || items.length === 0) continue;
+    const style = getCategoryAppearance(name, categoryAccentHint.get(name));
+    groups.push({
+      id: name,
+      name,
+      accent: style.accent,
+      tagline: style.tagline,
+      icon: style.icon,
+      count: items.length,
+      totalInCategory: categoryTotals.get(name) || items.length,
+      items
+    });
+  }
+
+  return {
+    groups,
+    categories,
+    totalCount: deduped.length,
+    filteredCount: filtered.length
+  };
+}
+
+/**
+ * Filter the 20 built-in expression functions by search query.
+ */
+export function filterExpressionFunctions(query = '') {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return EXPRESSION_FUNCTIONS.slice();
+  return EXPRESSION_FUNCTIONS.filter((f) =>
+    `${f.name} ${f.sig} ${f.ret} ${f.mode} ${f.desc} ${f.ex}`.toLowerCase().includes(q)
+  );
+}
+
+/**
+ * Build a sanitized, valid expression-safe sample node ID for any node typeId
+ * (shared by the Detail Drawer's Outputs & Errors tab and JSON snippet tab).
+ */
+export function buildSampleNodeId(typeId) {
+  if (typeof typeId !== 'string' || typeId.trim() === '') return 'n_node';
+  const trimmed = typeId.trim();
+  const rawSuffix = trimmed.includes('.') ? trimmed.split('.').slice(1).join('_') : trimmed;
+  const clean = rawSuffix.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+  return `n_${clean || 'node'}`;
+}
+
+/**
+ * Build a clean `schemaVersion: 1` node JSON snippet for the Node Detail drawer.
+ */
+export function buildNodeExampleSnippet(item) {
+  if (!item || typeof item.typeId !== 'string') return '{}';
+  return JSON.stringify(
+    {
+      id: buildSampleNodeId(item.typeId),
+      type: item.typeId,
+      label: item.displayName,
+      config: item.exampleConfig || {}
+    },
+    null,
+    2
+  );
+}

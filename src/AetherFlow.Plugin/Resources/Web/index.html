@@ -30,6 +30,14 @@
           <span id="nav-wf-count" class="dash-nav-count tabular">0</span>
         </button>
 
+        <button id="nav-dash-nodes" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Nodes</span>
+          </span>
+          <span id="nav-nodes-count" class="dash-nav-count tabular">0</span>
+        </button>
+
         <button id="nav-dash-editor" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.8 7.6M16.8 8.2L13 15.8"/></svg>
@@ -58,7 +66,7 @@
       </div>
     </aside>
 
-    <section class="dash-main">
+    <section id="dash-pane-workflows" class="dash-main">
       <div class="dash-header">
         <div>
           <h1 class="dash-title">Workflows</h1>
@@ -115,6 +123,36 @@
       </div>
 
       <div id="dash-wf-list" class="wf-collection mode-list"></div>
+    </section>
+
+    <!-- VIEW 1B: Clean Grouped Nodes Catalog & Guide -->
+    <section id="dash-pane-nodes" class="dash-main nodes-main hidden" aria-label="Nodes catalog">
+      <div class="dash-header nodes-header">
+        <div>
+          <div class="nodes-title-row">
+            <h1 class="dash-title">Nodes</h1>
+            <span id="nodes-total-pill" class="nodes-count-pill tabular">0 nodes</span>
+          </div>
+          <p class="dash-subtitle">Grouped building blocks. Select any node for full parameters, outputs, and examples.</p>
+        </div>
+        <div class="dash-header-actions">
+          <button id="btn-open-expr-ref" class="btn btn-ghost btn-sm" type="button">
+            <svg class="ico" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>Expressions</span>
+          </button>
+          <button id="btn-nodes-toggle-all" class="btn btn-sm" type="button">Collapse All</button>
+        </div>
+      </div>
+
+      <div class="nodes-controls">
+        <div class="nodes-search-wrap">
+          <svg class="ico nodes-search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="nodes-search" class="input nodes-search-input" type="search" placeholder="Search nodes, parameters, or errors..." />
+        </div>
+        <div id="nodes-cat-pills" class="nodes-cat-pills" role="tablist" aria-label="Filter node categories"></div>
+      </div>
+
+      <div id="nodes-group-list" class="nodes-group-list"></div>
     </section>
   </div>
 
@@ -224,6 +262,10 @@
         <div id="pane-nodes" class="dock-body">
           <input id="palette-search" class="search-input" type="search" placeholder="Search built-in nodes..." />
           <div id="palette-list" class="scroll-area"></div>
+          <button id="btn-palette-open-guide" class="palette-guide-link" type="button">
+            <span>Browse Full Nodes Catalog</span>
+            <span aria-hidden="true">→</span>
+          </button>
         </div>
 
         <!-- Variables Tab -->
@@ -305,6 +347,7 @@
           <div class="insp-sub-row">
             <div id="insp-subtitle" class="insp-subtitle">core.start</div>
             <div class="insp-actions">
+              <button id="btn-insp-help" class="btn btn-ghost btn-xs" type="button" title="See node details &amp; outputs">?</button>
               <button id="btn-expand-studio" class="btn btn-xs" type="button" title="Open full 3-column studio (double-click node)">Expand</button>
               <button id="btn-dup-node" class="btn btn-ghost btn-xs" type="button" title="Duplicate (Ctrl+D)">Dup</button>
               <button id="btn-del-node" class="btn btn-danger-soft btn-xs" type="button" title="Delete (Del)">Del</button>
@@ -423,6 +466,59 @@
         </div>
       </form>
     </div>
+  </div>
+
+  <!-- Slide-Over Node Detail Drawer (Progressive Disclosure) -->
+  <div id="node-detail-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nd-title">
+    <aside id="node-detail-drawer" class="detail-drawer">
+      <div class="detail-drawer-head">
+        <div class="detail-drawer-head-info">
+          <div class="detail-drawer-badges">
+            <span id="nd-cat-badge" class="nd-cat-badge"></span>
+            <button id="nd-type-copy" class="nd-type-chip" type="button" title="Click to copy node type ID"></button>
+          </div>
+          <h2 id="nd-title" class="detail-drawer-title">Node Details</h2>
+        </div>
+        <button id="btn-close-nd" class="btn btn-ghost btn-xs" type="button" aria-label="Close node details">Close</button>
+      </div>
+
+      <div class="detail-drawer-tabs" role="tablist" aria-label="Node detail sections">
+        <button class="nd-tab active" data-nd-tab="overview" type="button" role="tab" aria-selected="true">Overview</button>
+        <button class="nd-tab" data-nd-tab="outputs" type="button" role="tab" aria-selected="false">Outputs &amp; Errors</button>
+        <button class="nd-tab" data-nd-tab="json" type="button" role="tab" aria-selected="false">JSON</button>
+      </div>
+
+      <div id="nd-body" class="detail-drawer-body"></div>
+
+      <div class="detail-drawer-foot">
+        <button id="btn-nd-copy-type" class="btn btn-sm" type="button">Copy Type ID</button>
+        <button id="btn-nd-add-canvas" class="btn btn-primary btn-sm" type="button">+ Add to Canvas</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Slide-Over Expressions Reference Drawer (On-Demand) -->
+  <div id="expr-ref-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="expr-ref-title">
+    <aside id="expr-ref-drawer" class="detail-drawer detail-drawer-wide">
+      <div class="detail-drawer-head">
+        <div class="detail-drawer-head-info">
+          <div class="detail-drawer-badges">
+            <span class="nd-cat-badge"><span class="nd-cat-dot" style="background:var(--accent);"></span>Off-Thread Pratt Parser</span>
+          </div>
+          <h2 id="expr-ref-title" class="detail-drawer-title">Expressions Reference</h2>
+        </div>
+        <button id="btn-close-expr-ref" class="btn btn-ghost btn-xs" type="button" aria-label="Close expressions reference">Close</button>
+      </div>
+      <div class="expr-ref-toolbar">
+        <div class="expr-syntax-strip">
+          <span class="expr-syntax-pill"><span class="mono">{{ vars.name }}</span> Template</span>
+          <span class="expr-syntax-pill"><span class="mono">nodes.id.key</span> Prior Output</span>
+          <span class="expr-syntax-pill"><span class="mono">&amp;&amp; || !</span> Short-Circuit</span>
+        </div>
+        <input id="expr-ref-search" class="input" type="search" placeholder="Filter 20 built-in functions..." />
+      </div>
+      <div id="expr-ref-list" class="detail-drawer-body"></div>
+    </aside>
   </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>

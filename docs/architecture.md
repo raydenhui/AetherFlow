@@ -18,9 +18,9 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Plugin/Diagnostics/` | `net10.0-windows7.0` | `AetherFlowLog` (`IPluginLog` + dev `SessionLogFile`) and rate-limited fail-open `FrameGuard`. |
 | `src/AetherFlow.Plugin/Game/` | `net10.0-windows7.0` | `ECommonsGameGateway` (using `MainThreadMicroDispatcher`) and `GlobalSafetySupervisor` (thin adapter over `SafetyPolicy`). |
 | `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, standalone list-structured Workflow Editor (edit/import/export without browser), Game State viewer, History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
-| `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `favicon.svg`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
+| `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `favicon.svg`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
 | `tests/AetherFlow.Tests/` | `net10.0` | Offline xUnit unit, property, contract, stress, and loopback WebSocket security tests. |
-| `tests/web/` | Node 22 | Zero-npm `node --test` unit and seeded property suites for `graph-store.js`. |
+| `tests/web/` | Node 22 | Zero-npm `node --test` unit and seeded property suites for `graph-store.js` and `node-catalog.js`. |
 
 ## Threading Contract
 

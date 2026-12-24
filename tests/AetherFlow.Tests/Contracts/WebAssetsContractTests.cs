@@ -10,7 +10,8 @@ public sealed class WebAssetsContractTests
         "index.html",
         "styles.css",
         "app.js",
-        "graph-store.js"
+        "graph-store.js",
+        "node-catalog.js"
     ];
 
     [Fact]
@@ -75,6 +76,7 @@ public sealed class WebAssetsContractTests
         var src = File.ReadAllText(appJsPath);
 
         Assert.Contains("./graph-store.js", src, StringComparison.Ordinal);
+        Assert.Contains("./node-catalog.js", src, StringComparison.Ordinal);
         Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?prompt\s*\(", src);
         Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?confirm\s*\(", src);
     }
