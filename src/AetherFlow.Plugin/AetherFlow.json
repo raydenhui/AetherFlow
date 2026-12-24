@@ -6,5 +6,6 @@
   "Description": "Visual n8n-style node workflow automation framework for FFXIV. Features an off-thread async execution engine to prevent game freezes, an embedded Wine-safe localhost visual workflow editor, and a compact in-game ImGui runner HUD.",
   "Punchline": "Visual node-based workflow automation framework for FFXIV.",
   "RepoUrl": "https://github.com/raydenhui/AetherFlow",
+  "IconUrl": "https://raw.githubusercontent.com/raydenhui/AetherFlow/main/images/icon.png",
   "Tags": [ "ffxiv", "Dalamud", "plugin", "workflow", "automation", "nodes", "Utility" ]
 }
