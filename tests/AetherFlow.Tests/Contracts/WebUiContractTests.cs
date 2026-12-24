@@ -132,4 +132,17 @@ public sealed class WebUiContractTests
         Assert.Contains("LocalWebBridge", md, StringComparison.Ordinal);
         Assert.Contains("computeTidyLayout", md, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AppJs_RenderGameStatePanel_PatchesDomInPlaceWithoutWipingOnLiveTicks()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var match = Regex.Match(js, @"function\s+renderGameStatePanel\s*\(\s*\)\s*\{[\s\S]*?\n\}");
+        Assert.True(match.Success, "renderGameStatePanel() not found in app.js");
+
+        var body = match.Value;
+        Assert.DoesNotMatch(@"list\.innerHTML\s*=\s*['""]\s*['""]", body);
+        Assert.Contains("ensureGameStateDom(list)", body, StringComparison.Ordinal);
+        Assert.Contains("reconcileChipList(", body, StringComparison.Ordinal);
+    }
 }
