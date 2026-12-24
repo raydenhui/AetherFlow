@@ -146,4 +146,71 @@ public sealed class SafetyPolicyTests
         Assert.Equal(SafetyActionKind.Stop, logout.Kind);
         Assert.Contains("logged out", logout.Reason, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void ZoneChangeIgnoresTerritoryZeroAndReanchorsAfterPauseSoResumeDoesNotLoop()
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions();
+
+        // Transient TerritoryType == 0 before baseline must be ignored
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 0), false, opts, "r1").Kind);
+        Assert.Null(policy.RunStartTerritory);
+
+        // First non-zero territory anchors baseline cleanly without false pause
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 962), false, opts, "r1").Kind);
+        Assert.Equal(962u, policy.RunStartTerritory);
+
+        // Transient TerritoryType == 0 mid-run does not trigger false zone-change pause
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 0), false, opts, "r1").Kind);
+        Assert.Equal(962u, policy.RunStartTerritory);
+
+        // Real zone change 962 -> 129 pauses and re-anchors baseline to 129
+        var pause1 = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 129), false, opts, "r1");
+        Assert.Equal(SafetyActionKind.Pause, pause1.Kind);
+        Assert.Contains("962 -> 129", pause1.Reason);
+        Assert.Equal(129u, policy.RunStartTerritory);
+
+        // Resuming in zone 129 (same runId) must NOT infinitely re-pause
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 129), false, opts, "r1").Kind);
+
+        // Subsequent zone change 129 -> 130 pauses again and re-anchors to 130
+        var pause2 = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 130), false, opts, "r1");
+        Assert.Equal(SafetyActionKind.Pause, pause2.Kind);
+        Assert.Contains("129 -> 130", pause2.Reason);
+        Assert.Equal(130u, policy.RunStartTerritory);
+    }
+
+    [Fact]
+    public void LogoutAndDeathEdgeLatchUntilRecoveredOrNewRun()
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions();
+        var loggedOut = OnlineSnapshot(isLoggedIn: false);
+        var dead = OnlineSnapshot(isDead: true);
+        var healthy = OnlineSnapshot();
+
+        // Logout fires Stop once, then latches None while still logged out
+        Assert.Equal(SafetyActionKind.Stop, policy.Evaluate(RunStatus.Running, loggedOut, false, opts, "r1").Kind);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, loggedOut, false, opts, "r1").Kind);
+
+        // Re-arms on IsLoggedIn == true
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, healthy, false, opts, "r1").Kind);
+        Assert.Equal(SafetyActionKind.Stop, policy.Evaluate(RunStatus.Running, loggedOut, false, opts, "r1").Kind);
+
+        // Re-arms on new runId even if still logged out
+        Assert.Equal(SafetyActionKind.Stop, policy.Evaluate(RunStatus.Running, loggedOut, false, opts, "r2").Kind);
+
+        // Death fires Pause once while Running, then latches None even if resumed while dead
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, dead, false, opts, "r3").Kind);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, dead, false, opts, "r3").Kind);
+
+        // Re-arms on revive (!IsDead)
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, healthy, false, opts, "r3").Kind);
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, dead, false, opts, "r3").Kind);
+
+        // Re-arms on Reset()
+        policy.Reset();
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, dead, false, opts, "r3").Kind);
+    }
 }
