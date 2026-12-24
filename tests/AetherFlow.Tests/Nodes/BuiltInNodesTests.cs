@@ -359,21 +359,38 @@ public sealed class BuiltInNodesTests
         var ynOk = await ynTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(ynOk.Outputs!["accepted"].AsBool());
 
-        // 3. game.leveAction
+        // 3. game.leveAction (Accept Leve)
         var leveHandler = new LeveActionNodeHandler();
+        Assert.DoesNotContain(leveHandler.Definition.Parameters, p => string.Equals(p.Key, "mode", StringComparison.OrdinalIgnoreCase));
+        gw.OpenAddon("GuildLeve");
         gw.LeveActionResult = false;
-        var leveFault = await leveHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "lv0", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("accept") } }, gw, clock), CancellationToken.None);
+        var leveFault = await leveHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "lv0", Type = "game.leveAction", Config = new() { ["leveId"] = WorkflowValue.FromInt(1647) } }, gw, clock), CancellationToken.None);
         Assert.Equal("LEVE_ACTION_FAILED", leveFault.ErrorCode);
 
         gw.LeveActionResult = true;
-        var leveTask = leveHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "lv1", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("complete"), ["leveId"] = WorkflowValue.FromInt(123), ["settleMs"] = WorkflowValue.FromInt(50) } }, gw, clock), CancellationToken.None);
+        var leveTask = leveHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "lv1", Type = "game.leveAction", Config = new() { ["leveId"] = WorkflowValue.FromInt(123), ["settleMs"] = WorkflowValue.FromInt(50) } }, gw, clock), CancellationToken.None);
         await clock.WaitForActiveTimersAsync(1);
         clock.AdvanceMilliseconds(50);
         var leveOk = await leveTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("complete", leveOk.Outputs!["mode"].AsString());
+        Assert.Equal("accept", leveOk.Outputs!["mode"].AsString());
         Assert.Equal(123, leveOk.Outputs["leveId"].AsInt());
 
-        // 4. game.handOverItem
+        // 4. game.completeTurnIn (JournalResult / JournalAccept)
+        var turnInHandler = new CompleteTurnInNodeHandler();
+        gw.OpenAddon("JournalResult");
+        gw.JournalActionResult = false;
+        var turnInFault = await turnInHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ct0", Type = "game.completeTurnIn", Config = new() { ["action"] = WorkflowValue.FromString("complete") } }, gw, clock), CancellationToken.None);
+        Assert.Equal("JOURNAL_ACTION_FAILED", turnInFault.ErrorCode);
+
+        gw.JournalActionResult = true;
+        var turnInTask = turnInHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ct1", Type = "game.completeTurnIn", Config = new() { ["action"] = WorkflowValue.FromString("complete"), ["settleMs"] = WorkflowValue.FromInt(50) } }, gw, clock), CancellationToken.None);
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(50);
+        var turnInOk = await turnInTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("complete", turnInOk.Outputs!["action"].AsString());
+        Assert.Equal("JournalResult", turnInOk.Outputs["addon"].AsString());
+
+        // 5. game.handOverItem
         var handHandler = new HandOverItemNodeHandler();
         gw.OpenAddon("Request");
         var handFault = await handHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ho0", Type = "game.handOverItem", Config = new() { ["itemId"] = WorkflowValue.FromInt(999), ["quantity"] = WorkflowValue.FromInt(3) } }, gw, clock), CancellationToken.None);
@@ -386,14 +403,223 @@ public sealed class BuiltInNodesTests
         var handOk = await handTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(3, handOk.Outputs!["quantity"].AsInt());
 
-        // 5. game.closeAddons (empty and populated)
+        // 6. game.closeAddons (empty and populated)
         var closeHandler = new CloseAddonsNodeHandler();
         var emptyClose = await closeHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ca0", Type = "game.closeAddons", Config = new() { ["addonNames"] = WorkflowValue.FromString("  ,  ") } }, gw, clock), CancellationToken.None);
         Assert.Equal(0, emptyClose.Outputs!["closedCount"].AsInt());
 
         gw.OpenAddon("Talk");
         gw.OpenAddon("GuildLeve");
-        var popClose = await closeHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ca1", Type = "game.closeAddons", Config = new() { ["addonNames"] = WorkflowValue.FromString("Talk, GuildLeve, Missing") } }, gw, clock), CancellationToken.None);
+        var popClose = await closeHandler.ExecuteAsync(CreateCtx(new WorkflowNode { Id = "ca1", Type = "game.closeAddons", Config = new() { ["addonNames"] = WorkflowValue.FromString("Talk, GuildLeve, Missing"), ["settleMs"] = WorkflowValue.FromInt(0) } }, gw, clock), CancellationToken.None);
         Assert.Equal(2, popClose.Outputs!["closedCount"].AsInt());
+    }
+
+    [Fact]
+    public async Task SelectMenuAutoModeDetectsSelectStringAndSelectIconString()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        var handler = new SelectMenuNodeHandler();
+
+        // Auto detects SelectIconString after polling
+        gw.IsAddonReadyHandler = (name, poll) => name == "SelectIconString" && poll >= 4;
+        var task = handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "m_auto_icon",
+            Type = "game.selectMenu",
+            Config = new() { ["addonName"] = WorkflowValue.FromString("auto"), ["textPattern"] = WorkflowValue.FromString("Leve"), ["settleMs"] = WorkflowValue.FromInt(0) }
+        }, gw, clock), CancellationToken.None);
+
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(80);
+        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(NodeOutcomeKind.Next, res.Kind);
+        Assert.Equal("SelectIconString", res.Outputs!["addonName"].AsString());
+        Assert.Equal("SelectIconString", gw.LastSelectMenuArgs!.Value.AddonName);
+
+        // Auto detects SelectString immediately when open
+        gw.IsAddonReadyHandler = null;
+        gw.OpenAddon("SelectString");
+        var res2 = await handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "m_auto_str",
+            Type = "game.selectMenu",
+            Config = new() { ["textPattern"] = WorkflowValue.FromString("Tradecraft"), ["settleMs"] = WorkflowValue.FromInt(0) }
+        }, gw, clock), CancellationToken.None);
+
+        Assert.Equal(NodeOutcomeKind.Next, res2.Kind);
+        Assert.Equal("SelectString", res2.Outputs!["addonName"].AsString());
+    }
+
+    [Fact]
+    public async Task CloseWindowsCascadesGuildLeveToReopenedSelectStringAndRespectsCloseNestedFlag()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        var handler = new CloseAddonsNodeHandler();
+
+        // Simulate FFXIV behavior: closing GuildLeve causes parent SelectString to reopen on the next poll
+        gw.OpenAddon("GuildLeve");
+        gw.OnAddonClosed = name =>
+        {
+            if (name == "GuildLeve")
+                gw.OpenAddon("SelectString");
+        };
+
+        // 1. Default mode='all', closeNested=true catches and closes BOTH GuildLeve and reopened SelectString
+        var allTask = handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "cw_all",
+            Type = "game.closeAddons",
+            Config = new()
+            {
+                ["mode"] = WorkflowValue.FromString("all"),
+                ["closeNested"] = WorkflowValue.FromBool(true),
+                ["settleMs"] = WorkflowValue.FromInt(240)
+            }
+        }, gw, clock), CancellationToken.None);
+
+        for (var i = 0; i < 12 && !allTask.IsCompleted; i++)
+        {
+            await clock.WaitForActiveTimersAsync(1);
+            clock.AdvanceMilliseconds(80);
+        }
+
+        var allRes = await allTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NodeOutcomeKind.Next, allRes.Kind);
+        Assert.Equal(2, allRes.Outputs!["closedCount"].AsInt());
+        Assert.Equal(2, allRes.Outputs["passes"].AsInt());
+        Assert.Equal("all", allRes.Outputs["mode"].AsString());
+        Assert.False(await gw.IsAddonReadyAsync("GuildLeve", CancellationToken.None));
+        Assert.False(await gw.IsAddonReadyAsync("SelectString", CancellationToken.None));
+
+        // 2. mode='specific', addonNames='GuildLeve', closeNested=false steps back 1 level only
+        gw.OpenAddon("GuildLeve");
+        var oneStepTask = handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "cw_one",
+            Type = "game.closeAddons",
+            Config = new()
+            {
+                ["mode"] = WorkflowValue.FromString("specific"),
+                ["addonNames"] = WorkflowValue.FromString("GuildLeve"),
+                ["closeNested"] = WorkflowValue.FromBool(false),
+                ["settleMs"] = WorkflowValue.FromInt(100)
+            }
+        }, gw, clock), CancellationToken.None);
+
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(100);
+        var oneStepRes = await oneStepTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, oneStepRes.Outputs!["closedCount"].AsInt());
+        Assert.Equal(1, oneStepRes.Outputs["passes"].AsInt());
+        Assert.True(await gw.IsAddonReadyAsync("SelectString", CancellationToken.None));
+
+        // 3. Delayed parent reopen (~160ms after GuildLeve closes) is caught during quiet settle window
+        gw.OnAddonClosed = null;
+        gw.CloseAddon("SelectString");
+        var delayedPolls = 0;
+        gw.CloseAddonsOverride = names =>
+        {
+            delayedPolls++;
+            if (delayedPolls == 1) return 1; // t=0ms: closed GuildLeve
+            if (delayedPolls == 2) return 0; // t=80ms: SelectString not open yet
+            if (delayedPolls == 3) return 1; // t=160ms: SelectString popped open and closed!
+            return 0;                        // t=240ms..400ms: quiet
+        };
+        var delayedTask = handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "cw_delayed",
+            Type = "game.closeAddons",
+            Config = new()
+            {
+                ["mode"] = WorkflowValue.FromString("all"),
+                ["closeNested"] = WorkflowValue.FromBool(true),
+                ["settleMs"] = WorkflowValue.FromInt(240)
+            }
+        }, gw, clock), CancellationToken.None);
+
+        for (var i = 0; i < 15 && !delayedTask.IsCompleted; i++)
+        {
+            await clock.WaitForActiveTimersAsync(1);
+            clock.AdvanceMilliseconds(80);
+        }
+
+        var delayedRes = await delayedTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, delayedRes.Outputs!["closedCount"].AsInt());
+        Assert.Equal(2, delayedRes.Outputs["passes"].AsInt());
+    }
+
+    [Fact]
+    public async Task CloseWindowsStopsAtMaxPassesForStubbornAddon()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway { CloseAddonsOverride = _ => 1 };
+        var handler = new CloseAddonsNodeHandler();
+
+        var task = handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "cw_stubborn",
+            Type = "game.closeAddons",
+            Config = new()
+            {
+                ["mode"] = WorkflowValue.FromString("all"),
+                ["closeNested"] = WorkflowValue.FromBool(true),
+                ["settleMs"] = WorkflowValue.FromInt(200)
+            }
+        }, gw, clock), CancellationToken.None);
+
+        for (var i = 0; i < 20 && !task.IsCompleted; i++)
+        {
+            await clock.WaitForActiveTimersAsync(1);
+            clock.AdvanceMilliseconds(80);
+        }
+
+        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NodeOutcomeKind.Next, res.Kind);
+        Assert.Equal(CloseAddonsNodeHandler.MaxClosePasses, res.Outputs!["passes"].AsInt());
+        Assert.Equal(CloseAddonsNodeHandler.MaxClosePasses, res.Outputs["closedCount"].AsInt());
+    }
+
+    [Fact]
+    public async Task CompleteTurnInHandlesCompleteAcceptDeclineAndInvalidAction()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        var handler = new CompleteTurnInNodeHandler();
+
+        // Invalid action faults immediately
+        var bad = await handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "ct_bad",
+            Type = "game.completeTurnIn",
+            Config = new() { ["action"] = WorkflowValue.FromString("explode") }
+        }, gw, clock), CancellationToken.None);
+        Assert.Equal("JOURNAL_ACTION_FAILED", bad.ErrorCode);
+
+        // Accept waits for JournalAccept
+        gw.OpenAddon("JournalAccept");
+        var acceptRes = await handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "ct_acc",
+            Type = "game.completeTurnIn",
+            Config = new() { ["action"] = WorkflowValue.FromString("accept"), ["settleMs"] = WorkflowValue.FromInt(0) }
+        }, gw, clock), CancellationToken.None);
+        Assert.Equal(NodeOutcomeKind.Next, acceptRes.Kind);
+        Assert.Equal("accept", acceptRes.Outputs!["action"].AsString());
+        Assert.Equal("JournalAccept", acceptRes.Outputs["addon"].AsString());
+
+        // Decline works on JournalResult
+        gw.OpenAddon("JournalResult");
+        var decRes = await handler.ExecuteAsync(CreateCtx(new WorkflowNode
+        {
+            Id = "ct_dec",
+            Type = "game.completeTurnIn",
+            Config = new() { ["action"] = WorkflowValue.FromString("decline"), ["settleMs"] = WorkflowValue.FromInt(0) }
+        }, gw, clock), CancellationToken.None);
+        Assert.Equal(NodeOutcomeKind.Next, decRes.Kind);
+        Assert.Equal("decline", decRes.Outputs!["action"].AsString());
+        Assert.Equal("JournalResult", decRes.Outputs["addon"].AsString());
     }
 }

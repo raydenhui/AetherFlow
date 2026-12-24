@@ -90,9 +90,9 @@ Expressions run completely off-thread using a pure-C# Pratt parser with cached A
 | `distanceTo(x, y, z)` | Lock-free `LatestSnapshot` | 3D distance from player to `(x, y, z)` (`double`). |
 | `len(str)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | Pure off-thread | String/math helpers. |
 
-## Built-In MVP Node Catalog (16 Nodes)
+## Built-In MVP Node Catalog (17 Nodes)
 
-All MVP nodes are standalone and require no external plugins.
+All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode.
 
 | Category | Type ID | Exec Outputs | Summary |
 | :--- | :--- | :--- | :--- |
@@ -107,8 +107,9 @@ All MVP nodes are standalone and require no external plugins.
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
 | **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles. |
 | | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip. |
-| | `game.selectMenu` | `exec.out`, `exec.error` | Clicks `SelectString` or `SelectIconString` by regex match or `fallbackIndex`. |
+| | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by regex match or `fallbackIndex`. |
 | | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard; tolerates `YesAlready`. |
-| | `game.leveAction` | `exec.out`, `exec.error` | Accepts/closes `GuildLeve` or completes `JournalResult`. |
-| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over items in `Request` addon and settles. |
-| | `game.closeAddons` | `exec.out` | Closes comma-separated UI addons (for `OnError` recovery). |
+| | `game.closeAddons` | `exec.out` | Closes all open NPC/UI windows (or specific comma-separated addons), catching nested parent menus like `GuildLeve` returning to `SelectString`. |
+| **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by ID or title. |
+| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items in `Request` addon via `AgentNpcTrade` and settles. |
+| | `game.completeTurnIn` | `exec.out`, `exec.error` | Waits for `JournalResult` or `JournalAccept` and clicks Complete, Accept, or Decline. |

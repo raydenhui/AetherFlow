@@ -26,22 +26,28 @@ internal sealed class FakeGameGateway : IGameGateway
     public Func<string, string?, int?, MenuSelectResult>? SelectMenuHandler { get; set; }
     public bool SelectYesNoResult { get; set; } = true;
     public bool LeveActionResult { get; set; } = true;
+    public bool JournalActionResult { get; set; } = true;
     public Func<string, int, bool>? IsAddonReadyHandler { get; set; }
     public Func<uint, CancellationToken, Task<bool>>? InteractOverrideAsync { get; set; }
+    public Action<string>? OnAddonClosed { get; set; }
+    public Func<IReadOnlyList<string>, int>? CloseAddonsOverride { get; set; }
 
     public int InteractCalls { get; private set; }
     public int TalkAdvanceCalls { get; private set; }
     public int SelectMenuCalls { get; private set; }
     public int SelectYesNoCalls { get; private set; }
     public int LeveActionCalls { get; private set; }
+    public int JournalActionCalls { get; private set; }
     public int HandOverCalls { get; private set; }
     public int LeveCompleteCalls { get; private set; }
+    public int CloseAddonsCalls { get; private set; }
     public int AddonReadyPolls { get; private set; }
 
     public List<string> ClosedAddons { get; } = [];
     public (string AddonName, string? Pattern, int? FallbackIndex)? LastSelectMenuArgs { get; private set; }
     public (bool Accept, string? PromptContains, bool SkipIfClosed)? LastYesNoArgs { get; private set; }
     public (string Mode, uint LeveId, string? TitleContains)? LastLeveArgs { get; private set; }
+    public string? LastJournalAction { get; private set; }
     public CapturedNpcInfo? TargetNpc { get; set; } = new(1037282, "Grigge", 2.1f, new Vec3(10, 0, 12));
 
     public void SetItemCount(uint itemId, bool hq, int count) => _items[(itemId, hq)] = count;
@@ -145,6 +151,34 @@ internal sealed class FakeGameGateway : IGameGateway
         return Task.FromResult(true);
     }
 
+    public Task<bool> JournalActionAsync(string action, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        JournalActionCalls++;
+        LastJournalAction = action;
+        if (!JournalActionResult)
+            return Task.FromResult(false);
+
+        switch (action.Trim().ToLowerInvariant())
+        {
+            case "complete":
+                if (!_readyAddons.Remove("JournalResult"))
+                    return Task.FromResult(false);
+                LeveCompleteCalls++;
+                LatestSnapshot = LatestSnapshot with { LeveAllowances = Math.Max(0, LatestSnapshot.LeveAllowances - 1) };
+                return Task.FromResult(true);
+
+            case "accept":
+                return Task.FromResult(_readyAddons.Remove("JournalAccept"));
+
+            case "decline":
+                return Task.FromResult(_readyAddons.Remove("JournalResult") || _readyAddons.Remove("JournalAccept"));
+
+            default:
+                return Task.FromResult(false);
+        }
+    }
+
     public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -161,13 +195,24 @@ internal sealed class FakeGameGateway : IGameGateway
     public Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var count = 0;
+        CloseAddonsCalls++;
+        if (CloseAddonsOverride is not null)
+            return Task.FromResult(CloseAddonsOverride(addonNames));
+
+        var closedThisPass = new List<string>();
         foreach (var name in addonNames)
         {
             ClosedAddons.Add(name);
-            if (_readyAddons.Remove(name)) count++;
+            if (_readyAddons.Remove(name))
+                closedThisPass.Add(name);
         }
-        return Task.FromResult(count);
+
+        // Fire reopen callbacks after the frame pass finishes, matching real FFXIV where
+        // closing GuildLeve reopens SelectString on a later frame rather than synchronously.
+        foreach (var name in closedThisPass)
+            OnAddonClosed?.Invoke(name);
+
+        return Task.FromResult(closedThisPass.Count);
     }
 
     public Task<CapturedNpcInfo?> CaptureTargetNpcAsync(CancellationToken ct) => Task.FromResult(TargetNpc);

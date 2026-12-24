@@ -15,7 +15,7 @@ public sealed class NodeRegistryContractTests
         var registry = new BuiltInNodeRegistry();
         var defs = registry.GetDefinitions();
 
-        Assert.Equal(16, defs.Count);
+        Assert.Equal(17, defs.Count);
         Assert.Equal(defs.Count, defs.Select(d => d.TypeId).Distinct(StringComparer.Ordinal).Count());
 
         foreach (var def in defs)
@@ -51,6 +51,13 @@ public sealed class NodeRegistryContractTests
                     Assert.NotNull(param.Options);
                     Assert.NotEmpty(param.Options!);
                     Assert.Contains(param.Options!, o => o.Value == param.DefaultValue.AsString());
+                }
+
+                if (param.VisibleWhen is not null)
+                {
+                    Assert.False(string.IsNullOrWhiteSpace(param.VisibleWhen.ParamKey), $"{def.TypeId}.{param.Key} VisibleWhen.ParamKey empty");
+                    Assert.NotEmpty(param.VisibleWhen.Values);
+                    Assert.Contains(def.Parameters, p => string.Equals(p.Key, param.VisibleWhen.ParamKey, StringComparison.Ordinal));
                 }
 
                 // Default value kind matches declared field type
@@ -148,7 +155,7 @@ public sealed class NodeRegistryContractTests
             while (!cts.IsCancellationRequested)
             {
                 var defs = registry.GetDefinitions();
-                Assert.True(defs.Count >= 16);
+                Assert.True(defs.Count >= 17);
                 foreach (var d in defs)
                     Assert.False(string.IsNullOrEmpty(d.TypeId));
                 Assert.True(registry.TryGet("core.start", out var _));

@@ -4,7 +4,8 @@ import {
   GraphStore,
   parseConfigValue,
   inferGhostPorts,
-  computeFitView
+  computeFitView,
+  isParameterVisible
 } from '../../src/AetherFlow.Plugin/Resources/Web/graph-store.js';
 
 const START_SCHEMA = {
@@ -451,4 +452,27 @@ test('computeFitView frames nodes within clamped zoom [0.35, 1.0] and handles em
     { position: { x: 5000, y: 4000 } }
   ], 800, 600, 60);
   assert.equal(huge.zoom, 0.35);
+});
+
+test('isParameterVisible evaluates visibleWhen conditions with default fallback and case-insensitivity', () => {
+  const allParams = [
+    { key: 'mode', defaultValue: 'all' },
+    { key: 'addonNames', defaultValue: 'GuildLeve', visibleWhen: { paramKey: 'mode', values: ['specific'] } },
+    { key: 'settleMs', defaultValue: 350 }
+  ];
+
+  // Unconditional parameter is always visible
+  assert.equal(isParameterVisible(allParams[2], {}, allParams), true);
+  assert.equal(isParameterVisible(null, {}, allParams), true);
+
+  // Conditional parameter uses controller defaultValue ('all') when config omits 'mode'
+  assert.equal(isParameterVisible(allParams[1], {}, allParams), false);
+  assert.equal(isParameterVisible(allParams[1], { mode: 'all' }, allParams), false);
+
+  // Matches explicitly and case-insensitively
+  assert.equal(isParameterVisible(allParams[1], { mode: 'specific' }, allParams), true);
+  assert.equal(isParameterVisible(allParams[1], { mode: 'SPECIFIC' }, allParams), true);
+
+  // Malformed visibleWhen safely defaults to visible
+  assert.equal(isParameterVisible({ key: 'x', visibleWhen: { paramKey: '', values: [] } }, {}, allParams), true);
 });

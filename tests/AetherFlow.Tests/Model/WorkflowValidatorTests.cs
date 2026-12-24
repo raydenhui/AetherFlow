@@ -258,4 +258,35 @@ public sealed class WorkflowValidatorTests
         var validResolver = new InMemoryWorkflowResolver(validCaller, leaf);
         Assert.Empty(WorkflowValidator.ValidateForRun(validCaller, _registry, validResolver));
     }
+
+    [Fact]
+    public void ValidatesDeprecatedLeveModesAndNewTurnInAndCloseModes()
+    {
+        var wf = new WorkflowGraph
+        {
+            Id = "wf-node-modes",
+            Name = "Node Modes",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "l1", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("complete") } },
+                new WorkflowNode { Id = "l2", Type = "game.leveAction", Config = new() { ["mode"] = WorkflowValue.FromString("close") } },
+                new WorkflowNode { Id = "ct", Type = "game.completeTurnIn", Config = new() { ["action"] = WorkflowValue.FromString("badAction") } },
+                new WorkflowNode { Id = "cw", Type = "game.closeAddons", Config = new() { ["mode"] = WorkflowValue.FromString("badMode") } }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "l1", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "l1", FromPort = "exec.out", ToNode = "l2", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e3", FromNode = "l2", FromPort = "exec.out", ToNode = "ct", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e4", FromNode = "ct", FromPort = "exec.out", ToNode = "cw", ToPort = "exec.in" }
+            ]
+        };
+
+        var issues = WorkflowValidator.ValidateForRun(wf, _registry);
+        Assert.Contains(issues, i => i.NodeId == "l1" && i.Code == "DEPRECATED_LEVE_ACTION_MODE" && i.Severity == ValidationSeverity.Warning);
+        Assert.Contains(issues, i => i.NodeId == "l2" && i.Code == "DEPRECATED_LEVE_ACTION_MODE" && i.Severity == ValidationSeverity.Warning);
+        Assert.Contains(issues, i => i.NodeId == "ct" && i.Code == "INVALID_JOURNAL_ACTION" && i.Severity == ValidationSeverity.Error);
+        Assert.Contains(issues, i => i.NodeId == "cw" && i.Code == "INVALID_CLOSE_MODE" && i.Severity == ValidationSeverity.Error);
+    }
 }
