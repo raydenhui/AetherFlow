@@ -315,7 +315,7 @@
     .node-group.collapsed .node-group-body { grid-template-rows: 0fr; opacity: 0; }
     .node-group-inner { overflow: hidden; }
     .node-card-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr));
       gap: 11px; padding: 14px 16px 16px; border-top: 1px solid var(--divider);
     }
 
@@ -339,6 +339,7 @@
     .catalog-node-type {
       font-family: var(--font-mono); font-size: 10px; color: var(--muted);
       background: var(--input-bg); border: 1px solid var(--border); border-radius: 6px; padding: 1.5px 6px; white-space: nowrap;
+      max-width: 148px; overflow: hidden; text-overflow: ellipsis;
     }
     .catalog-node-desc { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.45; min-height: 34px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .catalog-node-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--divider); margin-top: auto; }
@@ -510,6 +511,20 @@
 
     .toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 200; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
     .toast { padding: 8px 14px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--accent-border); box-shadow: var(--panel-shadow); font-size: 12px; font-weight: 500; }
+
+    @media (max-width: 900px) {
+      .dash-main { padding: 20px 20px 32px; }
+      .nodes-search-wrap { flex: 1 1 100%; max-width: none; }
+      .node-group-tagline { display: none; }
+    }
+    @media (max-width: 680px) {
+      .dashboard-shell { flex-direction: column; }
+      .dash-sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 12px; gap: 8px; }
+      .dash-nav { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .dash-nav-label, .dash-sidebar-footer .bridge-card { display: none; }
+      .dash-nav-item { width: auto; padding: 6px 10px; }
+      .dash-sidebar-footer { padding-top: 6px; flex-direction: row; justify-content: flex-end; }
+    }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -794,10 +809,13 @@
       search: '',
       category: 'all',
       collapsed: new Set(),
+      searchCollapsed: new Set(),
       paletteCollapsed: new Set(),
+      paletteSearchCollapsed: new Set(),
       detailId: null,
       detailTab: 'overview',
       exprSearch: '',
+      lastDrawerTriggerEl: null,
       canvasNodes: ['core.start', 'core.while', 'game.interactNpc', 'game.handOverItem']
     };
 
@@ -805,6 +823,35 @@
     const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const activeNodes = () => state.includeFuture ? [...BUILTIN_NODES, ...FUTURE_PACK_NODES] : BUILTIN_NODES;
     const portTone = (id) => ({ 'exec.true': 'is-true', 'exec.false': 'is-false', 'exec.body': 'is-body', 'exec.done': 'is-done', 'exec.error': 'is-error' }[id] || '');
+    const sampleNodeId = (typeId) => {
+      const t = String(typeId || '').trim();
+      const raw = t.includes('.') ? t.split('.').slice(1).join('_') : t;
+      return `n_${raw.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || 'node'}`;
+    };
+
+    function saveDrawerFocus() {
+      const a = document.activeElement;
+      if (a && a !== document.body && !$('nd-backdrop').contains(a) && !$('expr-backdrop').contains(a)) {
+        state.lastDrawerTriggerEl = a;
+      }
+    }
+    function restoreDrawerFocus() {
+      const el = state.lastDrawerTriggerEl;
+      state.lastDrawerTriggerEl = null;
+      if (el && el.isConnected && typeof el.focus === 'function') el.focus();
+    }
+    function trapDrawerTab(e, container) {
+      if (e.key !== 'Tab' || !container) return;
+      const focusables = [...container.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.classList.contains('hidden') && el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !container.contains(document.activeElement)) { e.preventDefault(); last.focus(); }
+      } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+        e.preventDefault(); first.focus();
+      }
+    }
 
     function toast(msg) {
       const el = document.createElement('div');
@@ -863,9 +910,11 @@
         pillHost.appendChild(b);
       }
 
+      const activeCol = q ? state.searchCollapsed : state.collapsed;
       const visibleCats = cats.filter((c) => filtered.some((n) => n.category === c));
-      const allCollapsed = visibleCats.length > 0 && visibleCats.every((c) => state.collapsed.has(c));
+      const allCollapsed = visibleCats.length > 0 && visibleCats.every((c) => activeCol.has(c));
       $('btn-toggle-all').textContent = allCollapsed ? 'Expand All' : 'Collapse All';
+      $('btn-toggle-all').disabled = visibleCats.length === 0;
 
       const host = $('nodes-group-list');
       host.innerHTML = '';
@@ -877,7 +926,7 @@
       for (const cat of visibleCats) {
         const items = filtered.filter((n) => n.category === cat);
         const info = CAT_INFO[cat] || { accent: '#6366f1', tagline: 'Extension pack nodes' };
-        const isCol = !q && state.collapsed.has(cat);
+        const isCol = activeCol.has(cat);
 
         const sec = document.createElement('section');
         sec.className = `node-group${isCol ? ' collapsed' : ''}`;
@@ -899,12 +948,14 @@
           </button>
           <div class="node-group-body"><div class="node-group-inner"><div class="node-card-grid"></div></div></div>
         `;
-        sec.querySelector('.node-group-head').addEventListener('click', () => {
-          if (state.collapsed.has(cat)) state.collapsed.delete(cat);
-          else state.collapsed.add(cat);
-          const nowCol = state.collapsed.has(cat);
+        const headBtn = sec.querySelector('.node-group-head');
+        headBtn.addEventListener('click', () => {
+          if (activeCol.has(cat)) activeCol.delete(cat);
+          else activeCol.add(cat);
+          const nowCol = activeCol.has(cat);
           sec.classList.toggle('collapsed', nowCol);
-          $('btn-toggle-all').textContent = visibleCats.every((c) => state.collapsed.has(c)) ? 'Expand All' : 'Collapse All';
+          headBtn.setAttribute('aria-expanded', nowCol ? 'false' : 'true');
+          $('btn-toggle-all').textContent = visibleCats.every((c) => activeCol.has(c)) ? 'Expand All' : 'Collapse All';
         });
 
         const grid = sec.querySelector('.node-card-grid');
@@ -952,6 +1003,7 @@
     }
 
     function openDetail(typeId) {
+      saveDrawerFocus();
       state.detailId = typeId;
       state.detailTab = 'overview';
       renderDetail();
@@ -959,9 +1011,21 @@
       bd.classList.remove('hidden');
       bd.classList.add('is-entering');
       requestAnimationFrame(() => requestAnimationFrame(() => bd.classList.remove('is-entering')));
+      $('btn-close-nd').focus();
     }
 
-    function closeDetail() { $('nd-backdrop').classList.add('hidden'); }
+    function closeDetail(restore = true) {
+      const bd = $('nd-backdrop');
+      bd.classList.add('hidden');
+      bd.classList.remove('is-entering');
+      if (restore) restoreDrawerFocus();
+    }
+    function closeExpr(restore = true) {
+      const bd = $('expr-backdrop');
+      bd.classList.add('hidden');
+      bd.classList.remove('is-entering');
+      if (restore) restoreDrawerFocus();
+    }
 
     function renderDetail() {
       const n = activeNodes().find((x) => x.typeId === state.detailId);
@@ -998,7 +1062,7 @@
           </div>
         `;
       } else if (state.detailTab === 'outputs') {
-        const sid = 'n_' + n.typeId.split('.')[1].toLowerCase();
+        const sid = sampleNodeId(n.typeId);
         const outSec = document.createElement('div');
         outSec.className = 'nd-section';
         outSec.innerHTML = '<h3 class="nd-section-title">Runtime Outputs (Click to Copy)</h3>';
@@ -1017,7 +1081,7 @@
         errSec.innerHTML = `<h3 class="nd-section-title">Error Codes</h3><div style="display:flex;flex-wrap:wrap;gap:6px;">${n.errors.length ? n.errors.map((e) => `<span class="nd-pill nd-pill-err">${esc(e)}</span>`).join('') : '<span class="nd-pill nd-pill-ok">No runtime faults</span>'}</div>`;
         body.appendChild(errSec);
       } else {
-        const sid = 'n_' + n.typeId.split('.')[1].toLowerCase();
+        const sid = sampleNodeId(n.typeId);
         const json = JSON.stringify({ id: sid, type: n.typeId, label: n.displayName, config: n.example }, null, 2);
         body.innerHTML = `<div class="nd-section"><h3 class="nd-section-title">Example Node JSON</h3><div class="nd-code-wrap"><pre class="nd-code">${esc(json)}</pre><button id="nd-copy-json" class="btn btn-xs nd-code-copy" type="button">Copy</button></div></div>`;
         $('nd-copy-json').addEventListener('click', () => copy(json));
@@ -1032,23 +1096,27 @@
       const cats = [...new Set(addable.map((n) => n.category))];
       const host = $('palette-list');
       host.innerHTML = '';
+      const activePalCol = q ? state.paletteSearchCollapsed : state.paletteCollapsed;
       for (const cat of cats) {
         const items = addable.filter((n) => n.category === cat);
         const info = CAT_INFO[cat] || { accent: '#6366f1' };
-        const isCol = !q && state.paletteCollapsed.has(cat);
+        const isCol = activePalCol.has(cat);
         const grp = document.createElement('div');
         grp.className = `palette-group${isCol ? ' collapsed' : ''}`;
         grp.innerHTML = `
-          <button type="button" class="palette-group-head">
+          <button type="button" class="palette-group-head" aria-expanded="${!isCol}">
             <span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:${info.accent};"></span>${esc(cat)}</span>
             <span style="display:inline-flex;align-items:center;gap:5px;"><span class="mono">${items.length}</span><svg class="ico palette-group-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg></span>
           </button>
           <div class="palette-group-body"><div class="palette-group-inner"></div></div>
         `;
-        grp.querySelector('.palette-group-head').addEventListener('click', () => {
-          if (state.paletteCollapsed.has(cat)) state.paletteCollapsed.delete(cat);
-          else state.paletteCollapsed.add(cat);
-          grp.classList.toggle('collapsed', state.paletteCollapsed.has(cat));
+        const palHead = grp.querySelector('.palette-group-head');
+        palHead.addEventListener('click', () => {
+          if (activePalCol.has(cat)) activePalCol.delete(cat);
+          else activePalCol.add(cat);
+          const nowCol = activePalCol.has(cat);
+          grp.classList.toggle('collapsed', nowCol);
+          palHead.setAttribute('aria-expanded', nowCol ? 'false' : 'true');
         });
         const inner = grp.querySelector('.palette-group-inner');
         for (const n of items) {
@@ -1119,8 +1187,8 @@
 
     $('btn-theme').addEventListener('click', toggleTheme);
     $('btn-theme-ed').addEventListener('click', toggleTheme);
-    $('nodes-search').addEventListener('input', (e) => { state.search = e.target.value; renderNodes(); });
-    $('palette-search').addEventListener('input', renderPalette);
+    $('nodes-search').addEventListener('input', (e) => { state.search = e.target.value; state.searchCollapsed.clear(); renderNodes(); });
+    $('palette-search').addEventListener('input', () => { state.paletteSearchCollapsed.clear(); renderPalette(); });
 
     $('btn-future-toggle').addEventListener('click', () => {
       state.includeFuture = !state.includeFuture;
@@ -1131,27 +1199,35 @@
     });
 
     $('btn-toggle-all').addEventListener('click', () => {
-      const cats = [...new Set(activeNodes().map((n) => n.category))];
-      const allCol = cats.every((c) => state.collapsed.has(c));
-      if (allCol) state.collapsed.clear();
-      else cats.forEach((c) => state.collapsed.add(c));
+      const q = state.search.trim().toLowerCase();
+      const activeCol = q ? state.searchCollapsed : state.collapsed;
+      const list = activeNodes().filter((n) => {
+        if (state.category !== 'all' && n.category !== state.category) return false;
+        if (!q) return true;
+        return `${n.typeId} ${n.displayName} ${n.category} ${n.shortDesc} ${n.desc} ${n.params.map((p) => p.key).join(' ')} ${n.errors.join(' ')}`.toLowerCase().includes(q);
+      });
+      const visibleCats = [...new Set(list.map((n) => n.category))];
+      const allCol = visibleCats.length > 0 && visibleCats.every((c) => activeCol.has(c));
+      if (allCol) visibleCats.forEach((c) => activeCol.delete(c));
+      else visibleCats.forEach((c) => activeCol.add(c));
       renderNodes();
     });
 
     document.querySelectorAll('[data-nd-tab]').forEach((b) => b.addEventListener('click', () => { state.detailTab = b.dataset.ndTab; renderDetail(); }));
-    $('btn-close-nd').addEventListener('click', closeDetail);
-    $('nd-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('nd-backdrop')) closeDetail(); });
+    $('btn-close-nd').addEventListener('click', () => closeDetail(true));
+    $('nd-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('nd-backdrop')) closeDetail(true); });
     $('nd-type-copy').addEventListener('click', () => copy(state.detailId));
     $('btn-nd-copy').addEventListener('click', () => copy(state.detailId));
     $('btn-nd-add').addEventListener('click', () => {
       if (!state.detailId || state.detailId === 'core.start') return;
       state.canvasNodes.push(state.detailId);
-      closeDetail();
+      closeDetail(false);
       switchView('editor');
       toast(`Added "${state.detailId}" to Canvas Editor`);
     });
 
     $('btn-open-expr').addEventListener('click', () => {
+      saveDrawerFocus();
       renderExprList();
       const bd = $('expr-backdrop');
       bd.classList.remove('hidden');
@@ -1159,14 +1235,18 @@
       requestAnimationFrame(() => requestAnimationFrame(() => bd.classList.remove('is-entering')));
       $('expr-search').focus();
     });
-    $('btn-close-expr').addEventListener('click', () => $('expr-backdrop').classList.add('hidden'));
-    $('expr-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('expr-backdrop')) $('expr-backdrop').classList.add('hidden'); });
+    $('btn-close-expr').addEventListener('click', () => closeExpr(true));
+    $('expr-backdrop').addEventListener('mousedown', (e) => { if (e.target === $('expr-backdrop')) closeExpr(true); });
     $('expr-search').addEventListener('input', (e) => { state.exprSearch = e.target.value; renderExprList(); });
 
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        if (!$('expr-backdrop').classList.contains('hidden')) { trapDrawerTab(e, $('expr-backdrop')); return; }
+        if (!$('nd-backdrop').classList.contains('hidden')) { trapDrawerTab(e, $('nd-backdrop')); return; }
+      }
       if (e.key === 'Escape') {
-        closeDetail();
-        $('expr-backdrop').classList.add('hidden');
+        if (!$('expr-backdrop').classList.contains('hidden')) { closeExpr(true); return; }
+        if (!$('nd-backdrop').classList.contains('hidden')) { closeDetail(true); return; }
       }
     });
 

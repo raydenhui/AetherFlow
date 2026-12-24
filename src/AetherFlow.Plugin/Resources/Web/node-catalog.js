@@ -335,6 +335,12 @@ function hashCategoryName(name) {
   return Math.abs(hash);
 }
 
+function sanitizeHexColor(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Return consistent accent color, tagline, and icon key for any category name
  * (including future custom categories registered by Node Packs or IPC addons).
@@ -352,7 +358,7 @@ export function getCategoryAppearance(categoryName, fallbackAccent = null) {
   const paletteAccent = FALLBACK_CATEGORY_PALETTE[hashCategoryName(clean) % FALLBACK_CATEGORY_PALETTE.length];
   return {
     name: clean,
-    accent: fallbackAccent || paletteAccent,
+    accent: sanitizeHexColor(fallbackAccent) || paletteAccent,
     tagline: 'Extension pack nodes',
     icon: 'pack'
   };
@@ -409,7 +415,8 @@ export function buildNodeCatalogItem(schema) {
   const category = typeof schema.category === 'string' && schema.category.trim() !== ''
     ? schema.category.trim()
     : 'Other';
-  const catStyle = getCategoryAppearance(category, schema.accentColor || null);
+  const safeAccent = sanitizeHexColor(schema.accentColor);
+  const catStyle = getCategoryAppearance(category, safeAccent);
   const dotIdx = typeId.indexOf('.');
   const packPrefix = dotIdx > 0 ? typeId.slice(0, dotIdx) : 'custom';
 
@@ -462,7 +469,7 @@ export function buildNodeCatalogItem(schema) {
     category,
     packPrefix,
     isBuiltIn: Boolean(meta),
-    accentColor: schema.accentColor || catStyle.accent,
+    accentColor: safeAccent || catStyle.accent,
     shortDesc,
     description: fullDesc || shortDesc,
     tip: (meta && meta.tip) || '',
@@ -590,15 +597,25 @@ export function filterExpressionFunctions(query = '') {
 }
 
 /**
+ * Build a sanitized, valid expression-safe sample node ID for any node typeId
+ * (shared by the Detail Drawer's Outputs & Errors tab and JSON snippet tab).
+ */
+export function buildSampleNodeId(typeId) {
+  if (typeof typeId !== 'string' || typeId.trim() === '') return 'n_node';
+  const trimmed = typeId.trim();
+  const rawSuffix = trimmed.includes('.') ? trimmed.split('.').slice(1).join('_') : trimmed;
+  const clean = rawSuffix.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+  return `n_${clean || 'node'}`;
+}
+
+/**
  * Build a clean `schemaVersion: 1` node JSON snippet for the Node Detail drawer.
  */
 export function buildNodeExampleSnippet(item) {
   if (!item || typeof item.typeId !== 'string') return '{}';
-  const rawSuffix = item.typeId.includes('.') ? item.typeId.split('.').slice(1).join('_') : item.typeId;
-  const safeId = `n_${rawSuffix.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || 'node'}`;
   return JSON.stringify(
     {
-      id: safeId,
+      id: buildSampleNodeId(item.typeId),
       type: item.typeId,
       label: item.displayName,
       config: item.exampleConfig || {}

@@ -2141,11 +2141,10 @@ textarea.input {
 }
 .node-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(262px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr));
   gap: 11px;
-  padding: 4px 16px 16px;
+  padding: 14px 16px 16px;
   border-top: 1px solid var(--divider);
-  padding-top: 14px;
 }
 
 /* Minimal, Modern Node Card */
@@ -2217,6 +2216,9 @@ textarea.input {
   padding: 1.5px 6px;
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .catalog-node-desc {
   margin: 0;
@@ -2819,6 +2821,55 @@ textarea.input {
 .expr-syntax-pill .mono {
   color: var(--expr-text);
   font-size: 10.5px;
+}
+
+/* Responsive Breakpoints for Nodes Page & Dashboard Shell */
+@media (max-width: 900px) {
+  .nodes-main {
+    padding: 20px 20px 32px;
+  }
+  .nodes-search-wrap {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .node-group-head {
+    padding: 12px 14px;
+  }
+  .node-group-tagline {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .dashboard-shell {
+    flex-direction: column;
+  }
+  .dash-sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .dash-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .dash-nav-label,
+  .dash-sidebar-footer .bridge-card {
+    display: none;
+  }
+  .dash-nav-item {
+    width: auto;
+    padding: 6px 10px;
+  }
+  .dash-sidebar-footer {
+    padding-top: 6px;
+    flex-direction: row;
+    justify-content: flex-end;
+  }
 }
 
 /* Reduced Motion Support */

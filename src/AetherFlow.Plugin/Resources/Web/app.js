@@ -16,6 +16,7 @@ import {
 import {
   buildNodeCatalogItem,
   buildNodeExampleSnippet,
+  buildSampleNodeId,
   filterExpressionFunctions,
   groupNodeCatalog
 } from './node-catalog.js';
@@ -59,10 +60,13 @@ const state = {
   nodesSearch: '',
   nodesCategory: 'all',
   collapsedNodeGroups: new Set(),
+  searchCollapsedNodeGroups: new Set(),
   collapsedPaletteGroups: new Set(),
+  searchCollapsedPaletteGroups: new Set(),
   detailNodeTypeId: null,
   detailTab: 'overview',
   exprRefSearch: '',
+  lastDrawerTriggerEl: null,
 
   settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
   settingsDraft: null,
@@ -290,10 +294,10 @@ function cssEscape(value) {
 }
 
 function hexToRgba(hex, alpha) {
-  const clean = String(hex || '#6366f1').replace('#', '');
+  const clean = String(hex || '#6366f1').trim().replace('#', '');
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return `rgba(99, 102, 241, ${alpha})`;
   const num = parseInt(full, 16);
-  if (Number.isNaN(num)) return `rgba(99, 102, 241, ${alpha})`;
   return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
 }
 
@@ -715,7 +719,7 @@ function renderHistoryPane() {
 // 4. View Switcher & Workflows Main Dashboard
 // =============================================================================
 
-async function showView(viewName, workflowId = null, autoRun = false) {
+async function showView(viewName, workflowId = null, autoRun = false, { syncFit = false } = {}) {
   closeContextMenu();
   els.wfMenu.classList.add('hidden');
   if (viewName === 'dashboard') {
@@ -743,7 +747,7 @@ async function showView(viewName, workflowId = null, autoRun = false) {
     els.viewEditor.classList.remove('hidden');
     const targetId = workflowId || state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
     if (targetId && (!store.workflow || store.workflow.id !== targetId)) {
-      await loadWorkflowById(targetId);
+      await loadWorkflowById(targetId, { syncFit });
     } else if (store.workflow) {
       populateWorkflowSelectOptions(store.workflow.id);
       renderCanvas();
@@ -927,8 +931,9 @@ function renderPalette() {
     return;
   }
 
+  const activeCollapsed = q ? state.searchCollapsedPaletteGroups : state.collapsedPaletteGroups;
   for (const group of catalog.groups) {
-    const isCollapsed = !q && state.collapsedPaletteGroups.has(group.id);
+    const isCollapsed = activeCollapsed.has(group.id);
     const grpEl = document.createElement('div');
     grpEl.className = `palette-group${isCollapsed ? ' collapsed' : ''}`;
 
@@ -947,9 +952,9 @@ function renderPalette() {
       </span>
     `;
     headBtn.addEventListener('click', () => {
-      if (state.collapsedPaletteGroups.has(group.id)) state.collapsedPaletteGroups.delete(group.id);
-      else state.collapsedPaletteGroups.add(group.id);
-      const nowCollapsed = state.collapsedPaletteGroups.has(group.id);
+      if (activeCollapsed.has(group.id)) activeCollapsed.delete(group.id);
+      else activeCollapsed.add(group.id);
+      const nowCollapsed = activeCollapsed.has(group.id);
       grpEl.classList.toggle('collapsed', nowCollapsed);
       headBtn.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
     });
@@ -1069,7 +1074,9 @@ function renderNodesCatalog() {
     els.nodesCatPills.appendChild(pill);
   }
 
-  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
+  const isSearching = state.nodesSearch.trim().length > 0;
+  const activeCollapsed = isSearching ? state.searchCollapsedNodeGroups : state.collapsedNodeGroups;
+  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => activeCollapsed.has(g.id));
   els.btnNodesToggleAll.textContent = allCollapsed ? 'Expand All' : 'Collapse All';
   els.btnNodesToggleAll.disabled = catalog.groups.length === 0;
 
@@ -1083,9 +1090,8 @@ function renderNodesCatalog() {
     return;
   }
 
-  const isSearching = state.nodesSearch.trim().length > 0;
   for (const group of catalog.groups) {
-    const isCollapsed = !isSearching && state.collapsedNodeGroups.has(group.id);
+    const isCollapsed = activeCollapsed.has(group.id);
     const section = document.createElement('section');
     section.className = `node-group${isCollapsed ? ' collapsed' : ''}`;
     section.dataset.groupId = group.id;
@@ -1110,12 +1116,12 @@ function renderNodesCatalog() {
       </span>
     `;
     head.addEventListener('click', () => {
-      if (state.collapsedNodeGroups.has(group.id)) state.collapsedNodeGroups.delete(group.id);
-      else state.collapsedNodeGroups.add(group.id);
-      const nowCollapsed = state.collapsedNodeGroups.has(group.id);
+      if (activeCollapsed.has(group.id)) activeCollapsed.delete(group.id);
+      else activeCollapsed.add(group.id);
+      const nowCollapsed = activeCollapsed.has(group.id);
       section.classList.toggle('collapsed', nowCollapsed);
       head.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
-      const everyCollapsed = catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
+      const everyCollapsed = catalog.groups.every((g) => activeCollapsed.has(g.id));
       els.btnNodesToggleAll.textContent = everyCollapsed ? 'Expand All' : 'Collapse All';
     });
     section.appendChild(head);
@@ -1161,12 +1167,9 @@ function renderNodesCatalog() {
           addCtxItem(menu, 'Copy Type ID', () => copyText(item.typeId));
           if (item.canAddToCanvas) {
             addCtxSep(menu);
-            addCtxItem(menu, '+ Add to Canvas', async () => {
+            addCtxItem(menu, '+ Add to Canvas', () => {
               const schema = state.schemaById.get(item.typeId);
-              if (!schema) return;
-              if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
-              if (store.workflow) addNodeCentered(schema);
-              else showToast('Create or open a workflow first to add nodes');
+              if (schema) addSchemaToCanvasFromCatalog(schema);
             });
           }
         });
@@ -1186,7 +1189,7 @@ function renderMiniPreviewCardHtml(item) {
     const exVal = Object.prototype.hasOwnProperty.call(item.exampleConfig, p.key)
       ? item.exampleConfig[p.key]
       : p.defaultValue;
-    const strVal = exVal === '' ? '""' : String(exVal);
+    const strVal = (exVal === '' || exVal === null || exVal === undefined) ? '""' : String(exVal);
     const isExpr = p.exprMode === 'raw' || strVal.includes('{{');
     return `
       <div class="nd-mini-param-row">
@@ -1229,7 +1232,62 @@ function renderExprModePillHtml(exprMode) {
   return '<span class="nd-pill" title="Fixed literal">Fixed</span>';
 }
 
+function saveDrawerTriggerFocus() {
+  const active = document.activeElement;
+  if (active && active !== document.body && !els.nodeDetailBackdrop.contains(active) && !els.exprRefBackdrop.contains(active)) {
+    state.lastDrawerTriggerEl = active;
+  }
+}
+
+function restoreDrawerTriggerFocus() {
+  const trigger = state.lastDrawerTriggerEl;
+  state.lastDrawerTriggerEl = null;
+  if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
+function trapFocusInContainer(e, container) {
+  if (e.key !== 'Tab' || !container) return;
+  const focusables = [...container.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.classList.contains('hidden') && el.offsetParent !== null);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !container.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+async function addSchemaToCanvasFromCatalog(schema) {
+  if (!schema || schema.typeId === 'core.start') return;
+  if (state.activeView !== 'editor') {
+    let targetId = state.activeWorkflowId || (store.workflow && store.workflow.id) || (state.workflows[0] && state.workflows[0].id);
+    if (!targetId && state.connected) {
+      await refreshWorkflowList();
+      targetId = state.workflows[0] && state.workflows[0].id;
+    }
+    if (!targetId) {
+      showToast('No workflows yet — create a workflow first to add nodes');
+      return;
+    }
+    await showView('editor', targetId, false, { syncFit: true });
+  }
+  if (store.workflow) {
+    addNodeCentered(schema);
+  } else {
+    showToast('No workflows yet — create a workflow first to add nodes');
+  }
+}
+
 function openNodeDetailDrawer(typeId, tab = 'overview') {
+  saveDrawerTriggerFocus();
   state.detailNodeTypeId = typeId;
   state.detailTab = tab;
   renderNodeDetailDrawer();
@@ -1242,9 +1300,10 @@ function openNodeDetailDrawer(typeId, tab = 'overview') {
   els.btnCloseNd.focus();
 }
 
-function closeNodeDetailDrawer() {
+function closeNodeDetailDrawer({ restoreFocus = true } = {}) {
   els.nodeDetailBackdrop.classList.add('hidden');
   els.nodeDetailBackdrop.classList.remove('is-entering');
+  if (restoreFocus) restoreDrawerTriggerFocus();
 }
 
 function renderNodeDetailDrawer() {
@@ -1316,7 +1375,7 @@ function renderNodeDetailDrawer() {
       </div>
     `;
   } else if (state.detailTab === 'outputs') {
-    const sampleId = `n_${(item.typeId.split('.')[1] || 'node').toLowerCase()}`;
+    const sampleId = buildSampleNodeId(item.typeId);
     const outputsSec = document.createElement('div');
     outputsSec.className = 'nd-section';
     outputsSec.innerHTML = '<h3 class="nd-section-title">Runtime Outputs (Click to Copy)</h3>';
@@ -1376,6 +1435,7 @@ function renderNodeDetailDrawer() {
 }
 
 function openExprRefDrawer() {
+  saveDrawerTriggerFocus();
   renderExprRefList();
   const backdrop = els.exprRefBackdrop;
   backdrop.classList.remove('hidden');
@@ -1386,9 +1446,10 @@ function openExprRefDrawer() {
   els.exprRefSearch.focus();
 }
 
-function closeExprRefDrawer() {
+function closeExprRefDrawer({ restoreFocus = true } = {}) {
   els.exprRefBackdrop.classList.add('hidden');
   els.exprRefBackdrop.classList.remove('is-entering');
+  if (restoreFocus) restoreDrawerTriggerFocus();
 }
 
 function renderExprRefList() {
@@ -2618,6 +2679,19 @@ function openDashboardContextMenu(clientX, clientY) {
   });
 }
 
+function openNodesCatalogContextMenu(clientX, clientY) {
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, 'Nodes Catalog');
+    addCtxItem(menu, 'Expressions Reference', () => openExprRefDrawer());
+    addCtxItem(menu, els.btnNodesToggleAll.textContent || 'Collapse All', () => els.btnNodesToggleAll.click(), { disabled: els.btnNodesToggleAll.disabled });
+    addCtxSep(menu);
+    addCtxItem(menu, 'Workflows Dashboard', () => showView('dashboard'));
+    addCtxItem(menu, 'Open Canvas Editor', () => showView('editor', state.activeWorkflowId));
+    addCtxItem(menu, 'Plugin & Studio Settings', () => openSettingsModal());
+    addCtxItem(menu, state.settings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode', () => toggleThemeAndSync());
+  });
+}
+
 function openWorkflowRowContextMenu(clientX, clientY, wf) {
   showContextMenuAt(clientX, clientY, (menu) => {
     addCtxHeader(menu, wf.name, String(wf.healthStatus || 'valid').toUpperCase());
@@ -3649,7 +3723,7 @@ function populateWorkflowSelectOptions(targetId) {
   return id;
 }
 
-async function loadWorkflowById(id, { silent = false } = {}) {
+async function loadWorkflowById(id, { silent = false, syncFit = false } = {}) {
   try {
     const wf = await rpc('workflow.get', { id });
     state.activeWorkflowId = wf.id;
@@ -3667,7 +3741,8 @@ async function loadWorkflowById(id, { silent = false } = {}) {
     applyRunStateIncremental();
     await runValidation();
     if (state.settings.autoFitOnOpen) {
-      requestAnimationFrame(() => fitView());
+      if (syncFit) fitView();
+      else requestAnimationFrame(() => fitView());
     }
     if (!silent) addLocalLog('INFO', `Loaded workflow "${wf.name}".`);
   } catch (err) {
@@ -3712,12 +3787,18 @@ els.navDashWorkflows.addEventListener('click', () => showView('dashboard'));
 els.navDashNodes.addEventListener('click', () => showView('nodes'));
 els.navDashEditor.addEventListener('click', () => showView('editor', state.activeWorkflowId));
 els.navDashSettings.addEventListener('click', () => openSettingsModal());
-els.nodesSearch.addEventListener('input', (e) => { state.nodesSearch = e.target.value; renderNodesCatalog(); });
+els.nodesSearch.addEventListener('input', (e) => {
+  state.nodesSearch = e.target.value;
+  state.searchCollapsedNodeGroups.clear();
+  renderNodesCatalog();
+});
 els.btnNodesToggleAll.addEventListener('click', () => {
+  const isSearching = state.nodesSearch.trim().length > 0;
+  const activeCollapsed = isSearching ? state.searchCollapsedNodeGroups : state.collapsedNodeGroups;
   const catalog = groupNodeCatalog(state.schemas, { search: state.nodesSearch, category: state.nodesCategory, includeStart: true });
-  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => state.collapsedNodeGroups.has(g.id));
-  if (allCollapsed) state.collapsedNodeGroups.clear();
-  else catalog.groups.forEach((g) => state.collapsedNodeGroups.add(g.id));
+  const allCollapsed = catalog.groups.length > 0 && catalog.groups.every((g) => activeCollapsed.has(g.id));
+  if (allCollapsed) catalog.groups.forEach((g) => activeCollapsed.delete(g.id));
+  else catalog.groups.forEach((g) => activeCollapsed.add(g.id));
   renderNodesCatalog();
 });
 els.btnOpenExprRef.addEventListener('click', () => openExprRefDrawer());
@@ -3742,15 +3823,8 @@ els.btnNdCopyType.addEventListener('click', () => { if (state.detailNodeTypeId) 
 els.btnNdAddCanvas.addEventListener('click', async () => {
   const schema = state.schemaById.get(state.detailNodeTypeId);
   if (!schema || schema.typeId === 'core.start') return;
-  closeNodeDetailDrawer();
-  if (state.activeView !== 'editor') {
-    await showView('editor', state.activeWorkflowId);
-  }
-  if (store.workflow) {
-    addNodeCentered(schema);
-  } else {
-    showToast('Create or open a workflow first to add nodes');
-  }
+  closeNodeDetailDrawer({ restoreFocus: false });
+  await addSchemaToCanvasFromCatalog(schema);
 });
 
 // Expressions Reference Drawer
@@ -3853,7 +3927,10 @@ els.btnDockClose.addEventListener('click', closeLeftDock);
 els.btnDockOpen.addEventListener('click', () => openLeftDock('nodes'));
 els.btnDockOpenVars.addEventListener('click', () => openLeftDock('vars'));
 els.btnDockOpenGame.addEventListener('click', () => openLeftDock('game'));
-els.paletteSearch.addEventListener('input', renderPalette);
+els.paletteSearch.addEventListener('input', () => {
+  state.searchCollapsedPaletteGroups.clear();
+  renderPalette();
+});
 els.btnAddVar.addEventListener('click', () => openVariableDialog(null));
 els.btnGsRefresh.addEventListener('click', async () => {
   try {
@@ -4023,7 +4100,8 @@ els.viewDashboard.addEventListener('contextmenu', (e) => {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   if (targetEl && (targetEl.closest('.wf-card') || targetEl.closest('.catalog-node-card'))) return;
   e.preventDefault();
-  openDashboardContextMenu(e.clientX, e.clientY);
+  if (state.activeView === 'nodes') openNodesCatalogContextMenu(e.clientX, e.clientY);
+  else openDashboardContextMenu(e.clientX, e.clientY);
 });
 
 els.stageContainer.addEventListener('mousedown', (e) => {
@@ -4113,6 +4191,17 @@ window.addEventListener('resize', () => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    if (!els.exprRefBackdrop.classList.contains('hidden')) {
+      trapFocusInContainer(e, els.exprRefBackdrop);
+      return;
+    }
+    if (!els.nodeDetailBackdrop.classList.contains('hidden')) {
+      trapFocusInContainer(e, els.nodeDetailBackdrop);
+      return;
+    }
+  }
+
   if (e.key === 'Escape') {
     closeContextMenu();
     els.wfMenu.classList.add('hidden');

@@ -5,6 +5,7 @@ import {
   NODE_GUIDE_META,
   buildNodeCatalogItem,
   buildNodeExampleSnippet,
+  buildSampleNodeId,
   filterExpressionFunctions,
   getCategoryAppearance,
   groupNodeCatalog
@@ -171,7 +172,7 @@ test('groupNodeCatalog supports includeStart=false, category filtering, search, 
   assert.deepEqual(empty.categories, [{ id: 'all', name: 'All', count: 0, accent: null }]);
 });
 
-test('getCategoryAppearance is deterministic for arbitrary future categories and handles blanks', () => {
+test('getCategoryAppearance is deterministic for arbitrary future categories and handles blanks and invalid accents', () => {
   const a1 = getCategoryAppearance('Fishing Automation');
   const a2 = getCategoryAppearance('Fishing Automation');
   assert.deepEqual(a1, a2);
@@ -179,6 +180,12 @@ test('getCategoryAppearance is deterministic for arbitrary future categories and
 
   const blank = getCategoryAppearance('   ');
   assert.equal(blank.name, 'Other');
+
+  const badAccent = getCategoryAppearance('Alpha Pack', 'not-a-hex; color:red');
+  assert.match(badAccent.accent, /^#[0-9a-f]{6}$/i);
+
+  const badItem = buildNodeCatalogItem({ typeId: 'alpha.bad', displayName: 'Bad', category: 'Alpha Pack', accentColor: 'javascript:alert(1)' });
+  assert.match(badItem.accentColor, /^#[0-9a-f]{6}$/i);
 });
 
 test('filterExpressionFunctions returns all 20 functions and filters cleanly', () => {
@@ -194,10 +201,20 @@ test('filterExpressionFunctions returns all 20 functions and filters cleanly', (
   assert.deepEqual(none, []);
 });
 
+test('buildSampleNodeId produces valid expression-safe identifiers for built-in, multi-dot, no-dot, and special-char IDs', () => {
+  assert.equal(buildSampleNodeId('game.interactNpc'), 'n_interactnpc');
+  assert.equal(buildSampleNodeId('pack.v2.walkTo'), 'n_v2_walkto');
+  assert.equal(buildSampleNodeId('pack-1.weird-op!'), 'n_weirdop');
+  assert.equal(buildSampleNodeId('customNode'), 'n_customnode');
+  assert.equal(buildSampleNodeId('pack.---!'), 'n_node');
+  assert.equal(buildSampleNodeId(''), 'n_node');
+  assert.equal(buildSampleNodeId(null), 'n_node');
+});
+
 test('buildNodeExampleSnippet outputs valid JSON for built-in and custom nodes', () => {
   const npc = buildNodeCatalogItem(SAMPLE_SCHEMAS[1]);
   const parsedNpc = JSON.parse(buildNodeExampleSnippet(npc));
-  assert.equal(parsedNpc.id, 'n_interactnpc');
+  assert.equal(parsedNpc.id, buildSampleNodeId(npc.typeId));
   assert.equal(parsedNpc.type, 'game.interactNpc');
   assert.equal(parsedNpc.config.expectedAddon, 'SelectString');
 
@@ -208,6 +225,7 @@ test('buildNodeExampleSnippet outputs valid JSON for built-in and custom nodes',
     parameters: [{ key: 'limit', fieldType: 'int', defaultValue: 42 }]
   });
   const parsedCustom = JSON.parse(buildNodeExampleSnippet(custom));
+  assert.equal(parsedCustom.id, buildSampleNodeId(custom.typeId));
   assert.equal(parsedCustom.id, 'n_weirdop');
   assert.equal(parsedCustom.config.limit, 42);
   assert.equal(buildNodeExampleSnippet(null), '{}');
