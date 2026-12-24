@@ -10,7 +10,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
 | `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` with cached ASTs and `{{ ... }}` templating. |
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
-| `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 16 standalone MVP nodes. |
+| `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 17 standalone MVP nodes. |
 | `src/AetherFlow.Core/Diagnostics/` | `net10.0` | Bounded async `SessionLogFile` writer for dev diagnostics. |
 | `src/AetherFlow.Core/Storage/` | `net10.0` | Atomic `WorkflowRepository` (`IWorkflowResolver`, `Rename`, `Duplicate`, `ImportJson`, `ExportJson`, `Changed`) and starter Levequest Turn-In template. |
 | `src/AetherFlow.Core/Web/` | `net10.0` | Wine-safe `LocalWebBridge` (`TcpListener` + `WebSocket.CreateFromStream`) and JSON-RPC DTOs. |

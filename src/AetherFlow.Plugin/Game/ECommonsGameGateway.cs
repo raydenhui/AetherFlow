@@ -28,6 +28,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         "GuildLeve",
         "Request",
         "JournalResult",
+        "JournalAccept",
         "Shop",
         "GrandCompanySupplyList"
     ];
@@ -220,12 +221,13 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 var entries = master.Entries;
                 return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
             }
-            else
+            if (string.Equals(addonName, "SelectString", StringComparison.OrdinalIgnoreCase))
             {
                 var master = new AddonMaster.SelectString(addon);
                 var entries = master.Entries;
                 return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
             }
+            return new MenuSelectResult(false, Error: $"Unsupported menu addon '{addonName}'.");
         }, ct);
 
     private static MenuSelectResult SelectEntry(List<(int Index, string Text, Action Select)> entries, string? pattern, int? fallbackIndex)
@@ -305,6 +307,39 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                     // Select first matching leve via GuildLeve callback (index 0 fallback when leveId == 0)
                     ECommons.Automation.Callback.Fire(gl, true, 3, (int)leveId);
                     return true;
+
+                default:
+                    return false;
+            }
+        }, ct);
+
+    public Task<bool> JournalActionAsync(string action, CancellationToken ct)
+        => DispatchAsync(() =>
+        {
+            switch (action.Trim().ToLowerInvariant())
+            {
+                case "complete":
+                    if (!TryGetReadyAddon("JournalResult", out var jrComplete)) return false;
+                    new AddonMaster.JournalResult(jrComplete).Complete();
+                    return true;
+
+                case "accept":
+                    if (!TryGetReadyAddon("JournalAccept", out var jaAccept)) return false;
+                    new AddonMaster.JournalAccept(jaAccept).Accept();
+                    return true;
+
+                case "decline":
+                    if (TryGetReadyAddon("JournalResult", out var jrDecline))
+                    {
+                        new AddonMaster.JournalResult(jrDecline).Decline();
+                        return true;
+                    }
+                    if (TryGetReadyAddon("JournalAccept", out var jaDecline))
+                    {
+                        new AddonMaster.JournalAccept(jaDecline).Decline();
+                        return true;
+                    }
+                    return false;
 
                 default:
                     return false;
@@ -420,11 +455,40 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             var closed = 0;
             foreach (var name in addonNames)
             {
-                if (TryGetReadyAddon(name, out var addon))
+                if (!TryGetReadyAddon(name, out var addon))
+                    continue;
+
+                if (string.Equals(name, "SelectString", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+                {
+                    ECommons.Automation.Callback.Fire(addon, true, -1);
+                }
+                else if (string.Equals(name, "Request", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.Request(addon).Cancel();
+                }
+                else if (string.Equals(name, "SelectYesno", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.SelectYesno(addon).No();
+                }
+                else if (string.Equals(name, "JournalResult", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.JournalResult(addon).Decline();
+                }
+                else if (string.Equals(name, "JournalAccept", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.JournalAccept(addon).Decline();
+                }
+                else if (string.Equals(name, "Talk", StringComparison.OrdinalIgnoreCase))
+                {
+                    new AddonMaster.Talk(addon).Click();
+                }
+                else
                 {
                     addon->Close(true);
-                    closed++;
                 }
+
+                closed++;
             }
             return closed;
         }, ct);

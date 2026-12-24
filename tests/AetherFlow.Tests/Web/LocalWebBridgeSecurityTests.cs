@@ -433,7 +433,14 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
         using (var schemas = await SendRpcAsync(ws, "c1", "registry.getNodeSchemas"))
         {
             Assert.True(schemas.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal(16, schemas.RootElement.GetProperty("result").GetArrayLength());
+            var arr = schemas.RootElement.GetProperty("result");
+            Assert.Equal(17, arr.GetArrayLength());
+            Assert.Contains(arr.EnumerateArray(), s => s.GetProperty("typeId").GetString() == "game.completeTurnIn");
+            var closeSchema = arr.EnumerateArray().Single(s => s.GetProperty("typeId").GetString() == "game.closeAddons");
+            var addonNamesParam = closeSchema.GetProperty("parameters").EnumerateArray().Single(p => p.GetProperty("key").GetString() == "addonNames");
+            var vis = addonNamesParam.GetProperty("visibleWhen");
+            Assert.Equal("mode", vis.GetProperty("paramKey").GetString());
+            Assert.Equal("specific", vis.GetProperty("values")[0].GetString());
         }
 
         var custom = GraphBuilders.MinimalWorkflow("rpc-custom", "RPC Custom");

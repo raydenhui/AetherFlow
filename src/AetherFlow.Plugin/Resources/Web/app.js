@@ -8,6 +8,7 @@ import {
   formatRelativeTime,
   inferGhostPorts,
   isEdgePinnedAbove,
+  isParameterVisible,
   mergeValidationIssues,
   normalizeSettings,
   parseConfigValue,
@@ -1040,6 +1041,9 @@ function getGroupIconSvg(iconKey) {
   if (iconKey === 'game') {
     return '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 20h8M12 18v2M8 10h2M9 9v2M15 10h.01M17 12h.01"/></svg>';
   }
+  if (iconKey === 'quest') {
+    return '<svg class="ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
+  }
   return '<svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>';
 }
 
@@ -1370,7 +1374,7 @@ function renderNodeDetailDrawer() {
               </span>
             </div>
             ${p.desc ? `<div class="nd-item-desc">${escapeHtml(p.desc)}</div>` : ''}
-            <div class="nd-item-default">Default: ${p.defaultValue === '' ? '""' : escapeHtml(String(p.defaultValue))}</div>
+            <div class="nd-item-default">Default: ${p.defaultValue === '' ? '""' : escapeHtml(String(p.defaultValue))}${p.visibleWhen && p.visibleWhen.paramKey && Array.isArray(p.visibleWhen.values) ? ` · Shown when ${escapeHtml(p.visibleWhen.paramKey)} = ${escapeHtml(p.visibleWhen.values.join(' | '))}` : ''}</div>
           </div>
         `).join('')
       : '<div class="empty-note">No configurable parameters.</div>';
@@ -1831,10 +1835,10 @@ function buildInlineParamsHtml(node, schema, isGhost) {
   if (!schema || !schema.parameters || schema.parameters.length === 0) return '';
   const rows = [];
   for (const p of schema.parameters) {
+    if (!isParameterVisible(p, node.config || {}, schema.parameters)) continue;
     const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
     if ((val === '' || val === null || val === undefined) && schema.parameters.length > 2) continue;
     if (p.key === 'settleMs' && schema.parameters.length > 3) continue;
-    if (p.key === 'leveId' && Number(val) === 0 && node.config.mode === 'complete') continue;
     rows.push({ param: p, val });
     if (rows.length >= 4) break;
   }
@@ -1881,20 +1885,34 @@ function buildInlineQuickEditor(node, schema) {
     note.textContent = 'Ghost node — edit raw JSON config in the Settings drawer.';
     wrap.appendChild(note);
   } else {
+    const inlineFields = [];
+    const syncInlineVisibility = (rerenderEdgesOnResize = false) => {
+      const card = wrap.closest('.node-card');
+      const prevH = card ? card.offsetHeight : 0;
+      const latest = store.getNode(node.id);
+      const cfg = (latest && latest.config) || node.config || {};
+      for (const entry of inlineFields) {
+        entry.el.classList.toggle('hidden', !isParameterVisible(entry.param, cfg, schema.parameters || []));
+      }
+      if (rerenderEdgesOnResize && card && card.offsetHeight !== prevH) renderEdges();
+    };
     for (const p of (schema.parameters || []).slice(0, 4)) {
       const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
       const field = document.createElement('div');
       field.className = 'inline-field';
+      field.dataset.inlineParamField = p.key;
       if (p.fieldType === 'bool') {
         field.innerHTML = `<label class="switch-row" style="font-size:11.5px;color:var(--text-secondary);"><span>${escapeHtml(p.label)}</span><span class="switch"><input type="checkbox" data-inline-param="${escapeHtml(p.key)}" ${val ? 'checked' : ''} /><span class="switch-track"></span></span></label>`;
         field.querySelector('input').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.checked } });
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       } else if (p.fieldType === 'select' && p.options) {
         field.innerHTML = `<label>${escapeHtml(p.label)}</label><select class="inline-field-input" data-inline-param="${escapeHtml(p.key)}">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
         field.querySelector('select').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.value } });
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       } else {
@@ -1905,11 +1923,14 @@ function buildInlineQuickEditor(node, schema) {
           const exprNow = String(e.target.value).includes('{{') || p.fieldType === 'expression';
           e.target.classList.toggle('is-expr', exprNow);
           field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
+          syncInlineVisibility(true);
           if (state.selectedNodeId === node.id) renderInspector();
         });
       }
+      inlineFields.push({ param: p, el: field });
       wrap.appendChild(field);
     }
+    syncInlineVisibility(false);
   }
 
   const foot = document.createElement('div');
@@ -1947,6 +1968,7 @@ function updateNodeCardInPlace(nodeId) {
   }
 
   if (state.inlineEditNodeId === node.id) {
+    const prevH = card.offsetHeight;
     const inlineTitle = card.querySelector('.inline-title-input');
     if (inlineTitle && document.activeElement !== inlineTitle) inlineTitle.value = node.label || '';
     card.querySelectorAll('[data-inline-param]').forEach((ctrl) => {
@@ -1965,6 +1987,16 @@ function updateNodeCardInPlace(nodeId) {
         }
       }
     });
+    if (schema && Array.isArray(schema.parameters)) {
+      card.querySelectorAll('[data-inline-param-field]').forEach((fieldEl) => {
+        const key = fieldEl.dataset.inlineParamField;
+        const param = schema.parameters.find((p) => p.key === key);
+        if (param) {
+          fieldEl.classList.toggle('hidden', !isParameterVisible(param, node.config || {}, schema.parameters));
+        }
+      });
+    }
+    if (card.offsetHeight !== prevH) renderEdges();
   } else {
     const prevH = card.offsetHeight;
     const oldParams = card.querySelector('.node-params');
@@ -2544,7 +2576,7 @@ function openCanvasContextMenu(clientX, clientY, canvasPos) {
     addCtxHeader(menu, 'Add Node Here');
     const quickGrid = document.createElement('div');
     quickGrid.className = 'ctx-sub-grid';
-    const quickIds = ['game.interactNpc', 'core.while', 'core.if', 'core.waitUntil', 'game.handOverItem', 'core.delay', 'core.log', 'core.subWorkflow'];
+    const quickIds = ['game.interactNpc', 'game.selectMenu', 'game.handOverItem', 'game.completeTurnIn', 'game.closeAddons', 'core.while', 'core.if', 'core.delay'];
     for (const tid of quickIds) {
       const schema = state.schemaById.get(tid);
       if (!schema) continue;
@@ -2814,6 +2846,15 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
   secHead.textContent = 'Node Parameters';
   paramSec.appendChild(secHead);
 
+  const paramGroups = [];
+  const syncParamVisibility = () => {
+    const latest = store.getNode(node.id);
+    const cfg = (latest && latest.config) || node.config || {};
+    for (const entry of paramGroups) {
+      entry.group.classList.toggle('hidden', !isParameterVisible(entry.param, cfg, schema.parameters));
+    }
+  };
+
   for (const p of schema.parameters) {
     const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
     const group = document.createElement('div');
@@ -2823,10 +2864,10 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
 
     if (p.fieldType === 'bool') {
       group.innerHTML = `<label class="switch-row"><span class="field-label">${escapeHtml(p.label)}</span><span class="switch"><input type="checkbox" ${val ? 'checked' : ''} /><span class="switch-track"></span></span></label>${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}`;
-      group.querySelector('input').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.checked } }); onAnyChange(); });
+      group.querySelector('input').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.checked } }); syncParamVisibility(); onAnyChange(); });
     } else if (p.fieldType === 'select' && p.options) {
       group.innerHTML = `<div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label></div><select class="input">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}`;
-      group.querySelector('select').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.value } }); onAnyChange(); });
+      group.querySelector('select').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.value } }); syncParamVisibility(); onAnyChange(); });
     } else {
       const isExprMode = p.fieldType === 'expression' || String(val ?? '').includes('{{');
       const modeToggle = p.allowExpression && p.fieldType !== 'expression'
@@ -2856,6 +2897,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       inp.addEventListener('input', (e) => {
         store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
         syncExprUI(e.target.value);
+        syncParamVisibility();
         onAnyChange();
       });
       group.querySelectorAll('.mode-btn').forEach((btn) => {
@@ -2909,8 +2951,10 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         });
       });
     }
+    paramGroups.push({ param: p, group });
     paramSec.appendChild(group);
   }
+  syncParamVisibility();
   container.appendChild(paramSec);
 }
 

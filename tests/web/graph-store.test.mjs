@@ -4,7 +4,8 @@ import {
   GraphStore,
   parseConfigValue,
   inferGhostPorts,
-  computeFitView
+  computeFitView,
+  isParameterVisible
 } from '../../src/AetherFlow.Plugin/Resources/Web/graph-store.js';
 
 const START_SCHEMA = {
@@ -451,4 +452,52 @@ test('computeFitView frames nodes within clamped zoom [0.35, 1.0] and handles em
     { position: { x: 5000, y: 4000 } }
   ], 800, 600, 60);
   assert.equal(huge.zoom, 0.35);
+});
+
+test('isParameterVisible evaluates visibleWhen conditions with default fallback and case-insensitivity', () => {
+  const allParams = [
+    { key: 'mode', defaultValue: 'all' },
+    { key: 'addonNames', defaultValue: 'GuildLeve', visibleWhen: { paramKey: 'mode', values: ['specific'] } },
+    { key: 'settleMs', defaultValue: 350 }
+  ];
+
+  // Unconditional parameter is always visible
+  assert.equal(isParameterVisible(allParams[2], {}, allParams), true);
+  assert.equal(isParameterVisible(null, {}, allParams), true);
+
+  // Conditional parameter uses controller defaultValue ('all') when config omits 'mode'
+  assert.equal(isParameterVisible(allParams[1], {}, allParams), false);
+  assert.equal(isParameterVisible(allParams[1], { mode: 'all' }, allParams), false);
+
+  // Matches explicitly and case-insensitively
+  assert.equal(isParameterVisible(allParams[1], { mode: 'specific' }, allParams), true);
+  assert.equal(isParameterVisible(allParams[1], { mode: 'SPECIFIC' }, allParams), true);
+
+  // Expression templates fail open so runtime-computed modes never hide dependent fields
+  assert.equal(isParameterVisible(allParams[1], { mode: '{{ vars.closeMode }}' }, allParams), true);
+
+  // Malformed visibleWhen safely defaults to visible
+  assert.equal(isParameterVisible({ key: 'x', visibleWhen: { paramKey: '', values: [] } }, {}, allParams), true);
+});
+
+test('GraphStore.load normalizes legacy game.closeAddons without mode to specific while staying clean', () => {
+  const store = new GraphStore({
+    id: 'legacy-close',
+    name: 'Legacy Close',
+    nodes: [
+      { id: 'n_start', type: 'core.start', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+      { id: 'n_close', type: 'game.closeAddons', label: 'Close', position: { x: 200, y: 0 }, config: { addonNames: 'GuildLeve,Request' } }
+    ],
+    edges: []
+  });
+
+  assert.equal(store.isDirty, false);
+  const closeNode = store.getNode('n_close');
+  assert.equal(closeNode.config.mode, 'specific');
+  assert.equal(closeNode.config.addonNames, 'GuildLeve,Request');
+
+  // Switching directly to 'all' marks dirty and updates cleanly
+  store.updateNode('n_close', { config: { mode: 'all' } });
+  assert.equal(store.isDirty, true);
+  assert.equal(store.getNode('n_close').config.mode, 'all');
 });

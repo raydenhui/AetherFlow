@@ -196,9 +196,11 @@ public sealed class BuiltInNodesExtendedTests
     [InlineData("accept")]
     [InlineData("complete")]
     [InlineData("close")]
-    public async Task LeveActionNode_SupportsAllThreeModes(string mode)
+    public async Task LeveActionNode_SupportsAcceptAndLegacyCompleteCloseCompatibility(string mode)
     {
         var gw = new FakeGameGateway();
+        gw.OpenAddon("GuildLeve");
+        gw.OpenAddon("JournalResult");
         var wf = new WorkflowGraph
         {
             Id = $"leve-{mode}",
@@ -225,8 +227,14 @@ public sealed class BuiltInNodesExtendedTests
             ]
         };
 
-        var snap = await RunToCompletionAsync(wf, gw);
-        Assert.Equal(RunStatus.Completed, snap.Status);
+        using var runner = new WorkflowRunner(_registry, gw);
+        await runner.StartAsync(wf).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+
+        if (mode is "complete" or "close")
+            Assert.Contains(runner.RecentLogs, l => l.Level == "WARN" && l.Message.Contains("Deprecated", StringComparison.OrdinalIgnoreCase));
+        else
+            Assert.DoesNotContain(runner.RecentLogs, l => l.Level == "WARN");
     }
 
     [Fact]

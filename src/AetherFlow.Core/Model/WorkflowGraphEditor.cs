@@ -710,6 +710,65 @@ public static partial class WorkflowGraphEditor
         return result;
     }
 
+    /// <summary>
+    /// Resolves the effective parameter value for UI controls, matching runtime legacy defaults
+    /// (such as legacy <c>game.closeAddons</c> nodes carrying <c>addonNames</c> without <c>mode</c>).
+    /// </summary>
+    public static WorkflowValue GetEffectiveParameterValue(WorkflowNode node, ParameterDefinition param)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(param);
+
+        if (node.Config.TryGetValue(param.Key, out var existing))
+            return existing;
+
+        if (string.Equals(node.Type, "game.closeAddons", StringComparison.Ordinal) &&
+            string.Equals(param.Key, "mode", StringComparison.Ordinal) &&
+            node.Config.ContainsKey("addonNames"))
+        {
+            return WorkflowValue.FromString("specific");
+        }
+
+        return param.DefaultValue;
+    }
+
+    /// <summary>
+    /// Evaluates optional <see cref="ParameterDefinition.VisibleWhen"/> metadata against a node's
+    /// effective config. Expression templates (<c>{{ ... }}</c>) fail open so runtime-computed modes
+    /// never hide dependent parameters in the editor.
+    /// </summary>
+    public static bool IsParameterVisible(ParameterDefinition param, WorkflowNode node, NodeDefinition def)
+    {
+        ArgumentNullException.ThrowIfNull(param);
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(def);
+
+        if (param.VisibleWhen is null ||
+            string.IsNullOrWhiteSpace(param.VisibleWhen.ParamKey) ||
+            param.VisibleWhen.Values.Count == 0)
+        {
+            return true;
+        }
+
+        var key = param.VisibleWhen.ParamKey.Trim();
+        var controller = def.Parameters.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.Ordinal));
+        var currentVal = controller is not null
+            ? GetEffectiveParameterValue(node, controller)
+            : (node.Config.TryGetValue(key, out var existing) ? existing : WorkflowValue.Null);
+
+        var actual = currentVal.AsString().Trim();
+        if (actual.Contains("{{", StringComparison.Ordinal))
+            return true;
+
+        foreach (var allowed in param.VisibleWhen.Values)
+        {
+            if (string.Equals(actual, allowed?.Trim(), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
     private static WorkflowGraph ReplaceNode(WorkflowGraph graph, string nodeId, Func<WorkflowNode, WorkflowNode> transform)
     {
         var idx = graph.Nodes.FindIndex(n => string.Equals(n.Id, nodeId, StringComparison.Ordinal));

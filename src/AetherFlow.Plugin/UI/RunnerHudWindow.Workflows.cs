@@ -657,6 +657,8 @@ public sealed partial class RunnerHudWindow
 
             foreach (var p in def.Parameters)
             {
+                if (!WorkflowGraphEditor.IsParameterVisible(p, node, def))
+                    continue;
                 DrawSchemaParameterControl(_editingWorkflow!, node, p);
                 ImGui.Spacing();
             }
@@ -807,7 +809,7 @@ public sealed partial class RunnerHudWindow
     private void DrawSchemaParameterControl(WorkflowGraph wf, WorkflowNode node, ParameterDefinition p)
     {
         ImGui.PushID(p.Key);
-        var val = node.Config.TryGetValue(p.Key, out var existing) ? existing : p.DefaultValue;
+        var val = WorkflowGraphEditor.GetEffectiveParameterValue(node, p);
 
         if (p.FieldType == ParameterFieldType.Bool)
         {

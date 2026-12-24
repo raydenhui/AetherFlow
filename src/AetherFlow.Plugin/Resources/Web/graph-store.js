@@ -780,6 +780,33 @@ export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, opti
 }
 
 /**
+ * Evaluate optional `ParameterDefinition.visibleWhen` metadata so inspectors and
+ * node cards automatically hide parameters that do not apply to the active mode.
+ */
+export function isParameterVisible(param, config = {}, allParams = []) {
+  if (!param || !param.visibleWhen || typeof param.visibleWhen !== 'object') return true;
+  const key = typeof param.visibleWhen.paramKey === 'string' ? param.visibleWhen.paramKey.trim() : '';
+  const values = Array.isArray(param.visibleWhen.values) ? param.visibleWhen.values : null;
+  if (!key || !values || values.length === 0) return true;
+
+  let actual;
+  if (config && typeof config === 'object' && Object.prototype.hasOwnProperty.call(config, key) && config[key] !== undefined) {
+    actual = config[key];
+  } else if (Array.isArray(allParams)) {
+    const controller = allParams.find((p) => p && p.key === key);
+    actual = controller ? controller.defaultValue : '';
+  } else {
+    actual = '';
+  }
+
+  const rawStr = String(actual ?? '').trim();
+  if (rawStr.includes('{{')) return true;
+
+  const normalized = rawStr.toLowerCase();
+  return values.some((v) => String(v ?? '').trim().toLowerCase() === normalized);
+}
+
+/**
  * Deduplicate and merge validation issues returned by `workflow.validate`.
  */
 export function mergeValidationIssues(validation) {
@@ -949,6 +976,12 @@ export class GraphStore {
       }
       if (!node.config || typeof node.config !== 'object' || Array.isArray(node.config)) {
         node.config = {};
+      }
+      // Normalize legacy game.closeAddons nodes so UI controls match runtime 'specific' mode.
+      if (node.type === 'game.closeAddons' &&
+          (!Object.prototype.hasOwnProperty.call(node.config, 'mode') || node.config.mode === undefined) &&
+          Object.prototype.hasOwnProperty.call(node.config, 'addonNames')) {
+        node.config.mode = 'specific';
       }
       if (!node.resilience || typeof node.resilience !== 'object' || Array.isArray(node.resilience)) {
         node.resilience = { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };

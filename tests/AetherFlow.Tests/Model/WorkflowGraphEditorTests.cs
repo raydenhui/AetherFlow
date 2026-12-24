@@ -410,4 +410,36 @@ public sealed class WorkflowGraphEditorTests
             }
         }
     }
+
+    [Fact]
+    public void EffectiveParameterValueAndVisibility_MatchLegacyCloseAddonsAndExpressionFailOpen()
+    {
+        var closeDef = Schema("game.closeAddons");
+        var modeParam = closeDef.Parameters.Single(p => p.Key == "mode");
+        var addonNamesParam = closeDef.Parameters.Single(p => p.Key == "addonNames");
+
+        // Legacy saved node: has addonNames without mode -> effective mode is 'specific' and addonNames is visible
+        var legacyNode = new WorkflowNode
+        {
+            Id = "cw_legacy",
+            Type = "game.closeAddons",
+            Config = new() { ["addonNames"] = WorkflowValue.FromString("GuildLeve,Request") }
+        };
+        Assert.Equal("specific", WorkflowGraphEditor.GetEffectiveParameterValue(legacyNode, modeParam).AsString());
+        Assert.True(WorkflowGraphEditor.IsParameterVisible(addonNamesParam, legacyNode, closeDef));
+
+        // New default node: no config -> effective mode is 'all' and addonNames is hidden
+        var defaultNode = new WorkflowNode { Id = "cw_default", Type = "game.closeAddons" };
+        Assert.Equal("all", WorkflowGraphEditor.GetEffectiveParameterValue(defaultNode, modeParam).AsString());
+        Assert.False(WorkflowGraphEditor.IsParameterVisible(addonNamesParam, defaultNode, closeDef));
+
+        // Expression-driven controller fails open so dependent field stays editable
+        var exprNode = new WorkflowNode
+        {
+            Id = "cw_expr",
+            Type = "game.closeAddons",
+            Config = new() { ["mode"] = WorkflowValue.FromString("{{ vars.closeMode }}") }
+        };
+        Assert.True(WorkflowGraphEditor.IsParameterVisible(addonNamesParam, exprNode, closeDef));
+    }
 }

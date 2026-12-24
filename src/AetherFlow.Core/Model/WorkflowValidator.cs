@@ -471,23 +471,113 @@ public static class WorkflowValidator
                 NodeId: node.Id));
         }
 
-        // Regex syntax validation on game.selectMenu.
-        if (string.Equals(node.Type, "game.selectMenu", StringComparison.Ordinal) &&
-            node.Config.TryGetValue("textPattern", out var patVal) &&
-            patVal.Kind == WorkflowValueKind.String &&
-            !string.IsNullOrWhiteSpace(patVal.StringValue) &&
-            !patVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        // Regex and addonName validation on game.selectMenu.
+        if (string.Equals(node.Type, "game.selectMenu", StringComparison.Ordinal))
         {
-            try
+            if (node.Config.TryGetValue("addonName", out var menuAddonVal) &&
+                menuAddonVal.Kind == WorkflowValueKind.String &&
+                !string.IsNullOrWhiteSpace(menuAddonVal.StringValue) &&
+                !menuAddonVal.StringValue.Contains("{{", StringComparison.Ordinal))
             {
-                _ = new Regex(patVal.StringValue, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+                var normalizedMenuAddon = menuAddonVal.StringValue.Trim();
+                if (!string.Equals(normalizedMenuAddon, "auto", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(normalizedMenuAddon, "SelectString", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(normalizedMenuAddon, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_MENU_ADDON",
+                        $"Node '{node.Id}' has invalid menu addon '{menuAddonVal.StringValue}'. Use 'auto', 'SelectString', or 'SelectIconString'.",
+                        NodeId: node.Id));
+                }
             }
-            catch (ArgumentException ex)
+
+            if (node.Config.TryGetValue("textPattern", out var patVal) &&
+                patVal.Kind == WorkflowValueKind.String &&
+                !string.IsNullOrWhiteSpace(patVal.StringValue) &&
+                !patVal.StringValue.Contains("{{", StringComparison.Ordinal))
+            {
+                try
+                {
+                    _ = new Regex(patVal.StringValue, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+                }
+                catch (ArgumentException ex)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_REGEX",
+                        $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
+                        NodeId: node.Id));
+                }
+            }
+        }
+
+        // Deprecation guidance and mode check for legacy game.leveAction modes moved to dedicated nodes.
+        if (string.Equals(node.Type, "game.leveAction", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("mode", out var legacyModeVal) &&
+            legacyModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(legacyModeVal.StringValue) &&
+            !legacyModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalized = legacyModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalized == "complete")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'complete'. Replace it with 'Complete Turn-In' (game.completeTurnIn).",
+                    NodeId: node.Id));
+            }
+            else if (normalized == "close")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'close'. Replace it with 'Close Windows' (game.closeAddons).",
+                    NodeId: node.Id));
+            }
+            else if (normalized != "accept")
             {
                 issues.Add(new ValidationIssue(
                     ValidationSeverity.Error,
-                    "INVALID_REGEX",
-                    $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
+                    "INVALID_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' has unsupported legacy mode '{legacyModeVal.StringValue}'. Remove 'mode' or use 'Complete Turn-In' / 'Close Windows'.",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Action validation on game.completeTurnIn.
+        if (string.Equals(node.Type, "game.completeTurnIn", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("action", out var journalActionVal) &&
+            journalActionVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(journalActionVal.StringValue) &&
+            !journalActionVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedAction = journalActionVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedAction is not ("complete" or "accept" or "decline"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_JOURNAL_ACTION",
+                    $"Node '{node.Id}' has invalid action '{journalActionVal.StringValue}'. Use 'complete', 'accept', or 'decline'.",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Mode validation on game.closeAddons.
+        if (string.Equals(node.Type, "game.closeAddons", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("mode", out var closeModeVal) &&
+            closeModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(closeModeVal.StringValue) &&
+            !closeModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedClose = closeModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedClose is not ("all" or "specific"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_CLOSE_MODE",
+                    $"Node '{node.Id}' has invalid close mode '{closeModeVal.StringValue}'. Use 'all' or 'specific'.",
                     NodeId: node.Id));
             }
         }

@@ -119,7 +119,7 @@ public sealed class SelectMenuNodeHandler : INodeHandler
         TypeId: "game.selectMenu",
         DisplayName: "Select Menu Option",
         Category: "NPC & UI",
-        Description: "Clicks an option in SelectString or SelectIconString by regex/text match or index fallback.",
+        Description: "Waits for SelectString or SelectIconString (auto-detected by default) and clicks an option by regex/text match or index fallback.",
         AccentColor: "#ec4899",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs:
@@ -129,8 +129,12 @@ public sealed class SelectMenuNodeHandler : INodeHandler
         ],
         Parameters:
         [
-            new ParameterDefinition("addonName", "Menu Addon", ParameterFieldType.Select, WorkflowValue.FromString("SelectString"), false, null,
-                [new("SelectString", "SelectString"), new("SelectIconString", "SelectIconString")]),
+            new ParameterDefinition("addonName", "Menu Addon", ParameterFieldType.Select, WorkflowValue.FromString("auto"), false, "Auto detects whichever of SelectString or SelectIconString opens.",
+                [
+                    new("auto", "Auto (SelectString / SelectIconString)"),
+                    new("SelectString", "SelectString"),
+                    new("SelectIconString", "SelectIconString")
+                ]),
             new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
             new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(280))
@@ -138,29 +142,70 @@ public sealed class SelectMenuNodeHandler : INodeHandler
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
-        var addonName = await ctx.GetStringParamAsync("addonName", "SelectString", ct).ConfigureAwait(false);
+        var addonName = (await ctx.GetStringParamAsync("addonName", "auto", ct).ConfigureAwait(false)).Trim();
         var pattern = await ctx.GetStringParamAsync("textPattern", string.Empty, ct).ConfigureAwait(false);
         var fallbackIdx = (int)await ctx.GetIntParamAsync("fallbackIndex", 0, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 50, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 0, 3000);
 
-        while (!await ctx.Game.IsAddonReadyAsync(addonName, ct).ConfigureAwait(false))
+        string resolvedAddon;
+        if (string.IsNullOrWhiteSpace(addonName) || string.Equals(addonName, "auto", StringComparison.OrdinalIgnoreCase))
         {
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await ctx.Game.IsAddonReadyAsync("SelectString", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "SelectString";
+                    break;
+                }
+                if (await ctx.Game.IsAddonReadyAsync("SelectIconString", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "SelectIconString";
+                    break;
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+            }
+        }
+        else if (string.Equals(addonName, "SelectString", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedAddon = "SelectString";
+            while (!await ctx.Game.IsAddonReadyAsync(resolvedAddon, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+            }
+        }
+        else if (string.Equals(addonName, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedAddon = "SelectIconString";
+            while (!await ctx.Game.IsAddonReadyAsync(resolvedAddon, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            return NodeResult.Fault(
+                "MENU_SELECT_FAILED",
+                $"Unsupported menu addon '{addonName}'. Use 'auto', 'SelectString', or 'SelectIconString'.");
         }
 
         var result = await ctx.Game.SelectMenuAsync(
-            addonName,
+            resolvedAddon,
             string.IsNullOrWhiteSpace(pattern) ? null : pattern,
             fallbackIdx >= 0 ? fallbackIdx : null,
             ct).ConfigureAwait(false);
 
         if (!result.Success)
-            return NodeResult.Fault("MENU_SELECT_FAILED", result.Error ?? $"Failed to select menu item in '{addonName}'.");
+            return NodeResult.Fault("MENU_SELECT_FAILED", result.Error ?? $"Failed to select menu item in '{resolvedAddon}'.");
 
-        await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+        if (settleMs > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
         return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
+            ["addonName"] = WorkflowValue.FromString(resolvedAddon),
             ["matchedText"] = WorkflowValue.FromString(result.MatchedText ?? string.Empty),
             ["matchedIndex"] = WorkflowValue.FromInt(result.MatchedIndex)
         });
@@ -196,13 +241,15 @@ public sealed class SelectYesNoNodeHandler : INodeHandler
         var accept = await ctx.GetBoolParamAsync("accept", true, ct).ConfigureAwait(false);
         var promptContains = await ctx.GetStringParamAsync("promptContains", string.Empty, ct).ConfigureAwait(false);
         var skipIfClosed = await ctx.GetBoolParamAsync("skipIfClosed", true, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 50, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 0, 3000);
 
         var ok = await ctx.Game.SelectYesNoAsync(accept, string.IsNullOrWhiteSpace(promptContains) ? null : promptContains, skipIfClosed, ct).ConfigureAwait(false);
         if (!ok)
             return NodeResult.Fault("YESNO_FAILED", "SelectYesno prompt did not match or was not open.");
 
-        await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+        if (settleMs > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
         return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
             ["accepted"] = WorkflowValue.FromBool(accept)
@@ -216,10 +263,10 @@ public sealed class LeveActionNodeHandler : INodeHandler
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.leveAction",
-        DisplayName: "Leve Action",
-        Category: "NPC & UI",
-        Description: "Accepts a levequest in GuildLeve or clicks Complete on JournalResult.",
-        AccentColor: "#ec4899",
+        DisplayName: "Accept Leve",
+        Category: "Quests & Turn-In",
+        Description: "Waits for GuildLeve and accepts a levequest by ID or title.",
+        AccentColor: "#14b8a6",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs:
         [
@@ -228,29 +275,171 @@ public sealed class LeveActionNodeHandler : INodeHandler
         ],
         Parameters:
         [
-            new ParameterDefinition("mode", "Action Mode", ParameterFieldType.Select, WorkflowValue.FromString("accept"), false, null,
-                [new("accept", "Accept Leve (GuildLeve)"), new("complete", "Complete Turn-In (JournalResult)"), new("close", "Close GuildLeve")]),
-            new ParameterDefinition("leveId", "Leve ID (Optional)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
-            new ParameterDefinition("titleContains", "Title Substring", ParameterFieldType.String, WorkflowValue.FromString(string.Empty)),
+            new ParameterDefinition("leveId", "Leve ID (Optional)", ParameterFieldType.Int, WorkflowValue.FromInt(0), true, "Levequest ID to accept (0 uses the first matching entry)."),
+            new ParameterDefinition("titleContains", "Title Substring", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional leve title substring filter."),
             new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(300))
         ]);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
-        var mode = await ctx.GetStringParamAsync("mode", "accept", ct).ConfigureAwait(false);
         var leveId = (uint)Math.Max(0, await ctx.GetIntParamAsync("leveId", 0, ct).ConfigureAwait(false));
         var title = await ctx.GetStringParamAsync("titleContains", string.Empty, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 300, ct).ConfigureAwait(false), 50, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 300, ct).ConfigureAwait(false), 0, 3000);
 
-        var ok = await ctx.Game.LeveActionAsync(mode, leveId, string.IsNullOrWhiteSpace(title) ? null : title, ct).ConfigureAwait(false);
+        // Preserve backward compatibility for saved workflows still carrying legacy mode='complete' or 'close'.
+        if (ctx.Node.Config.ContainsKey("mode"))
+        {
+            var legacyMode = (await ctx.GetStringParamAsync("mode", "accept", ct).ConfigureAwait(false)).Trim().ToLowerInvariant();
+            if (legacyMode == "complete")
+            {
+                ctx.Log("WARN", "Deprecated game.leveAction mode 'complete'. Replace this node with 'Complete Turn-In' (game.completeTurnIn).");
+                while (!await ctx.Game.IsAddonReadyAsync("JournalResult", ct).ConfigureAwait(false))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+                }
+
+                var completed = await ctx.Game.JournalActionAsync("complete", ct).ConfigureAwait(false);
+                if (!completed)
+                    return NodeResult.Fault("LEVE_ACTION_FAILED", "Legacy leve complete action failed on JournalResult.");
+
+                if (settleMs > 0)
+                    await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
+                return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                {
+                    ["mode"] = WorkflowValue.FromString("complete"),
+                    ["leveId"] = WorkflowValue.FromInt(leveId)
+                });
+            }
+
+            if (legacyMode == "close")
+            {
+                ctx.Log("WARN", "Deprecated game.leveAction mode 'close'. Replace this node with 'Close Windows' (game.closeAddons).");
+                var (closedCount, passes) = await CloseAddonsNodeHandler.ExecuteCloseLoopAsync(
+                    ctx,
+                    CloseAddonsNodeHandler.DefaultCloseableAddons,
+                    closeNested: true,
+                    settleMs,
+                    ct).ConfigureAwait(false);
+
+                return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                {
+                    ["mode"] = WorkflowValue.FromString("close"),
+                    ["leveId"] = WorkflowValue.FromInt(leveId),
+                    ["closedCount"] = WorkflowValue.FromInt(closedCount),
+                    ["passes"] = WorkflowValue.FromInt(passes)
+                });
+            }
+
+            if (legacyMode.Length > 0 && legacyMode != "accept")
+                return NodeResult.Fault("LEVE_ACTION_FAILED", $"Unsupported legacy leveAction mode '{legacyMode}'.");
+        }
+
+        while (!await ctx.Game.IsAddonReadyAsync("GuildLeve", ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+        }
+
+        var ok = await ctx.Game.LeveActionAsync("accept", leveId, string.IsNullOrWhiteSpace(title) ? null : title, ct).ConfigureAwait(false);
         if (!ok)
-            return NodeResult.Fault("LEVE_ACTION_FAILED", $"Leve action '{mode}' failed (leveId={leveId}, title='{title}').");
+            return NodeResult.Fault("LEVE_ACTION_FAILED", $"Failed to accept leve in GuildLeve (leveId={leveId}, title='{title}').");
 
-        await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+        if (settleMs > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
         return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
-            ["mode"] = WorkflowValue.FromString(mode),
+            ["mode"] = WorkflowValue.FromString("accept"),
             ["leveId"] = WorkflowValue.FromInt(leveId)
+        });
+    }
+}
+
+public sealed class CompleteTurnInNodeHandler : INodeHandler
+{
+    public string TypeId => "game.completeTurnIn";
+
+    public NodeDefinition Definition { get; } = new(
+        TypeId: "game.completeTurnIn",
+        DisplayName: "Complete Turn-In",
+        Category: "Quests & Turn-In",
+        Description: "Waits for JournalResult or JournalAccept and clicks Complete, Accept, or Decline.",
+        AccentColor: "#14b8a6",
+        ExecInputs: [new PortDefinition("exec.in", "In")],
+        ExecOutputs:
+        [
+            new PortDefinition("exec.out", "Out"),
+            new PortDefinition("exec.error", "OnError")
+        ],
+        Parameters:
+        [
+            new ParameterDefinition("action", "Window Action", ParameterFieldType.Select, WorkflowValue.FromString("complete"), false, "Button to click on the quest or turn-in reward window.",
+                [
+                    new("complete", "Complete Turn-In (JournalResult)"),
+                    new("accept", "Accept Quest (JournalAccept)"),
+                    new("decline", "Decline (JournalResult / JournalAccept)")
+                ]),
+            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(300))
+        ]);
+
+    public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
+    {
+        var action = (await ctx.GetStringParamAsync("action", "complete", ct).ConfigureAwait(false)).Trim().ToLowerInvariant();
+        if (action is not ("complete" or "accept" or "decline"))
+            return NodeResult.Fault("JOURNAL_ACTION_FAILED", $"Unsupported journal action '{action}'. Use 'complete', 'accept', or 'decline'.");
+
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 300, ct).ConfigureAwait(false), 0, 3000);
+
+        string resolvedAddon;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (action == "complete")
+            {
+                if (await ctx.Game.IsAddonReadyAsync("JournalResult", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "JournalResult";
+                    break;
+                }
+            }
+            else if (action == "accept")
+            {
+                if (await ctx.Game.IsAddonReadyAsync("JournalAccept", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "JournalAccept";
+                    break;
+                }
+            }
+            else
+            {
+                if (await ctx.Game.IsAddonReadyAsync("JournalResult", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "JournalResult";
+                    break;
+                }
+                if (await ctx.Game.IsAddonReadyAsync("JournalAccept", ct).ConfigureAwait(false))
+                {
+                    resolvedAddon = "JournalAccept";
+                    break;
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(80), ctx.Time, ct).ConfigureAwait(false);
+        }
+
+        var ok = await ctx.Game.JournalActionAsync(action, ct).ConfigureAwait(false);
+        if (!ok)
+            return NodeResult.Fault("JOURNAL_ACTION_FAILED", $"Failed to execute '{action}' on {resolvedAddon}.");
+
+        if (settleMs > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
+        return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+        {
+            ["action"] = WorkflowValue.FromString(action),
+            ["addon"] = WorkflowValue.FromString(resolvedAddon)
         });
     }
 }
@@ -262,9 +451,9 @@ public sealed class HandOverItemNodeHandler : INodeHandler
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.handOverItem",
         DisplayName: "Hand Over Item (Request)",
-        Category: "NPC & UI",
+        Category: "Quests & Turn-In",
         Description: "Places matching HQ/NQ items into the Request turn-in addon and clicks Hand Over.",
-        AccentColor: "#ec4899",
+        AccentColor: "#14b8a6",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs:
         [
@@ -284,7 +473,7 @@ public sealed class HandOverItemNodeHandler : INodeHandler
         var itemId = (uint)Math.Max(0, await ctx.GetIntParamAsync("itemId", 0, ct).ConfigureAwait(false));
         var hqOnly = await ctx.GetBoolParamAsync("hqOnly", true, ct).ConfigureAwait(false);
         var qty = Math.Max(1, (int)await ctx.GetIntParamAsync("quantity", 1, ct).ConfigureAwait(false));
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 320, ct).ConfigureAwait(false), 50, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 320, ct).ConfigureAwait(false), 0, 3000);
 
         while (!await ctx.Game.IsAddonReadyAsync("Request", ct).ConfigureAwait(false))
         {
@@ -308,7 +497,9 @@ public sealed class HandOverItemNodeHandler : INodeHandler
         if (!ok)
             return NodeResult.Fault("HANDOVER_FAILED", $"Failed to hand over item {itemId} (hqOnly={hqOnly}, qty={qty}).");
 
-        await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+        if (settleMs > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+
         return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
             ["itemId"] = WorkflowValue.FromInt(itemId),
@@ -319,32 +510,143 @@ public sealed class HandOverItemNodeHandler : INodeHandler
 
 public sealed class CloseAddonsNodeHandler : INodeHandler
 {
+    public const int MaxClosePasses = 12;
+
+    /// <summary>
+    /// Modal confirmations and child windows come before parent selection menus so cascading closes exit cleanly.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultCloseableAddons =
+    [
+        "SelectYesno",
+        "GuildLeve",
+        "JournalResult",
+        "JournalAccept",
+        "Request",
+        "SelectString",
+        "SelectIconString",
+        "Shop",
+        "GrandCompanySupplyList",
+        "Talk"
+    ];
+
     public string TypeId => "game.closeAddons";
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.closeAddons",
-        DisplayName: "Close Addons",
+        DisplayName: "Close Windows",
         Category: "NPC & UI",
-        Description: "Closes one or more comma-separated UI addons (useful inside OnError recovery branches).",
-        AccentColor: "#ef4444",
+        Description: "Closes open NPC/UI windows, including nested parent prompts (such as GuildLeve returning to SelectString).",
+        AccentColor: "#ec4899",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs: [new PortDefinition("exec.out", "Out")],
         Parameters:
         [
-            new ParameterDefinition("addonNames", "Addon Names (comma-separated)", ParameterFieldType.AddonPicker, WorkflowValue.FromString("GuildLeve,Request,SelectString,Talk"))
+            new ParameterDefinition("mode", "Close Mode", ParameterFieldType.Select, WorkflowValue.FromString("all"), false, "Close every open NPC/UI window or only specific addon names.",
+                [
+                    new("all", "Close All Windows (Exit Menus)"),
+                    new("specific", "Close Specific Window(s)")
+                ]),
+            new ParameterDefinition(
+                "addonNames",
+                "Window Names (comma-separated)",
+                ParameterFieldType.AddonPicker,
+                WorkflowValue.FromString("GuildLeve,Request,SelectString,Talk"),
+                true,
+                "Comma-separated UI addon names to close.",
+                VisibleWhen: new ParameterCondition("mode", ["specific"])),
+            new ParameterDefinition("closeNested", "Close Nested Parent Menus", ParameterFieldType.Bool, WorkflowValue.FromBool(true), true, "Wait briefly and close parent prompts that reopen (e.g. GuildLeve returning to SelectString)."),
+            new ParameterDefinition("settleMs", "Quiet Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450), true, "How long windows must stay closed before continuing.")
         ]);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
-        var raw = await ctx.GetStringParamAsync("addonNames", string.Empty, ct).ConfigureAwait(false);
-        var names = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var closed = names.Length > 0
-            ? await ctx.Game.CloseAddonsAsync(names, ct).ConfigureAwait(false)
-            : 0;
+        // Legacy workflows without an explicit 'mode' key keep closing their listed addonNames.
+        string mode;
+        if (!ctx.Node.Config.ContainsKey("mode") && ctx.Node.Config.ContainsKey("addonNames"))
+        {
+            mode = "specific";
+        }
+        else
+        {
+            mode = (await ctx.GetStringParamAsync("mode", "all", ct).ConfigureAwait(false)).Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(mode))
+                mode = "all";
+            else if (mode is not ("all" or "specific"))
+            {
+                ctx.Log("WARN", $"Unknown Close Windows mode '{mode}'; falling back to 'all'.");
+                mode = "all";
+            }
+        }
+
+        IReadOnlyList<string> names;
+        if (mode == "all")
+        {
+            names = DefaultCloseableAddons;
+        }
+        else
+        {
+            var raw = await ctx.GetStringParamAsync("addonNames", string.Empty, ct).ConfigureAwait(false);
+            names = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        var closeNested = await ctx.GetBoolParamAsync("closeNested", true, ct).ConfigureAwait(false);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 3000);
+
+        var (closed, passes) = await ExecuteCloseLoopAsync(ctx, names, closeNested, settleMs, ct).ConfigureAwait(false);
 
         return NodeResult.Next("exec.out", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
-            ["closedCount"] = WorkflowValue.FromInt(closed)
+            ["closedCount"] = WorkflowValue.FromInt(closed),
+            ["passes"] = WorkflowValue.FromInt(passes),
+            ["mode"] = WorkflowValue.FromString(mode)
         });
+    }
+
+    internal static async Task<(int TotalClosed, int Passes)> ExecuteCloseLoopAsync(
+        NodeExecutionContext ctx,
+        IReadOnlyList<string> targetNames,
+        bool closeNested,
+        int settleMs,
+        CancellationToken ct)
+    {
+        const int PollStepMs = 80;
+
+        if (targetNames.Count == 0)
+            return (0, 0);
+
+        var totalClosed = await ctx.Game.CloseAddonsAsync(targetNames, ct).ConfigureAwait(false);
+        var passes = 1;
+
+        if (totalClosed == 0)
+            return (0, passes);
+
+        if (!closeNested)
+        {
+            if (settleMs > 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(settleMs), ctx.Time, ct).ConfigureAwait(false);
+            return (totalClosed, passes);
+        }
+
+        if (settleMs <= 0)
+            return (totalClosed, passes);
+
+        var quietElapsedMs = 0;
+        while (quietElapsedMs < settleMs && passes < MaxClosePasses)
+        {
+            ct.ThrowIfCancellationRequested();
+            var step = Math.Min(PollStepMs, settleMs - quietElapsedMs);
+            await Task.Delay(TimeSpan.FromMilliseconds(step), ctx.Time, ct).ConfigureAwait(false);
+            quietElapsedMs += step;
+
+            var moreClosed = await ctx.Game.CloseAddonsAsync(targetNames, ct).ConfigureAwait(false);
+            if (moreClosed > 0)
+            {
+                totalClosed += moreClosed;
+                passes++;
+                quietElapsedMs = 0;
+            }
+        }
+
+        return (totalClosed, passes);
     }
 }

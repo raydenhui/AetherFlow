@@ -292,13 +292,54 @@ test('100 seeded multi-pack node catalogs satisfy grouping, count, uniqueness, a
   }
 });
 
-test('NODE_GUIDE_META covers all 16 built-in node IDs with concise shortDesc', () => {
+test('NODE_GUIDE_META covers all 17 built-in node IDs with concise shortDesc', () => {
   const keys = Object.keys(NODE_GUIDE_META);
-  assert.equal(keys.length, 16);
+  assert.equal(keys.length, 17);
+  assert.ok(NODE_GUIDE_META['game.completeTurnIn']);
   for (const key of keys) {
     const meta = NODE_GUIDE_META[key];
     assert.ok(meta.shortDesc && meta.shortDesc.length <= 80, `shortDesc for ${key} should stay concise`);
     assert.ok(Array.isArray(meta.outputs));
     assert.ok(Array.isArray(meta.errors));
   }
+});
+
+test('groupNodeCatalog places Quests & Turn-In right after NPC & UI and preserves visibleWhen metadata', () => {
+  const schemas = [
+    ...SAMPLE_SCHEMAS,
+    {
+      typeId: 'game.completeTurnIn',
+      displayName: 'Complete Turn-In',
+      category: 'Quests & Turn-In',
+      description: 'Clicks Complete on JournalResult.',
+      accentColor: '#14b8a6',
+      execInputs: [{ id: 'exec.in', label: 'In' }],
+      execOutputs: [{ id: 'exec.out', label: 'Out' }, { id: 'exec.error', label: 'OnError' }],
+      parameters: [
+        { key: 'action', label: 'Action', fieldType: 'select', defaultValue: 'complete', options: [{ value: 'complete', label: 'Complete' }] }
+      ]
+    },
+    {
+      typeId: 'game.closeAddons',
+      displayName: 'Close Windows',
+      category: 'NPC & UI',
+      description: 'Closes windows.',
+      accentColor: '#ec4899',
+      execInputs: [{ id: 'exec.in', label: 'In' }],
+      execOutputs: [{ id: 'exec.out', label: 'Out' }],
+      parameters: [
+        { key: 'mode', label: 'Close Mode', fieldType: 'select', defaultValue: 'all', options: [{ value: 'all', label: 'All' }, { value: 'specific', label: 'Specific' }] },
+        { key: 'addonNames', label: 'Window Names', fieldType: 'addonPicker', defaultValue: 'GuildLeve', visibleWhen: { paramKey: 'mode', values: ['specific'] } }
+      ]
+    }
+  ];
+
+  const grouped = groupNodeCatalog(schemas);
+  assert.deepEqual(
+    grouped.groups.map((g) => g.name),
+    ['Control Flow', 'State & Data', 'NPC & UI', 'Quests & Turn-In', 'Alpha Pack', 'Movement & Travel']
+  );
+
+  const closeItem = buildNodeCatalogItem(schemas[schemas.length - 1]);
+  assert.deepEqual(closeItem.parameters[1].visibleWhen, { paramKey: 'mode', values: ['specific'] });
 });
