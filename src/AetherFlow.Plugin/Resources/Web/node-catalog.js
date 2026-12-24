@@ -7,7 +7,7 @@
  * Zero DOM or browser global references so it runs in both browsers and `node --test`.
  */
 
-const BUILTIN_CATEGORY_ORDER = ['Control Flow', 'State & Data', 'NPC & UI'];
+const BUILTIN_CATEGORY_ORDER = ['Control Flow', 'State & Data', 'NPC & UI', 'Quests & Turn-In'];
 
 const KNOWN_CATEGORY_META = {
   'Control Flow': {
@@ -22,8 +22,13 @@ const KNOWN_CATEGORY_META = {
   },
   'NPC & UI': {
     accent: '#ec4899',
-    tagline: 'Safe FFXIV NPC, menu, leve, and addon actions',
+    tagline: 'NPC interaction, dialog, selection menus, and window closing',
     icon: 'game'
+  },
+  'Quests & Turn-In': {
+    accent: '#14b8a6',
+    tagline: 'Accept leves, hand over items, and complete quest or turn-in rewards',
+    icon: 'quest'
   }
 };
 
@@ -39,7 +44,7 @@ const FALLBACK_CATEGORY_PALETTE = [
 ];
 
 /**
- * Concise supplemental documentation metadata for the 16 built-in MVP nodes.
+ * Concise supplemental documentation metadata for the 17 built-in MVP nodes.
  * Displayed progressively inside the Node Detail drawer rather than cluttering cards.
  */
 export const NODE_GUIDE_META = {
@@ -221,20 +226,21 @@ export const NODE_GUIDE_META = {
     exampleConfig: { skipIfClosed: true, settleMs: 250 }
   },
   'game.selectMenu': {
-    shortDesc: 'Clicks an option in SelectString or SelectIconString.',
-    tip: 'Set fallbackIndex to -1 to enforce strict regex text matching.',
+    shortDesc: 'Auto-detects SelectString / SelectIconString and clicks a match.',
+    tip: 'Leave Menu Addon on Auto so you never have to guess SelectString vs SelectIconString.',
     portNotes: {
       'exec.in': 'Waits for the menu addon and clicks the match.',
       'exec.out': 'Fires after clicking and settling.',
       'exec.error': 'Fires if no option matches or menu times out.'
     },
     outputs: [
+      { key: 'addonName', type: 'string', desc: 'Menu addon that was clicked (SelectString or SelectIconString).' },
       { key: 'matchedText', type: 'string', desc: 'Clicked option label text.' },
       { key: 'matchedIndex', type: 'int', desc: '0-based clicked index.' }
     ],
     errors: ['MENU_SELECT_FAILED', 'TIMEOUT'],
     exampleConfig: {
-      addonName: 'SelectString',
+      addonName: 'auto',
       textPattern: 'Tradecraft Leves',
       fallbackIndex: -1,
       settleMs: 280
@@ -254,20 +260,35 @@ export const NODE_GUIDE_META = {
     errors: ['YESNO_FAILED', 'TIMEOUT'],
     exampleConfig: { accept: true, promptContains: '', skipIfClosed: true, settleMs: 280 }
   },
-  'game.leveAction': {
-    shortDesc: 'Accepts, completes, or closes a levequest addon.',
-    tip: 'Use mode="complete" right after Hand Over Item to finish turn-ins.',
+  'game.closeAddons': {
+    shortDesc: 'Closes all open NPC/UI windows (including nested parent menus).',
+    tip: 'Default mode="all" closes GuildLeve and catches the parent SelectString too.',
     portNotes: {
-      'exec.in': 'Runs accept, complete, or close.',
-      'exec.out': 'Fires after the action succeeds and settles.',
-      'exec.error': 'Fires if the addon is not ready or action fails.'
+      'exec.in': 'Closes open windows and waits for nested menus to stay closed.',
+      'exec.out': 'Always continues with closedCount and passes.'
     },
     outputs: [
-      { key: 'mode', type: 'string', desc: 'Executed mode (accept, complete, close).' },
+      { key: 'closedCount', type: 'int', desc: 'Total open windows closed across all passes.' },
+      { key: 'passes', type: 'int', desc: 'Number of close passes performed.' },
+      { key: 'mode', type: 'string', desc: 'Executed close mode (all or specific).' }
+    ],
+    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { mode: 'all', closeNested: true, settleMs: 350 }
+  },
+  'game.leveAction': {
+    shortDesc: 'Waits for GuildLeve and accepts a levequest by ID or title.',
+    tip: 'Follow Accept Leve with Close Windows (mode="all") to exit GuildLeve and SelectString.',
+    portNotes: {
+      'exec.in': 'Waits for GuildLeve and accepts the matching leve.',
+      'exec.out': 'Fires after accepting and settling.',
+      'exec.error': 'Fires if GuildLeve times out or accept fails.'
+    },
+    outputs: [
+      { key: 'mode', type: 'string', desc: 'Executed mode (accept).' },
       { key: 'leveId', type: 'int', desc: 'Leve ID passed to the action.' }
     ],
     errors: ['LEVE_ACTION_FAILED', 'TIMEOUT'],
-    exampleConfig: { mode: 'complete', leveId: 0, titleContains: '', settleMs: 300 }
+    exampleConfig: { leveId: 1647, titleContains: '', settleMs: 300 }
   },
   'game.handOverItem': {
     shortDesc: 'Submits HQ/NQ items into the Request turn-in addon.',
@@ -284,18 +305,20 @@ export const NODE_GUIDE_META = {
     errors: ['HANDOVER_FAILED', 'TIMEOUT'],
     exampleConfig: { itemId: '{{ vars.itemId }}', hqOnly: true, quantity: 3, settleMs: 320 }
   },
-  'game.closeAddons': {
-    shortDesc: 'Closes comma-separated UI addons for clean error recovery.',
-    tip: 'Wire risky NPC nodes’ OnError port here to avoid stuck menus.',
+  'game.completeTurnIn': {
+    shortDesc: 'Waits for JournalResult or JournalAccept and clicks Complete/Accept.',
+    tip: 'Place right after Hand Over Item with default action="complete" to finish turn-ins.',
     portNotes: {
-      'exec.in': 'Closes any open addons in the list.',
-      'exec.out': 'Always continues with closedCount.'
+      'exec.in': 'Waits for JournalResult / JournalAccept and clicks the action.',
+      'exec.out': 'Fires after clicking and settling.',
+      'exec.error': 'Fires if the window times out or the click fails.'
     },
     outputs: [
-      { key: 'closedCount', type: 'int', desc: 'Number of open addons closed.' }
+      { key: 'action', type: 'string', desc: 'Executed button action (complete, accept, or decline).' },
+      { key: 'addon', type: 'string', desc: 'Addon interacted with (JournalResult or JournalAccept).' }
     ],
-    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
-    exampleConfig: { addonNames: 'GuildLeve,Request,SelectString,Talk' }
+    errors: ['JOURNAL_ACTION_FAILED', 'TIMEOUT'],
+    exampleConfig: { action: 'complete', settleMs: 300 }
   }
 };
 
@@ -399,7 +422,7 @@ function truncateClean(text, maxLen = 92) {
 
 /**
  * Merge a live `NodeDefinition` schema with optional curated guide metadata.
- * Works seamlessly for both the 16 built-in nodes and arbitrary future pack nodes.
+ * Works seamlessly for both the 17 built-in nodes and arbitrary future pack nodes.
  */
 export function buildNodeCatalogItem(schema) {
   if (!schema || typeof schema !== 'object' || typeof schema.typeId !== 'string' || schema.typeId.trim() === '') {
@@ -450,7 +473,8 @@ export function buildNodeCatalogItem(schema) {
           defaultValue: p.defaultValue !== undefined ? p.defaultValue : '',
           exprMode: getExprMode(p),
           desc: p.description || '',
-          options: Array.isArray(p.options) ? p.options : null
+          options: Array.isArray(p.options) ? p.options : null,
+          visibleWhen: p.visibleWhen && typeof p.visibleWhen === 'object' ? p.visibleWhen : null
         }))
     : [];
 

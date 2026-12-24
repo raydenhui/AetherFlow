@@ -780,6 +780,30 @@ export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, opti
 }
 
 /**
+ * Evaluate optional `ParameterDefinition.visibleWhen` metadata so inspectors and
+ * node cards automatically hide parameters that do not apply to the active mode.
+ */
+export function isParameterVisible(param, config = {}, allParams = []) {
+  if (!param || !param.visibleWhen || typeof param.visibleWhen !== 'object') return true;
+  const key = typeof param.visibleWhen.paramKey === 'string' ? param.visibleWhen.paramKey.trim() : '';
+  const values = Array.isArray(param.visibleWhen.values) ? param.visibleWhen.values : null;
+  if (!key || !values || values.length === 0) return true;
+
+  let actual;
+  if (config && typeof config === 'object' && Object.prototype.hasOwnProperty.call(config, key) && config[key] !== undefined) {
+    actual = config[key];
+  } else if (Array.isArray(allParams)) {
+    const controller = allParams.find((p) => p && p.key === key);
+    actual = controller ? controller.defaultValue : '';
+  } else {
+    actual = '';
+  }
+
+  const normalized = String(actual ?? '').trim().toLowerCase();
+  return values.some((v) => String(v ?? '').trim().toLowerCase() === normalized);
+}
+
+/**
  * Deduplicate and merge validation issues returned by `workflow.validate`.
  */
 export function mergeValidationIssues(validation) {

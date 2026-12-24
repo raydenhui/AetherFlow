@@ -657,6 +657,8 @@ public sealed partial class RunnerHudWindow
 
             foreach (var p in def.Parameters)
             {
+                if (!IsParameterVisible(p, node, def))
+                    continue;
                 DrawSchemaParameterControl(_editingWorkflow!, node, p);
                 ImGui.Spacing();
             }
@@ -802,6 +804,33 @@ public sealed partial class RunnerHudWindow
                 ImGui.TextWrapped(WorkflowJson.Serialize(pin.Outputs));
             }, FontAwesomeIcon.Terminal);
         }
+    }
+
+    private static bool IsParameterVisible(ParameterDefinition p, WorkflowNode node, NodeDefinition def)
+    {
+        if (p.VisibleWhen is null || string.IsNullOrWhiteSpace(p.VisibleWhen.ParamKey) || p.VisibleWhen.Values.Count == 0)
+            return true;
+
+        var key = p.VisibleWhen.ParamKey;
+        WorkflowValue currentVal;
+        if (node.Config.TryGetValue(key, out var existing))
+        {
+            currentVal = existing;
+        }
+        else
+        {
+            var controller = def.Parameters.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.Ordinal));
+            currentVal = controller?.DefaultValue ?? WorkflowValue.Null;
+        }
+
+        var actual = currentVal.AsString().Trim();
+        foreach (var allowed in p.VisibleWhen.Values)
+        {
+            if (string.Equals(actual, allowed?.Trim(), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private void DrawSchemaParameterControl(WorkflowGraph wf, WorkflowNode node, ParameterDefinition p)
