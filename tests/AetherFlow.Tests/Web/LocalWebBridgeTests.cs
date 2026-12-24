@@ -109,6 +109,31 @@ public sealed class LocalWebBridgeTests : IDisposable
         Assert.Contains("export function buildSampleNodeId", body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ServesPluginIconPngWithImagePngContentType()
+    {
+        var gw = new FakeGameGateway();
+        var repo = new WorkflowRepository(_tempDir);
+        repo.EnsureStarterWorkflow();
+        var registry = new BuiltInNodeRegistry();
+        using var runner = new WorkflowRunner(registry, gw);
+
+        var iconBytes = File.ReadAllBytes(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "icon.png"));
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, path =>
+            path == "icon.png" ? (iconBytes, "image/png") : null);
+
+        bridge.Start(preferredPort: 0);
+
+        using var http = new HttpClient();
+        using var resp = await http.GetAsync($"http://127.0.0.1:{bridge.BoundPort}/icon.png");
+        Assert.Equal(System.Net.HttpStatusCode.OK, resp.StatusCode);
+        Assert.Equal("image/png", resp.Content.Headers.ContentType?.MediaType);
+
+        var payload = await resp.Content.ReadAsByteArrayAsync();
+        Assert.Equal(iconBytes.Length, payload.Length);
+        Assert.True(payload.Length >= 8 && payload[0] == 0x89 && payload[1] == 0x50 && payload[2] == 0x4E && payload[3] == 0x47);
+    }
+
     private static async Task<string> ReceiveTextAsync(ClientWebSocket ws)
     {
         var buf = new byte[16 * 1024];
