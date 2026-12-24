@@ -41,11 +41,13 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 }
 ```
 
-### Validation Rules (`WorkflowGraph.Validate`)
+### Validation Rules (`WorkflowValidator`)
 - `schemaVersion` must be `1`.
-- `id` must match `^[a-zA-Z0-9_-]{1,64}$` (enforced by `WorkflowRepository` to prevent path traversal).
+- `id` must match `^[a-zA-Z0-9_-]{1,64}$` (enforced by `WorkflowValidator` and `WorkflowRepository` to prevent path traversal).
 - Every workflow must have **exactly one** `core.start` node.
-- Node IDs must be unique, and every edge must point to existing node IDs.
+- Node IDs and edge IDs must be unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
+- Expression syntax, `{{ ... }}` templates, loop/delay bounds, regex patterns, and static sub-workflow cycles are checked before execution.
+- `ValidateForSave` warns on unknown/Ghost node types and missing sub-workflows so graphs with unloaded packs stay saveable; `ValidateForRun` treats them as hard errors.
 - Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
 
 ### Resilience & Error Routing
@@ -78,7 +80,7 @@ Expressions run completely off-thread using a pure-C# Pratt parser with cached A
 | `distanceTo(x, y, z)` | Lock-free `LatestSnapshot` | 3D distance from player to `(x, y, z)` (`double`). |
 | `len(str)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | Pure off-thread | String/math helpers. |
 
-## Built-In MVP Node Catalog (15 Nodes)
+## Built-In MVP Node Catalog (16 Nodes)
 
 All MVP nodes are standalone and require no external plugins.
 
@@ -90,6 +92,7 @@ All MVP nodes are standalone and require no external plugins.
 | | `core.for` | `exec.body`, `exec.done`, `exec.error` | Numeric range loop (`from`, `to`, `step`, `indexVar`). |
 | | `core.delay` | `exec.out` | Off-thread async wait (`durationMs`). |
 | | `core.waitUntil` | `exec.out`, `exec.error` | Polls an expression off-thread every `pollIntervalMs` until true. |
+| | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by ID with isolated variables, optional input/output bindings, and call-depth protection. |
 | **State & Data** | `core.setVariable` | `exec.out`, `exec.error` | Evaluates an expression and writes `vars.<name>`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
 | **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), dismounts if configured, interacts, optionally waits for `expectedAddon`, then settles. |

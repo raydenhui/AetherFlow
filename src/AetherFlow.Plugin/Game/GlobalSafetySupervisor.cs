@@ -4,71 +4,63 @@ using AetherFlow.Core.Runtime;
 namespace AetherFlow.Plugin.Game;
 
 /// <summary>
-/// Runs in microseconds on IFramework.Update before anything else.
-/// Cancels or pauses the off-thread WorkflowRunner immediately on logout, death,
-/// unexpected zone transition, or global emergency-stop hotkey (Ctrl+Shift+Backspace).
+/// Thin IFramework.Update adapter over <see cref="SafetyPolicy"/>.
+/// Reads live hotkey state and config flags, delegates state evaluation to SafetyPolicy,
+/// and applies Stop or Pause to the off-thread WorkflowRunner.
 /// </summary>
 public sealed class GlobalSafetySupervisor
 {
     private readonly Configuration _config;
     private readonly IKeyState _keyState;
     private readonly WorkflowRunner _runner;
-    private uint? _runStartTerritory;
-    private bool _hotkeyLatch;
+    private readonly SafetyPolicy _policy = new();
+
+    private SafetyPolicyOptions _cachedOptions;
 
     public GlobalSafetySupervisor(Configuration config, IKeyState keyState, WorkflowRunner runner)
     {
         _config = config;
         _keyState = keyState;
         _runner = runner;
+        _cachedOptions = BuildOptions();
     }
 
     public void Check(GameStateSnapshot snapshot)
     {
         var run = _runner.LatestSnapshot;
-        var isActive = run.Status is RunStatus.Running or RunStatus.Paused;
+        var hotkeyPressed = _keyState[VirtualKey.CONTROL] &&
+                            _keyState[VirtualKey.SHIFT] &&
+                            _keyState[VirtualKey.BACK];
 
-        if (!isActive)
-        {
-            _runStartTerritory = null;
-            _hotkeyLatch = false;
-            return;
-        }
+        var options = GetOptions();
+        var action = _policy.Evaluate(run.Status, snapshot, hotkeyPressed, options, run.RunId);
 
-        // Emergency stop hotkey: Ctrl + Shift + Backspace
-        var ctrl = _keyState[VirtualKey.CONTROL];
-        var shift = _keyState[VirtualKey.SHIFT];
-        var back = _keyState[VirtualKey.BACK];
-        if (ctrl && shift && back)
+        switch (action.Kind)
         {
-            if (!_hotkeyLatch)
-            {
-                _hotkeyLatch = true;
-                _runner.Stop("Emergency Stop hotkey triggered (Ctrl+Shift+Backspace)");
-            }
-            return;
-        }
-        _hotkeyLatch = false;
+            case SafetyActionKind.Stop:
+                _runner.Stop(action.Reason ?? "Safety Supervisor: stopped");
+                break;
 
-        if (_config.AbortOnLogout && !snapshot.IsLoggedIn)
-        {
-            _runner.Stop("Safety Supervisor: player logged out");
-            return;
-        }
-
-        if (_config.PauseOnDeath && snapshot.IsDead && run.Status == RunStatus.Running)
-        {
-            _runner.Pause("Safety Supervisor: player unconscious");
-            return;
-        }
-
-        if (_config.PauseOnZoneChange && snapshot.IsLoggedIn && !snapshot.IsBetweenAreas)
-        {
-            _runStartTerritory ??= snapshot.TerritoryType;
-            if (snapshot.TerritoryType != _runStartTerritory.Value && run.Status == RunStatus.Running)
-            {
-                _runner.Pause($"Safety Supervisor: zone changed ({_runStartTerritory.Value} -> {snapshot.TerritoryType})");
-            }
+            case SafetyActionKind.Pause:
+                _runner.Pause(action.Reason ?? "Safety Supervisor: paused");
+                break;
         }
     }
+
+    private SafetyPolicyOptions GetOptions()
+    {
+        if (_cachedOptions.AbortOnLogout != _config.AbortOnLogout ||
+            _cachedOptions.PauseOnDeath != _config.PauseOnDeath ||
+            _cachedOptions.PauseOnZoneChange != _config.PauseOnZoneChange)
+        {
+            _cachedOptions = BuildOptions();
+        }
+
+        return _cachedOptions;
+    }
+
+    private SafetyPolicyOptions BuildOptions() => new(
+        AbortOnLogout: _config.AbortOnLogout,
+        PauseOnDeath: _config.PauseOnDeath,
+        PauseOnZoneChange: _config.PauseOnZoneChange);
 }

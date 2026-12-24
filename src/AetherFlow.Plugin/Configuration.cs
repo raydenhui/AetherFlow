@@ -3,10 +3,15 @@ namespace AetherFlow.Plugin;
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 1;
+    public const int CurrentVersion = 1;
+    public const int DefaultWebServerPort = 38412;
+    public const int MinWebServerPort = 1024;
+    public const int MaxWebServerPort = 65535;
+
+    public int Version { get; set; } = CurrentVersion;
 
     /// <summary>Preferred localhost TCP port for the embedded workflow editor.</summary>
-    public int WebServerPort { get; set; } = 38412;
+    public int WebServerPort { get; set; } = DefaultWebServerPort;
 
     /// <summary>Automatically start the loopback web editor server when the plugin loads.</summary>
     public bool AutoStartWebServer { get; set; } = true;

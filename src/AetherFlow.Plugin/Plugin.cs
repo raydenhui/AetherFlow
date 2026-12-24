@@ -2,6 +2,7 @@ using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
 using AetherFlow.Core.Web;
+using AetherFlow.Plugin.Diagnostics;
 using AetherFlow.Plugin.Game;
 using AetherFlow.Plugin.UI;
 
@@ -24,6 +25,8 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] public static IKeyState KeyState { get; private set; } = null!;
     [PluginService] public static IPluginLog Log { get; private set; } = null!;
 
+    private readonly AetherFlowLog _log;
+    private readonly FrameGuard _frameGuard;
     private readonly Configuration _config;
     private readonly WindowSystem _windowSystem = new("AetherFlow");
     private readonly BuiltInNodeRegistry _registry;
@@ -38,18 +41,25 @@ public sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
+        var configDir = PluginInterface.GetPluginConfigDirectory();
+        _log = new AetherFlowLog(Log, configDir, PluginInterface.IsDev);
+        _frameGuard = new FrameGuard(_log);
+
         ECommonsMain.Init(PluginInterface, this);
 
         _config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        if (ConfigurationMigration.Migrate(_config))
+            _config.Save();
+
         _embeddedWebAssets = LoadEmbeddedWebAssets();
 
-        var workflowsDir = Path.Combine(PluginInterface.GetPluginConfigDirectory(), "workflows");
+        var workflowsDir = Path.Combine(configDir, "workflows");
         _repository = new WorkflowRepository(workflowsDir);
         _repository.EnsureStarterWorkflow();
 
         _registry = new BuiltInNodeRegistry();
-        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, Log);
-        _runner = new WorkflowRunner(_registry, _gateway);
+        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle);
+        _runner = new WorkflowRunner(_registry, _gateway, workflowResolver: _repository);
         _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
         _webBridge = new LocalWebBridge(_runner, _repository, _registry, _gateway, ResolveWebAsset);
 
@@ -58,15 +68,15 @@ public sealed class Plugin : IDalamudPlugin
             try
             {
                 _webBridge.Start(_config.WebServerPort);
-                Log.Information($"AetherFlow local web editor listening at http://127.0.0.1:{_webBridge.BoundPort}");
+                _log.Information($"Local web editor listening at http://127.0.0.1:{_webBridge.BoundPort}", "WebBridge");
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "Failed to start AetherFlow local web bridge.");
+                _log.Error(ex, "Failed to start local web bridge.", "WebBridge");
             }
         }
 
-        _hudWindow = new RunnerHudWindow(_config, _repository, _runner, _webBridge);
+        _hudWindow = new RunnerHudWindow(_config, _repository, _registry, _runner, _webBridge);
         _windowSystem.AddWindow(_hudWindow);
 
         PluginInterface.UiBuilder.Draw += DrawUi;
@@ -83,6 +93,9 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void OnFrameworkUpdate(IFramework framework)
+        => _frameGuard.Run("Framework.Update", this, static self => self.OnFrameworkUpdateCore());
+
+    private void OnFrameworkUpdateCore()
     {
         // Strictly bounded (< 0.5ms): publishes lock-free GameStateSnapshot and drains <= 2 micro-ops.
         var snapshot = _gateway.TickMainThread();
@@ -97,7 +110,8 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private void DrawUi() => _windowSystem.Draw();
+    private void DrawUi()
+        => _frameGuard.Run("UiBuilder.Draw", this, static self => self._windowSystem.Draw());
 
     private void ToggleHud() => _hudWindow.Toggle();
 
@@ -115,7 +129,7 @@ public sealed class Plugin : IDalamudPlugin
             if (!_webBridge.IsRunning)
                 _webBridge.Start(_config.WebServerPort);
             try { Process.Start(new ProcessStartInfo(_webBridge.EditorUrl) { UseShellExecute = true }); }
-            catch (Exception ex) { Log.Warning(ex, "Could not launch browser."); }
+            catch (Exception ex) { _log.Warning(ex, "Could not launch browser.", "Command"); }
             return;
         }
 
@@ -157,17 +171,25 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
-        CommandManager.RemoveHandler(PrimaryCommand);
-        CommandManager.RemoveHandler(AliasCommand);
-        Framework.Update -= OnFrameworkUpdate;
-        PluginInterface.UiBuilder.Draw -= DrawUi;
-        PluginInterface.UiBuilder.OpenMainUi -= ToggleHud;
-        PluginInterface.UiBuilder.OpenConfigUi -= ToggleHud;
+        SafeDispose(() => CommandManager.RemoveHandler(PrimaryCommand));
+        SafeDispose(() => CommandManager.RemoveHandler(AliasCommand));
+        SafeDispose(() => Framework.Update -= OnFrameworkUpdate);
+        SafeDispose(() => PluginInterface.UiBuilder.Draw -= DrawUi);
+        SafeDispose(() => PluginInterface.UiBuilder.OpenMainUi -= ToggleHud);
+        SafeDispose(() => PluginInterface.UiBuilder.OpenConfigUi -= ToggleHud);
 
-        _windowSystem.RemoveAllWindows();
-        _webBridge.Dispose();
-        _runner.Dispose();
-        _gateway.Dispose();
-        ECommonsMain.Dispose();
+        SafeDispose(_windowSystem.RemoveAllWindows);
+        SafeDispose(_hudWindow.Dispose);
+        SafeDispose(_webBridge.Dispose);
+        SafeDispose(_runner.Dispose);
+        SafeDispose(_gateway.Dispose);
+        SafeDispose(ECommonsMain.Dispose);
+        SafeDispose(_log.Dispose);
+    }
+
+    private static void SafeDispose(Action action)
+    {
+        try { action(); }
+        catch { /* Never throw out of plugin unload. */ }
     }
 }
