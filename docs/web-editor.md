@@ -1,0 +1,97 @@
+# Web Studio Design Philosophy & Website Architecture
+
+AetherFlow ships an embedded browser studio served directly from the plugin binary over `127.0.0.1`. This document explains the visual design philosophy and technical architecture of the web editor.
+
+## Design Philosophy
+
+### 1. Dual-View Workspace: Dashboard First, Canvas Second
+Players manage many automation loops, drafts, and helpers. Borrowing from n8n's workflow studio, the web UI separates workspace management from graph editing:
+- **Workflows Dashboard (`#view-dashboard`)** gives an immediate overview of every saved workflow. Summary cards show total, valid, warning, and invalid counts. Players can filter, sort, switch between List and Grid layouts, duplicate, import, export, delete, or jump straight into Run or Canvas Edit.
+- **Canvas Editor (`#view-editor`)** clears away management chrome so the node graph owns the viewport. A slim top bar carries workflow switching, save state, run controls, connection health, validation status, settings, and theme toggle.
+
+### 2. Progressive Disclosure for Node Editing
+Complex nodes have many parameters, expressions, and resilience guards, yet dense forms clutter a canvas. The editor exposes settings in three progressive layers:
+1. **Inline Card Preview & Quick Edit:** Each node card previews up to four key parameters. Clicking `Edit` expands a compact inline form directly on the card.
+2. **Right Inspector Drawer:** Clicking a node or parameter row opens a slide-in drawer with `Parameters`, `Resilience`, and `Pin Output` tabs. Inputs switch cleanly between `Fixed` literals and `Expr` (`{{ ... }}`) templates with clickable variable chips and live FFXIV target/addon capture buttons.
+3. **3-Column Node Studio Modal:** Double-clicking a node header (or clicking `Expand`) opens a full studio view with `Available Context` on the left, `Parameters & Resilience` in the center, and live `Pin Output` plus `Test This Node` on the right.
+
+### 3. Wire Clarity & User Control
+Automation loops frequently route back to `core.while` or `core.for` nodes. Traditional single-layer edges hide behind cards and tangle.
+- **Two-Layer SVG Rendering:** Forward edges draw on `#edge-layer` beneath node cards. Cycle back-edges, selected wires, active edges, and user-pinned wires promote to `#edge-overlay-layer` above node cards with a subtle background halo casing.
+- **Per-Wire Customization:** Clicking or right-clicking any wire opens the floating Wire Customizer bar or context menu. Players can pick routing (`Bezier`, `Step`, `Straight`), loop side (`Top` or `Bottom`), `Above Nodes` pinning, color swatches, custom labels, draggable bend control handles, or `Insert Node on Wire`.
+- **Schema Persistence:** All wire preferences serialize into optional fields on `WorkflowEdge` (`routing`, `loopSide`, `aboveNodes`, `color`, `label`, `bend`) while omitting null defaults for clean JSON.
+
+### 4. Collision-Free Visual Hygiene
+- **Coordinated Floating Panels:** The left dock (`Nodes` / `Variables` / `Game State`) and the left-side `Console & Diagnostics` drawer (`Logs` / `Validation` / `History`) occupy the same slot and automatically yield to one another so panels never overlap.
+- **Zero-Overlap Tidy Layout:** `computeTidyLayout` runs DFS cycle back-edge detection, longest-path DAG layering, barycenter port-priority row ordering, real measured card dimensions, and a strict 2D AABB collision-verification pass. Even with 24px grid snap enabled, no two nodes can overlap.
+- **Custom Right-Click Menus:** Canvas, node cards, wires, and dashboard rows replace generic browser menus with viewport-clamped context menus tailored to the clicked element (native menus stay intact inside text inputs).
+
+### 5. Local-First, Zero-CDN, Zero-Browser-Dialog UX
+- **Zero External Requests:** Production assets under `src/AetherFlow.Plugin/Resources/Web/` load zero external scripts, fonts, or stylesheets. System font stacks render crisp typography offline and obey `LocalWebBridge`'s strict `default-src 'self'` Content Security Policy.
+- **Inline HTML Modals:** Every confirmation, create, rename, import, variable edit, and wire label flow uses inline accessible HTML modals. Native `prompt()` and `confirm()` are forbidden and blocked by contract tests.
+- **Dark & Light Theme Parity:** All surfaces, borders, edges, and status badges derive from semantic CSS custom properties under `:root` (Dark) and `[data-theme="light"]` (Light), synced live with plugin settings.
+
+## Website Architecture
+
+### Embedded Asset Delivery
+All web assets live under `src/AetherFlow.Plugin/Resources/Web/` and compile into `AetherFlow.dll` as `EmbeddedResource` files:
+
+| File | Role |
+| :--- | :--- |
+| `index.html` | Dual-view markup shell (`#view-dashboard`, `#view-editor`), floating docks, console drawer, edge customizer, context menu host, and modals. Zero external URLs. |
+| `styles.css` | Semantic dark/light design tokens, layout geometry, node cards, SVG wire styles, drawers, and modals. |
+| `graph-store.js` | Pure, zero-DOM ES module owning `GraphStore` state, bounded undo/redo, copy/paste/duplicate, variable CRUD, wire updates, DFS back-edge detection, edge routing geometry, collision-free Tidy layout, settings normalization, and dashboard filtering/sorting. |
+| `app.js` | Browser controller importing `./graph-store.js`. Manages WebSocket JSON-RPC, exponential backoff reconnect, live DOM rendering, incremental run-state patching, and user interactions. |
+
+`Plugin.LoadEmbeddedWebAssets()` reads these embedded streams once at startup into an in-memory dictionary served by `LocalWebBridge` with `Cache-Control: no-store`, `Content-Security-Policy`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
+
+### Pure Module Boundary (`graph-store.js` vs `app.js`)
+Every piece of graph math, layout, history, coercion, and filtering lives in `graph-store.js` with zero `window` or `document` references. This separation lets the exact production module run in both:
+- The browser via `<script type="module" src="/app.js">`.
+- Offline Node.js test suites (`node --test tests/web/*.test.mjs`) with zero npm packages.
+
+### Real-Time Two-Way Bridge (`LocalWebBridge`)
+The browser connects to `ws://127.0.0.1:<port>/ws?token=<256-bit-token>` with exponential backoff (`1s` to `8s`) on disconnect.
+
+```mermaid
+flowchart LR
+    subgraph Browser["Web Studio (app.js + graph-store.js)"]
+        Dash["Workflows Dashboard"]
+        Canvas["Canvas Editor & Wire Customizer"]
+        SettingsUI["Plugin & Studio Settings Modal"]
+        GameUI["Live Game State & Console"]
+    end
+
+    subgraph Bridge["LocalWebBridge (127.0.0.1 TcpListener + WS)"]
+        RPC["JSON-RPC Dispatcher"]
+        Push["Bounded Broadcast Channel"]
+    end
+
+    subgraph Plugin["AetherFlow Plugin & Core"]
+        Repo["WorkflowRepository"]
+        Runner["WorkflowRunner"]
+        Settings["PluginSettingsBridge (Configuration)"]
+        GW["ECommonsGameGateway (IGameGateway)"]
+        ImGui["In-Game ImGui Window"]
+    end
+
+    Browser -->|JSON-RPC| RPC
+    Push -->|Push Events| Browser
+    RPC <--> Repo
+    RPC <--> Runner
+    RPC <--> Settings
+    RPC <--> GW
+    Repo -->|workflow.changed| Push
+    Settings -->|settings.changed| Push
+    Runner -->|run.state / run.log| Push
+    GW -->|game.status 2Hz| Push
+    ImGui <--> Repo
+    ImGui <--> Runner
+    ImGui <--> Settings
+```
+
+Key runtime behaviors:
+1. **Live Two-Way Sync:** Saving, renaming, duplicating, or deleting a workflow in the in-game ImGui UI emits `workflow.changed`, updating the browser Dashboard and clean open canvases automatically. Changing settings in either UI emits `settings.changed` and persists immediately to Dalamud `Configuration`.
+2. **Focus-Safe Incremental Patching:** `run.state` push events update node status classes, elapsed badges, active wire dashes, and Pin Output `<pre>` text in place without rebuilding Inspector DOM nodes, so typing in a parameter field while a workflow runs never loses keyboard focus.
+3. **Live Single-Node Testing:** Clicking `Test This Node` calls `run.testNode`, which executes that single node through `WorkflowRunner.TestSingleNodeAsync` against the live `IGameGateway` and current variable defaults without altering active run state.
+4. **Live Game Pickers & Snapshot:** `game.status` pushes `GameStateSnapshot` at 2 Hz into the dedicated left-dock `Game State` panel. Clicking any metric or flag copies its expression. `Pick Target` and `Capture Open` invoke `capture.targetNpc` and `capture.openAddons` via micro-dispatched main-thread queries.
