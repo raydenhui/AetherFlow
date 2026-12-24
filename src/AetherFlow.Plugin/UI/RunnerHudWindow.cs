@@ -45,6 +45,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly FileDialogManager _fileDialog = new();
 
     private readonly ConcurrentQueue<Action> _uiThreadCallbacks = new();
+    private readonly ConcurrentQueue<WorkflowRepositoryChangedEventArgs> _pendingRepoEvents = new();
     private readonly Dictionary<string, string> _variableInputs = new(StringComparer.Ordinal);
     private readonly List<string> _lastValidationErrors = [];
 
@@ -169,17 +170,35 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
         if (UiTheme.DrawAccentButton("Open Web Studio###sideWeb", new Vector2(-1f, 0f)))
         {
-            if (!_webBridge.IsRunning)
-                _webBridge.Start(_config.WebServerPort);
-            OpenBrowser(_webBridge.EditorUrl);
+            if (_webBridge.IsRunning)
+            {
+                OpenBrowser(_webBridge.EditorUrl);
+            }
+            else
+            {
+                RunBackgroundIo(() =>
+                {
+                    _webBridge.Start(_config.WebServerPort);
+                    return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.";
+                }, onSuccessUi: () => OpenBrowser(_webBridge.EditorUrl));
+            }
         }
 
         if (ImGui.Button("Copy Studio URL###sideCopy", new Vector2(-1f, 0f)))
         {
-            if (!_webBridge.IsRunning)
-                _webBridge.Start(_config.WebServerPort);
-            ImGui.SetClipboardText(_webBridge.EditorUrl);
-            SetFeedback("Copied authenticated Web Studio URL to clipboard.", isError: false);
+            if (_webBridge.IsRunning)
+            {
+                ImGui.SetClipboardText(_webBridge.EditorUrl);
+                SetFeedback("Copied authenticated Web Studio URL to clipboard.", isError: false);
+            }
+            else
+            {
+                RunBackgroundIo(() =>
+                {
+                    _webBridge.Start(_config.WebServerPort);
+                    return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort} and copied URL.";
+                }, onSuccessUi: () => ImGui.SetClipboardText(_webBridge.EditorUrl));
+            }
         }
 
         ImGui.EndChild();
@@ -280,10 +299,12 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         });
     }
 
+    private void SaveConfigAsync() => _settingsBridge.SaveConfigAsync();
+
     private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
     {
+        _pendingRepoEvents.Enqueue(args);
         RequestWorkflowRefresh();
-        PostUi(() => OnEditorObservedRepositoryChange(args));
     }
 
     private void RequestWorkflowRefresh()
@@ -307,6 +328,13 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
                 var result = _repository.ListWithDiagnostics();
                 Volatile.Write(ref _cachedWorkflows, result.Workflows);
                 Volatile.Write(ref _loadErrors, result.Errors);
+
+                // Drain repo change events only after _cachedWorkflows is updated so the editor sees fresh state.
+                while (_pendingRepoEvents.TryDequeue(out var args))
+                {
+                    var captured = args;
+                    PostUi(() => OnEditorObservedRepositoryChange(captured));
+                }
             }
         }
         catch

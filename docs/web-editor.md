@@ -42,6 +42,7 @@ All web assets live under `src/AetherFlow.Plugin/Resources/Web/` and compile int
 | `styles.css` | Semantic dark/light design tokens, layout geometry, node cards, SVG wire styles, drawers, and modals. |
 | `graph-store.js` | Pure, zero-DOM ES module owning `GraphStore` state, bounded undo/redo, copy/paste/duplicate, variable CRUD, wire updates, DFS back-edge detection, edge routing geometry, collision-free Tidy layout, settings normalization, and dashboard filtering/sorting. |
 | `app.js` | Browser controller importing `./graph-store.js`. Manages WebSocket JSON-RPC, exponential backoff reconnect, live DOM rendering, incremental run-state patching, and user interactions. |
+| `favicon.svg` | Embedded SVG icon served locally so browsers never emit `/favicon.ico` 404 errors under strict CSP. |
 
 `Plugin.LoadEmbeddedWebAssets()` reads these embedded streams once at startup into an in-memory dictionary served by `LocalWebBridge` with `Cache-Control: no-store`, `Content-Security-Policy`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
 

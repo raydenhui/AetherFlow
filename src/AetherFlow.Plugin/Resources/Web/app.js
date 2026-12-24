@@ -2603,15 +2603,7 @@ async function startRun(singleStep = false) {
 
   try {
     state.testPins = {};
-    if (singleStep) {
-      const startNode = wf.nodes.find((n) => n.type === 'core.start');
-      if (startNode) {
-        const bps = new Set(state.breakpoints);
-        bps.add(startNode.id);
-        await rpc('debug.setBreakpoints', { nodeIds: Array.from(bps) });
-      }
-    }
-    await rpc('run.start', { workflow: wf });
+    await rpc('run.start', { workflow: wf, startPaused: singleStep });
   } catch (err) {
     addLocalLog('ERROR', `Failed to start workflow: ${err.message}`);
     showToast(err.message);
@@ -2866,6 +2858,9 @@ function openRenameWorkflowDialog() {
       const description = root.querySelector('#d-rdesc').value;
       if (!name) throw new Error('Name cannot be empty.');
       if (!SAFE_ID_RE.test(newId)) throw new Error('Workflow ID must be 1-64 chars: letters, digits, "-" or "_".');
+      if (newId !== wf.id && state.workflows.some((w) => w.id.toLowerCase() === newId.toLowerCase() && w.id !== wf.id)) {
+        throw new Error(`Workflow ID "${newId}" already exists.`);
+      }
 
       store.updateWorkflowMeta({ name, description });
       if (newId !== wf.id) {

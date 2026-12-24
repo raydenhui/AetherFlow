@@ -1,4 +1,5 @@
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Storage;
 
 namespace AetherFlow.Tests;
@@ -141,6 +142,66 @@ public sealed class WorkflowRepositoryExtendedTests : IDisposable
         var diag = repo.ListWithDiagnostics();
         Assert.Empty(diag.Errors);
         Assert.Equal(12, diag.Workflows.Count);
+    }
+
+    [Fact]
+    public void CreateNew_CreatesFreshFileAndRejectsDuplicateIdWithoutOverwriting()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var original = WorkflowGraphEditor.CreateBlank("unique-wf", "Original Name", "Keep me");
+        var created = repo.CreateNew(original);
+        Assert.Equal("unique-wf", created.Id);
+
+        var duplicate = WorkflowGraphEditor.CreateBlank("unique-wf", "Clobber Attempt", "Should fail");
+        Assert.Throws<InvalidOperationException>(() => repo.CreateNew(duplicate));
+
+        var loaded = repo.Get("unique-wf");
+        Assert.NotNull(loaded);
+        Assert.Equal("Original Name", loaded!.Name);
+        Assert.Equal("Keep me", loaded.Description);
+    }
+
+    [Fact]
+    public void SaveAndRename_AtomicallyWritesNewGraphDeletesOldAndEmitsSingleRenamedEvent()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var reg = new BuiltInNodeRegistry();
+        var original = WorkflowGraphEditor.CreateBlank("old-id", "Old Title");
+        repo.Save(original);
+
+        var events = new List<WorkflowRepositoryChangedEventArgs>();
+        repo.Changed += e => events.Add(e);
+
+        var (withNode, _) = WorkflowGraphEditor.AddNode(original, reg.GetDefinitions().First(d => d.TypeId == "core.log"));
+        var renamed = WorkflowGraphEditor.UpdateMetadata(withNode, newId: "new-id", newName: "New Title");
+
+        var saved = repo.SaveAndRename("old-id", renamed);
+        Assert.Equal("new-id", saved.Id);
+        Assert.Equal("New Title", saved.Name);
+        Assert.Equal(2, saved.Nodes.Count);
+        Assert.Null(repo.Get("old-id"));
+        Assert.NotNull(repo.Get("new-id"));
+
+        var evt = Assert.Single(events);
+        Assert.Equal(WorkflowRepositoryChangeKind.Renamed, evt.Kind);
+        Assert.Equal("new-id", evt.WorkflowId);
+        Assert.Equal("old-id", evt.PreviousWorkflowId);
+    }
+
+    [Fact]
+    public void SaveAndRename_RejectsCollidingTargetIdWithoutDeletingSource()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var wfA = WorkflowGraphEditor.CreateBlank("wf-a", "Workflow A");
+        var wfB = WorkflowGraphEditor.CreateBlank("wf-b", "Workflow B");
+        repo.Save(wfA);
+        repo.Save(wfB);
+
+        var colliding = WorkflowGraphEditor.UpdateMetadata(wfA, newId: "wf-b", newName: "Collide");
+        Assert.Throws<InvalidOperationException>(() => repo.SaveAndRename("wf-a", colliding));
+
+        Assert.NotNull(repo.Get("wf-a"));
+        Assert.Equal("Workflow B", repo.Get("wf-b")!.Name);
     }
 
     public void Dispose()

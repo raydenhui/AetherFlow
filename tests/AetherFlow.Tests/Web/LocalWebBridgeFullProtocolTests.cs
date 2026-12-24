@@ -280,6 +280,53 @@ public sealed class LocalWebBridgeFullProtocolTests : IDisposable
         Assert.True(okDoc.RootElement.GetProperty("ok").GetBoolean());
     }
 
+    [Fact]
+    public async Task RunStart_WithStartPaused_PausesCleanlyOverWebSocketWithoutPollutingBreakpoints()
+    {
+        using var h = new Harness(_tempDir);
+        using var ws = await ConnectAsync(h.Bridge);
+
+        var wf = new WorkflowGraph
+        {
+            Id = "ws-step-wf",
+            Name = "WS Step Workflow",
+            Nodes =
+            [
+                new WorkflowNode { Id = "n_start", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_log",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal) { ["message"] = WorkflowValue.FromString("Stepped!") }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_log", ToPort = "exec.in" }
+            ]
+        };
+
+        using (var startDoc = await RpcAsync(ws, "s1", "run.start", new { workflow = wf, startPaused = true }))
+        {
+            Assert.True(startDoc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(startDoc.RootElement.GetProperty("result").GetProperty("startPaused").GetBoolean());
+        }
+
+        for (var i = 0; i < 40 && h.Runner.LatestSnapshot.Status != RunStatus.Paused; i++)
+            await Task.Delay(15);
+
+        Assert.Equal(RunStatus.Paused, h.Runner.LatestSnapshot.Status);
+        Assert.Empty(h.Runner.LatestSnapshot.Breakpoints);
+
+        using (var stopDoc = await RpcAsync(ws, "s2", "run.stop"))
+            Assert.True(stopDoc.RootElement.GetProperty("ok").GetBoolean());
+
+        for (var i = 0; i < 40 && h.Runner.LatestSnapshot.Status != RunStatus.Aborted; i++)
+            await Task.Delay(15);
+
+        Assert.Empty(h.Runner.LatestSnapshot.Breakpoints);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

@@ -39,6 +39,11 @@ public sealed class WebUiContractTests
         {
             Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
         }
+
+        // Local embedded SVG favicon prevents browser 404 /favicon.ico errors under strict CSP
+        Assert.Contains("rel=\"icon\"", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"/favicon.svg\"", html, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "favicon.svg")));
     }
 
     [Fact]

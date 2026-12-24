@@ -41,7 +41,7 @@ public sealed partial class RunnerHudWindow
                     if (ImGui.Selectable($"{wf.Name}##{wf.Id}", isSel))
                     {
                         _config.SelectedWorkflowId = wf.Id;
-                        _config.Save();
+                        SaveConfigAsync();
                         selected = wf;
                         _lastValidationErrors.Clear();
                     }
@@ -442,21 +442,35 @@ public sealed partial class RunnerHudWindow
             if (_webBridge.IsRunning)
             {
                 if (UiTheme.DrawDangerButton("Stop Web Server"))
-                    _webBridge.Stop();
+                {
+                    RunBackgroundIo(() =>
+                    {
+                        _webBridge.Stop();
+                        return "Stopped local Web Bridge.";
+                    });
+                }
                 ImGui.SameLine();
                 if (UiTheme.DrawAccentButton("Restart on Configured Port"))
                 {
-                    _webBridge.Stop();
-                    _webBridge.Start(_config.WebServerPort);
-                    SetFeedback($"Restarted Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.", isError: false);
+                    var targetPort = snap.WebServerPort;
+                    RunBackgroundIo(() =>
+                    {
+                        _webBridge.Stop();
+                        _webBridge.Start(targetPort);
+                        return $"Restarted Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.";
+                    });
                 }
             }
             else
             {
                 if (UiTheme.DrawSuccessButton("Start Web Server"))
                 {
-                    _webBridge.Start(_config.WebServerPort);
-                    SetFeedback($"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.", isError: false);
+                    var targetPort = snap.WebServerPort;
+                    RunBackgroundIo(() =>
+                    {
+                        _webBridge.Start(targetPort);
+                        return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.";
+                    });
                 }
             }
         }, FontAwesomeIcon.Globe);
@@ -543,6 +557,9 @@ public sealed partial class RunnerHudWindow
 
         try
         {
+            if (!string.Equals(_loadedWorkflowId, selected.Id, StringComparison.Ordinal))
+                SyncVariableInputs(selected);
+
             var overrides = BuildVariableOverrides(selected);
             _ = _runner.StartAsync(selected, overrides);
         }

@@ -168,7 +168,10 @@ public sealed class WorkflowRunner : IDisposable
         NotifySnapshotChanged(next);
     }
 
-    public Task StartAsync(WorkflowGraph graph, IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null)
+    public Task StartAsync(
+        WorkflowGraph graph,
+        IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null,
+        bool startPaused = false)
     {
         ArgumentNullException.ThrowIfNull(graph);
 
@@ -193,8 +196,10 @@ public sealed class WorkflowRunner : IDisposable
 
             var cts = new CancellationTokenSource();
             _runCts = cts;
-            _pauseTcs = null;
-            _pauseReason = null;
+            _pauseTcs = startPaused
+                ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            _pauseReason = startPaused ? "Paused at Start (Step mode)" : null;
             _stepOnce = false;
             _stopReason = null;
             _activeRunId = runId;
@@ -213,11 +218,11 @@ public sealed class WorkflowRunner : IDisposable
                 RunId: runId,
                 WorkflowId: graph.Id,
                 WorkflowName: graph.Name,
-                Status: RunStatus.Running,
+                Status: startPaused ? RunStatus.Paused : RunStatus.Running,
                 ActiveNodeId: startNode.Id,
                 LastEdgeId: null,
                 StepsExecuted: 0,
-                StatusReason: null,
+                StatusReason: _pauseReason,
                 Variables: initVars,
                 NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal),
                 Breakpoints: GetBreakpointsSnapshotLocked(),

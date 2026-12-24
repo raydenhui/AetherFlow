@@ -191,6 +191,7 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
         SafeDispose(_webBridge.Dispose);
+        SafeDispose(_settingsBridge.Dispose);
         SafeDispose(_runner.Dispose);
         SafeDispose(_gateway.Dispose);
         SafeDispose(ECommonsMain.Dispose);

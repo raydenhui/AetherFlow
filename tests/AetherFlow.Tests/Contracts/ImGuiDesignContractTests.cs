@@ -56,20 +56,106 @@ public sealed class ImGuiDesignContractTests
 
             foreach (Match m in methodMatches)
             {
-                // Remove background task lambda bodies (`RunBackgroundIo(() => { ... })`) before asserting.
-                var body = Regex.Replace(m.Groups["body"].Value, @"RunBackgroundIo\([\s\S]*?\);", string.Empty);
+                // Remove background task invocation bodies (`RunBackgroundIo(...)`) using balanced parentheses
+                // so multi-statement lambdas inside RunBackgroundIo do not trigger false positives.
+                var body = StripBalancedCall(m.Groups["body"].Value, "RunBackgroundIo");
 
                 Assert.DoesNotContain("_repository.ListAll", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ListWithDiagnostics", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Get(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Save(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.CreateNew(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.SaveAndRename(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Delete(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Rename(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_config.Save(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Read", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Write", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("Directory.", body, StringComparison.Ordinal);
             }
         }
+    }
+
+    private static string StripBalancedCall(string source, string methodName)
+    {
+        var token = methodName + "(";
+        var sb = new System.Text.StringBuilder(source.Length);
+        var i = 0;
+        while (i < source.Length)
+        {
+            var idx = source.IndexOf(token, i, StringComparison.Ordinal);
+            if (idx < 0)
+            {
+                sb.Append(source, i, source.Length - i);
+                break;
+            }
+
+            sb.Append(source, i, idx - i);
+            var depth = 0;
+            var j = idx + methodName.Length;
+            while (j < source.Length)
+            {
+                if (source[j] == '(') depth++;
+                else if (source[j] == ')')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        j++;
+                        break;
+                    }
+                }
+                j++;
+            }
+            i = j;
+        }
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_OpensEveryImGuiPopupInSameScopeAsBeginPopup()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs");
+        var src = File.ReadAllText(path);
+
+        var openMatches = Regex.Matches(src, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+        var beginMatches = Regex.Matches(src, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+
+        Assert.True(openMatches.Count >= 5, "Expected at least 5 workflow editor popups.");
+        Assert.Equal(beginMatches.Count, openMatches.Count);
+
+        // Every OpenPopup(X) must be inside the exact same Draw*Popup() method as BeginPopup(X)
+        // so Dear ImGui's ID stack hashes both calls identically.
+        var popupMethods = Regex.Matches(
+            src,
+            @"private\s+void\s+Draw[A-Za-z0-9_]*Popup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+
+        var matchedPopupIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match pm in popupMethods)
+        {
+            var body = pm.Groups["body"].Value;
+            var open = Regex.Match(body, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+            var begin = Regex.Match(body, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+            Assert.True(open.Success && begin.Success, "Each Draw*Popup method must pair OpenPopup and BeginPopup.");
+            Assert.Equal(begin.Groups["id"].Value, open.Groups["id"].Value);
+            matchedPopupIds.Add(open.Groups["id"].Value);
+        }
+
+        Assert.Equal(openMatches.Count, matchedPopupIds.Count);
+    }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_DoesNotSerializeWorkflowJsonEveryFrameForDirtyCheck()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs");
+        var src = File.ReadAllText(path);
+
+        var dirtyProp = Regex.Match(src, @"private\s+bool\s+IsEditorDirty[\s\S]*?;");
+        Assert.True(dirtyProp.Success, "Expected IsEditorDirty property.");
+        Assert.DoesNotContain("WorkflowJson.Serialize", dirtyProp.Value, StringComparison.Ordinal);
     }
 
     [Fact]
