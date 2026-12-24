@@ -418,12 +418,10 @@ textarea.input {
 .brand-logo {
   width: 30px;
   height: 30px;
-  border-radius: 7px;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   flex-shrink: 0;
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  filter: drop-shadow(0 2px 6px rgba(56, 189, 248, 0.22));
 }
 .brand-name { font-weight: 700; font-size: 15px; letter-spacing: -0.025em; color: var(--text); }
 .brand-tag {
@@ -734,11 +732,9 @@ textarea.input {
 .home-back-logo {
   width: 22px;
   height: 22px;
-  border-radius: 5px;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   flex-shrink: 0;
-  border: 1px solid var(--border);
 }
 
 .wf-switcher {
