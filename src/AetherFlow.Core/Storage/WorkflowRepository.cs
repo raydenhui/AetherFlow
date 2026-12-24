@@ -1,9 +1,27 @@
-using System.Text.RegularExpressions;
+using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 
 namespace AetherFlow.Core.Storage;
 
-public sealed partial class WorkflowRepository
+public enum WorkflowRepositoryChangeKind
+{
+    Saved,
+    Deleted,
+    Renamed
+}
+
+public sealed record WorkflowRepositoryChangedEventArgs(
+    WorkflowRepositoryChangeKind Kind,
+    string WorkflowId,
+    string? PreviousWorkflowId = null);
+
+public sealed record WorkflowLoadError(string FilePath, string Error);
+
+public sealed record WorkflowListResult(
+    IReadOnlyList<WorkflowGraph> Workflows,
+    IReadOnlyList<WorkflowLoadError> Errors);
+
+public sealed class WorkflowRepository : IWorkflowResolver
 {
     private readonly string _directory;
     private readonly object _lock = new();
@@ -14,27 +32,40 @@ public sealed partial class WorkflowRepository
         Directory.CreateDirectory(_directory);
     }
 
-    public IReadOnlyList<WorkflowGraph> ListAll()
+    public event Action<WorkflowRepositoryChangedEventArgs>? Changed;
+
+    public IReadOnlyList<WorkflowGraph> ListAll() => ListWithDiagnostics().Workflows;
+
+    public WorkflowListResult ListWithDiagnostics()
     {
         lock (_lock)
         {
             Directory.CreateDirectory(_directory);
             var list = new List<WorkflowGraph>();
+            var errors = new List<WorkflowLoadError>();
+
             foreach (var file in Directory.EnumerateFiles(_directory, "*.json").OrderBy(static f => f, StringComparer.OrdinalIgnoreCase))
             {
                 try
                 {
                     var json = File.ReadAllText(file);
                     var wf = WorkflowJson.Deserialize<WorkflowGraph>(json);
-                    if (wf is not null && !string.IsNullOrWhiteSpace(wf.Id))
-                        list.Add(wf);
+                    if (wf is null || string.IsNullOrWhiteSpace(wf.Id))
+                    {
+                        errors.Add(new WorkflowLoadError(file, "Deserialized workflow was null or missing Id."));
+                        continue;
+                    }
+
+                    list.Add(wf);
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Skip unreadable/corrupt files so one bad JSON never blocks other workflows.
+                    errors.Add(new WorkflowLoadError(file, ex.Message));
                 }
             }
-            return list;
+
+            return new WorkflowListResult(list, errors);
         }
     }
 
@@ -50,31 +81,86 @@ public sealed partial class WorkflowRepository
 
     public void Save(WorkflowGraph workflow)
     {
-        var errors = workflow.Validate();
+        var errors = WorkflowValidator.ValidateForSave(workflow)
+            .Where(static i => i.Severity == ValidationSeverity.Error)
+            .Select(static i => i.Message)
+            .ToList();
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
         var path = GetSafePath(workflow.Id);
-        var temp = path + ".tmp";
         var json = WorkflowJson.Serialize(workflow);
 
         lock (_lock)
         {
             Directory.CreateDirectory(_directory);
-            File.WriteAllText(temp, json);
-            File.Move(temp, path, overwrite: true);
+            WriteAtomicLocked(path, json);
         }
+
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, workflow.Id));
+    }
+
+    public WorkflowGraph Rename(string oldId, string newId, string? newName = null)
+    {
+        var oldPath = GetSafePath(oldId);
+        var newPath = GetSafePath(newId);
+        WorkflowGraph updated;
+
+        lock (_lock)
+        {
+            Directory.CreateDirectory(_directory);
+            if (!File.Exists(oldPath))
+                throw new InvalidOperationException($"Workflow '{oldId}' not found.");
+
+            var pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            var samePath = string.Equals(oldPath, newPath, pathComparison);
+            if (!samePath && File.Exists(newPath))
+                throw new InvalidOperationException($"Workflow '{newId}' already exists.");
+
+            var existing = WorkflowJson.Deserialize<WorkflowGraph>(File.ReadAllText(oldPath))
+                ?? throw new InvalidOperationException($"Workflow '{oldId}' could not be loaded.");
+
+            updated = existing with
+            {
+                Id = newId,
+                Name = string.IsNullOrWhiteSpace(newName) ? existing.Name : newName
+            };
+
+            var errors = WorkflowValidator.ValidateForSave(updated)
+                .Where(static i => i.Severity == ValidationSeverity.Error)
+                .Select(static i => i.Message)
+                .ToList();
+            if (errors.Count > 0)
+                throw new InvalidOperationException("Cannot rename workflow: " + string.Join("; ", errors));
+
+            var json = WorkflowJson.Serialize(updated);
+            WriteAtomicLocked(newPath, json);
+
+            if (!samePath && File.Exists(oldPath))
+                File.Delete(oldPath);
+        }
+
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Renamed, newId, oldId));
+        return updated;
     }
 
     public bool Delete(string id)
     {
         var path = GetSafePath(id);
+        bool deleted;
         lock (_lock)
         {
             if (!File.Exists(path)) return false;
             File.Delete(path);
-            return true;
+            deleted = true;
         }
+
+        if (deleted)
+            RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Deleted, id));
+
+        return deleted;
     }
 
     public void EnsureStarterWorkflow()
@@ -186,13 +272,51 @@ public sealed partial class WorkflowRepository
         ]
     };
 
+    private static void WriteAtomicLocked(string path, string json)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(temp))
+                    File.Delete(temp);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp file.
+            }
+            throw;
+        }
+    }
+
     private string GetSafePath(string id)
     {
-        if (string.IsNullOrWhiteSpace(id) || !SafeIdRegex().IsMatch(id))
+        if (!WorkflowGraph.IsValidId(id))
             throw new ArgumentException($"Invalid workflow id '{id}'. Use only letters, digits, '-' or '_'.", nameof(id));
         return Path.Combine(_directory, $"{id}.json");
     }
 
-    [GeneratedRegex("^[a-zA-Z0-9_-]{1,64}$")]
-    private static partial Regex SafeIdRegex();
+    private void RaiseChanged(WorkflowRepositoryChangedEventArgs args)
+    {
+        var handlers = Changed;
+        if (handlers is null) return;
+
+        foreach (var d in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<WorkflowRepositoryChangedEventArgs>)d)(args);
+            }
+            catch
+            {
+                // Isolate subscriber failures from repository writes.
+            }
+        }
+    }
 }

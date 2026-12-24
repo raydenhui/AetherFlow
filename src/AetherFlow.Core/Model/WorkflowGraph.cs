@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace AetherFlow.Core.Model;
 
@@ -32,7 +33,7 @@ public sealed record WorkflowEdge
     public required string ToPort { get; init; }
 }
 
-public sealed record WorkflowGraph
+public sealed partial record WorkflowGraph
 {
     public const int CurrentSchemaVersion = 1;
 
@@ -45,46 +46,17 @@ public sealed record WorkflowGraph
     public List<WorkflowNode> Nodes { get; init; } = [];
     public List<WorkflowEdge> Edges { get; init; } = [];
 
+    public static bool IsValidId(string? id)
+        => !string.IsNullOrWhiteSpace(id) && SafeIdRegex().IsMatch(id);
+
     public IReadOnlyList<string> Validate()
-    {
-        var errors = new List<string>();
-        if (SchemaVersion <= 0 || SchemaVersion > CurrentSchemaVersion)
-            errors.Add($"Unsupported schemaVersion '{SchemaVersion}'.");
-        if (string.IsNullOrWhiteSpace(Id))
-            errors.Add("Workflow Id cannot be empty.");
-        if (string.IsNullOrWhiteSpace(Name))
-            errors.Add("Workflow Name cannot be empty.");
+        => WorkflowValidator.ValidateForSave(this)
+            .Where(static issue => issue.Severity == ValidationSeverity.Error)
+            .Select(static issue => issue.Message)
+            .ToList();
 
-        var nodeIds = new HashSet<string>(StringComparer.Ordinal);
-        var startCount = 0;
-        foreach (var node in Nodes)
-        {
-            if (string.IsNullOrWhiteSpace(node.Id))
-            {
-                errors.Add("Node Id cannot be empty.");
-                continue;
-            }
-            if (!nodeIds.Add(node.Id))
-                errors.Add($"Duplicate node Id '{node.Id}'.");
-            if (string.Equals(node.Type, "core.start", StringComparison.Ordinal))
-                startCount++;
-        }
-
-        if (startCount == 0)
-            errors.Add("Workflow must contain a 'core.start' entry node.");
-        else if (startCount > 1)
-            errors.Add("Workflow cannot contain more than one 'core.start' node.");
-
-        foreach (var edge in Edges)
-        {
-            if (!nodeIds.Contains(edge.FromNode))
-                errors.Add($"Edge '{edge.Id}' references missing source node '{edge.FromNode}'.");
-            if (!nodeIds.Contains(edge.ToNode))
-                errors.Add($"Edge '{edge.Id}' references missing target node '{edge.ToNode}'.");
-        }
-
-        return errors;
-    }
+    [GeneratedRegex("^[a-zA-Z0-9_-]{1,64}$")]
+    private static partial Regex SafeIdRegex();
 }
 
 public static class WorkflowJson

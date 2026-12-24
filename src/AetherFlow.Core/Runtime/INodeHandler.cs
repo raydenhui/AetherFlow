@@ -33,8 +33,18 @@ public interface INodeHandler
     Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct);
 }
 
+/// <summary>
+/// Supplies a grouped pack of node handlers that can be dynamically registered or unregistered.
+/// </summary>
+public interface INodeProvider
+{
+    string ProviderId { get; }
+    IReadOnlyList<INodeHandler> GetHandlers();
+}
+
 public interface INodeRegistry
 {
+    event Action? CatalogChanged;
     bool TryGet(string typeId, out INodeHandler handler);
     IReadOnlyList<NodeDefinition> GetDefinitions();
 }
