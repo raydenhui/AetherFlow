@@ -197,7 +197,7 @@ Do not rename things, reformat unrelated code, or add abstractions for a problem
 
 - **Custom repository only.** Official Dalamud policy bans plugins that automate server interactions. AetherFlow must ship through `pluginmaster.json`.
 - **Standalone MVP scope.** MVP has no pathfinding (`vnavmesh`) or teleport (`Lifestream`) nodes yet. Those belong in Phase 4 as Declarative JSON/IPC Node Packs.
-- **Levequest `Request` slot handover.** `ECommonsGameGateway.HandOverItemAsync` currently uses `AddonMaster.Request.HandOver()` and falls back to firing the slot callback when the button is disabled. Complex multi-slot HQ/NQ selection will need live in-game verification and refinement.
+- **Levequest `Request` slot handover.** `ECommonsGameGateway.HandOverItemAsync` fills all `UIState.NpcTrade` slots through `AgentNpcTrade` using `TurnInSlotSelector` (respecting `itemId`, `hqOnly`, `WantHQ`, and stack quantity) before submitting via `AddonMaster.Request.HandOver()` / `AgentNpcTrade.ReceiveEvent`. Multi-stack splits across partial stacks still need live verification if a single stack cannot satisfy a slot.
 - **Patch-day downtime.** Major FFXIV patches bump the Dalamud API level and `FFXIVClientStructs` / `ECommons` layouts. Expect `ECommons` updates before automation works on patch day; `AetherFlow.Core` needs no patch-day changes.
 
 ## References
