@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
@@ -15,11 +16,19 @@ namespace AetherFlow.Core.Web;
 /// <summary>
 /// Wine/Linux/Windows-safe embedded loopback HTTP + WebSocket bridge using pure .NET 10 BCL
 /// TcpListener + WebSocket.CreateFromStream (never System.Net.HttpListener / http.sys).
-/// Enforces 127.0.0.1 loopback bind, 256-bit per-session token, and strict Host/Origin validation.
+/// Enforces 127.0.0.1 loopback bind, 256-bit per-session token, strict Host/Origin/method/header
+/// validation, bounded per-client outbound queues, and 2 MiB WebSocket frame limits.
 /// </summary>
 public sealed class LocalWebBridge : IDisposable
 {
     private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private const string ContentSecurityPolicy =
+        "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'";
+
+    public const int MaxHeaderBytes = 16 * 1024;
+    public const int MaxWebSocketMessageBytes = 2 * 1024 * 1024;
+    public const int ClientOutboundQueueCapacity = 128;
+    public static readonly TimeSpan HeaderReadTimeout = TimeSpan.FromSeconds(5);
 
     private readonly WorkflowRunner _runner;
     private readonly WorkflowRepository _repository;
@@ -51,6 +60,7 @@ public sealed class LocalWebBridge : IDisposable
 
         _runner.SnapshotChanged += OnSnapshotChanged;
         _runner.LogAdded += OnLogAdded;
+        _registry.CatalogChanged += OnCatalogChanged;
     }
 
     public string SessionToken { get; }
@@ -62,7 +72,7 @@ public sealed class LocalWebBridge : IDisposable
     {
         lock (_stateLock)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(LocalWebBridge));
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (IsRunning) return;
 
             TcpListener listener;
@@ -88,20 +98,30 @@ public sealed class LocalWebBridge : IDisposable
     {
         TcpListener? listener;
         CancellationTokenSource? cts;
+        Task? acceptLoop;
         lock (_stateLock)
         {
             listener = _listener;
             cts = _cts;
+            acceptLoop = _acceptLoop;
             _listener = null;
             _cts = null;
+            _acceptLoop = null;
         }
 
         try { cts?.Cancel(); } catch { }
         try { listener?.Stop(); } catch { }
 
-        foreach (var (_, client) in _clients)
-            client.Dispose();
-        _clients.Clear();
+        foreach (var (id, client) in _clients)
+        {
+            if (_clients.TryRemove(id, out _))
+                client.Dispose();
+        }
+
+        if (acceptLoop is not null)
+        {
+            try { acceptLoop.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
 
         cts?.Dispose();
     }
@@ -119,67 +139,165 @@ public sealed class LocalWebBridge : IDisposable
             catch (ObjectDisposedException) { break; }
             catch (SocketException) { break; }
 
-            _ = Task.Run(() => HandleConnectionAsync(tcp, ct), ct);
+            // Do not pass ct to Task.Run so every accepted TcpClient always runs cleanup/Dispose.
+            _ = Task.Run(() => HandleConnectionAsync(tcp, ct));
         }
     }
 
     private async Task HandleConnectionAsync(TcpClient tcp, CancellationToken ct)
     {
+        var handedOffToWebSocket = false;
         try
         {
+            if (ct.IsCancellationRequested)
+                return;
+
             tcp.NoDelay = true;
             var stream = tcp.GetStream();
-            var request = await ReadHttpRequestHeadAsync(stream, ct).ConfigureAwait(false);
-            if (request is null)
+            var headResult = await ReadHttpRequestHeadAsync(stream, ct).ConfigureAwait(false);
+
+            switch (headResult.Status)
             {
-                tcp.Dispose();
-                return;
+                case HttpHeadStatus.Closed:
+                case HttpHeadStatus.TimedOut:
+                    return;
+
+                case HttpHeadStatus.HeaderTooLarge:
+                    await WriteHttpResponseAsync(
+                        stream,
+                        431,
+                        "Request Header Fields Too Large",
+                        "text/plain; charset=utf-8",
+                        Encoding.UTF8.GetBytes("Request header exceeds 16 KiB limit."),
+                        ct).ConfigureAwait(false);
+                    TryShutdownSend(tcp);
+                    return;
+
+                case HttpHeadStatus.BadRequest:
+                    await WriteHttpResponseAsync(
+                        stream,
+                        400,
+                        "Bad Request",
+                        "text/plain; charset=utf-8",
+                        Encoding.UTF8.GetBytes(headResult.Error ?? "Malformed HTTP request."),
+                        ct).ConfigureAwait(false);
+                    TryShutdownSend(tcp);
+                    return;
             }
+
+            var request = headResult.Head!;
 
             // Strict Host check against DNS rebinding
             if (!request.Headers.TryGetValue("host", out var host) || !IsAllowedHost(host))
             {
-                await WriteHttpResponseAsync(stream, 403, "Forbidden", "text/plain", Encoding.UTF8.GetBytes("Invalid Host header."), ct).ConfigureAwait(false);
-                tcp.Dispose();
+                await WriteHttpResponseAsync(
+                    stream,
+                    403,
+                    "Forbidden",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Invalid Host header."),
+                    ct).ConfigureAwait(false);
                 return;
             }
 
-            if (string.Equals(request.Path, "/ws", StringComparison.Ordinal))
+            // Only GET is supported for static assets and WebSocket upgrades
+            if (!string.Equals(request.Method, "GET", StringComparison.Ordinal))
             {
-                if (!IsAuthorizedWebSocket(request))
+                await WriteHttpResponseAsync(
+                    stream,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Only GET is allowed."),
+                    ct,
+                    extraHeaders: "Allow: GET\r\n").ConfigureAwait(false);
+                return;
+            }
+
+            if (!TryParseRequestTarget(request.RawTarget, out var path, out var query, out var targetError))
+            {
+                await WriteHttpResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes(targetError ?? "Malformed request target."),
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (string.Equals(path, "/ws", StringComparison.Ordinal))
+            {
+                if (!IsAuthorizedWebSocket(query, request.Headers))
                 {
-                    await WriteHttpResponseAsync(stream, 401, "Unauthorized", "text/plain", Encoding.UTF8.GetBytes("Invalid session token or Origin."), ct).ConfigureAwait(false);
-                    tcp.Dispose();
+                    await WriteHttpResponseAsync(
+                        stream,
+                        401,
+                        "Unauthorized",
+                        "text/plain; charset=utf-8",
+                        Encoding.UTF8.GetBytes("Invalid session token or Origin."),
+                        ct).ConfigureAwait(false);
                     return;
                 }
 
-                await UpgradeAndPumpWebSocketAsync(tcp, stream, request, ct).ConfigureAwait(false);
+                if (!HasValidWebSocketUpgradeHeaders(request.Headers, out var upgradeError))
+                {
+                    await WriteHttpResponseAsync(
+                        stream,
+                        400,
+                        "Bad Request",
+                        "text/plain; charset=utf-8",
+                        Encoding.UTF8.GetBytes(upgradeError),
+                        ct).ConfigureAwait(false);
+                    return;
+                }
+
+                handedOffToWebSocket = true;
+                await UpgradeAndPumpWebSocketAsync(tcp, stream, request.Headers, ct).ConfigureAwait(false);
                 return;
             }
 
             // Static embedded web editor assets
-            var assetPath = request.Path is "/" or "" ? "index.html" : request.Path.TrimStart('/');
-            if (assetPath.Contains("..", StringComparison.Ordinal))
+            var assetPath = path is "/" or "" ? "index.html" : path.TrimStart('/');
+            if (assetPath.Contains("..", StringComparison.Ordinal) ||
+                assetPath.Contains('\\', StringComparison.Ordinal) ||
+                assetPath.Contains('\0', StringComparison.Ordinal))
             {
-                await WriteHttpResponseAsync(stream, 400, "Bad Request", "text/plain", Encoding.UTF8.GetBytes("Invalid path."), ct).ConfigureAwait(false);
-                tcp.Dispose();
+                await WriteHttpResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Invalid path."),
+                    ct).ConfigureAwait(false);
                 return;
             }
 
             var asset = _assetResolver(assetPath);
             if (asset is null)
             {
-                await WriteHttpResponseAsync(stream, 404, "Not Found", "text/plain", Encoding.UTF8.GetBytes("Not found."), ct).ConfigureAwait(false);
-                tcp.Dispose();
+                await WriteHttpResponseAsync(
+                    stream,
+                    404,
+                    "Not Found",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Not found."),
+                    ct).ConfigureAwait(false);
                 return;
             }
 
             await WriteHttpResponseAsync(stream, 200, "OK", asset.Value.ContentType, asset.Value.Bytes, ct).ConfigureAwait(false);
-            tcp.Dispose();
         }
         catch
         {
-            try { tcp.Dispose(); } catch { }
+            // Isolate per-connection network or protocol faults so the accept loop never dies.
+        }
+        finally
+        {
+            if (!handedOffToWebSocket)
+            {
+                try { tcp.Dispose(); } catch { }
+            }
         }
     }
 
@@ -187,79 +305,146 @@ public sealed class LocalWebBridge : IDisposable
         => string.Equals(host, $"127.0.0.1:{BoundPort}", StringComparison.OrdinalIgnoreCase)
         || string.Equals(host, $"localhost:{BoundPort}", StringComparison.OrdinalIgnoreCase);
 
-    private bool IsAuthorizedWebSocket(HttpHead request)
+    private bool IsAuthorizedWebSocket(
+        Dictionary<string, string> query,
+        Dictionary<string, string> headers)
     {
-        if (!request.Query.TryGetValue("token", out var token) ||
+        if (!query.TryGetValue("token", out var token) ||
             !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(SessionToken)))
+        {
             return false;
+        }
 
-        if (request.Headers.TryGetValue("origin", out var origin) && !string.IsNullOrWhiteSpace(origin))
+        if (headers.TryGetValue("origin", out var origin) && !string.IsNullOrWhiteSpace(origin))
         {
             if (!string.Equals(origin, $"http://127.0.0.1:{BoundPort}", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(origin, $"http://localhost:{BoundPort}", StringComparison.OrdinalIgnoreCase))
+            {
                 return false;
+            }
         }
 
-        return request.Headers.TryGetValue("sec-websocket-key", out var key) && !string.IsNullOrWhiteSpace(key);
+        return true;
     }
 
-    private async Task UpgradeAndPumpWebSocketAsync(TcpClient tcp, NetworkStream stream, HttpHead request, CancellationToken ct)
+    private static bool HasValidWebSocketUpgradeHeaders(Dictionary<string, string> headers, out string error)
     {
-        var key = request.Headers["sec-websocket-key"].Trim();
-        var acceptHash = SHA1.HashData(Encoding.ASCII.GetBytes(key + WebSocketGuid));
-        var accept = Convert.ToBase64String(acceptHash);
+        if (!headers.TryGetValue("upgrade", out var upgrade) ||
+            !HeaderContainsToken(upgrade, "websocket"))
+        {
+            error = "Missing or invalid 'Upgrade: websocket' header.";
+            return false;
+        }
 
-        var handshake =
-            "HTTP/1.1 101 Switching Protocols\r\n" +
-            "Upgrade: websocket\r\n" +
-            "Connection: Upgrade\r\n" +
-            $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+        if (!headers.TryGetValue("connection", out var connection) ||
+            !HeaderContainsToken(connection, "upgrade"))
+        {
+            error = "Missing or invalid 'Connection: Upgrade' header.";
+            return false;
+        }
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(handshake), ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+        if (!headers.TryGetValue("sec-websocket-key", out var key) ||
+            string.IsNullOrWhiteSpace(key))
+        {
+            error = "Missing 'Sec-WebSocket-Key' header.";
+            return false;
+        }
 
-        using var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool HeaderContainsToken(string headerValue, string expectedToken)
+    {
+        foreach (var part in headerValue.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.Equals(part.Trim(), expectedToken, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private async Task UpgradeAndPumpWebSocketAsync(
+        TcpClient tcp,
+        NetworkStream stream,
+        Dictionary<string, string> headers,
+        CancellationToken ct)
+    {
+        WebSocketClient? client = null;
         var clientId = Guid.NewGuid();
-        var client = new WebSocketClient(tcp, ws);
-        _clients[clientId] = client;
-
         try
         {
+            var key = headers["sec-websocket-key"].Trim();
+            var acceptHash = SHA1.HashData(Encoding.ASCII.GetBytes(key + WebSocketGuid));
+            var accept = Convert.ToBase64String(acceptHash);
+
+            var handshake =
+                "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(handshake), ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+
+            var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
+            client = new WebSocketClient(tcp, ws, ct);
+            _clients[clientId] = client;
+
             // Push initial live state immediately upon connect
-            await client.SendJsonAsync(new ServerPushEvent("run.state", _runner.LatestSnapshot), ct).ConfigureAwait(false);
-            await client.SendJsonAsync(new ServerPushEvent("game.status", _game.LatestSnapshot), ct).ConfigureAwait(false);
+            client.TryEnqueueJson(new ServerPushEvent("run.state", _runner.LatestSnapshot));
+            client.TryEnqueueJson(new ServerPushEvent("game.status", _game.LatestSnapshot));
 
             var buffer = new byte[16 * 1024];
-            var ms = new MemoryStream();
+            using var ms = new MemoryStream();
 
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
                 ms.SetLength(0);
                 WebSocketReceiveResult result;
+                var oversized = false;
                 do
                 {
                     result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", ct).ConfigureAwait(false);
+                        await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closed", drainAfterClose: false, ct).ConfigureAwait(false);
                         return;
                     }
+
+                    if (ms.Length + result.Count > MaxWebSocketMessageBytes)
+                    {
+                        oversized = true;
+                        break;
+                    }
+
                     ms.Write(buffer, 0, result.Count);
-                    if (ms.Length > 2 * 1024 * 1024)
-                        throw new InvalidOperationException("WebSocket message exceeded 2 MiB limit.");
                 } while (!result.EndOfMessage);
+
+                if (oversized)
+                {
+                    await client.CloseOutputAsync(
+                        WebSocketCloseStatus.MessageTooBig,
+                        "WebSocket message exceeded 2 MiB limit.",
+                        drainAfterClose: true,
+                        ct).ConfigureAwait(false);
+                    return;
+                }
 
                 if (result.MessageType != WebSocketMessageType.Text) continue;
 
                 var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
                 var response = await HandleRpcAsync(text, ct).ConfigureAwait(false);
-                await client.SendJsonAsync(response, ct).ConfigureAwait(false);
+                client.TryEnqueueJson(response);
             }
         }
         finally
         {
             _clients.TryRemove(clientId, out _);
-            client.Dispose();
+            if (client is not null)
+                client.Dispose();
+            else
+                try { tcp.Dispose(); } catch { }
         }
     }
 
@@ -286,13 +471,16 @@ public sealed class LocalWebBridge : IDisposable
                 "workflow.list" => _repository.ListAll().Select(static w => new { w.Id, w.Name, w.Description, NodeCount = w.Nodes.Count }).ToArray(),
                 "workflow.get" => GetWorkflow(req.Params),
                 "workflow.save" => SaveWorkflow(req.Params),
+                "workflow.rename" => RenameWorkflow(req.Params),
                 "workflow.delete" => DeleteWorkflow(req.Params),
+                "workflow.validate" => ValidateWorkflow(req.Params),
                 "run.start" => StartWorkflow(req.Params),
                 "run.pause" => PauseWorkflow(),
                 "run.resume" => ResumeWorkflow(),
                 "run.step" => StepWorkflow(),
                 "run.stop" => StopWorkflow(),
                 "run.logs" => _runner.RecentLogs,
+                "run.history" => _runner.RecentRuns,
                 "debug.setBreakpoints" => SetBreakpoints(req.Params),
                 "capture.targetNpc" => await _game.CaptureTargetNpcAsync(ct).ConfigureAwait(false),
                 "capture.openAddons" => await _game.CaptureOpenAddonsAsync(ct).ConfigureAwait(false),
@@ -316,12 +504,21 @@ public sealed class LocalWebBridge : IDisposable
 
     private object SaveWorkflow(JsonElement? p)
     {
-        if (p is null || !p.Value.TryGetProperty("workflow", out var wfEl))
+        if (p is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("workflow", out var wfEl))
             throw new InvalidOperationException("Missing 'workflow' payload.");
         var wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options)
                  ?? throw new InvalidOperationException("Invalid workflow payload.");
         _repository.Save(wf);
         return new { saved = true, id = wf.Id };
+    }
+
+    private object RenameWorkflow(JsonElement? p)
+    {
+        var oldId = GetRequiredString(p, "oldId");
+        var newId = GetRequiredString(p, "newId");
+        var newName = GetOptionalString(p, "newName");
+        var updated = _repository.Rename(oldId, newId, newName);
+        return new { renamed = true, oldId, id = updated.Id, name = updated.Name, workflow = updated };
     }
 
     private object DeleteWorkflow(JsonElement? p)
@@ -330,10 +527,29 @@ public sealed class LocalWebBridge : IDisposable
         return new { deleted = _repository.Delete(id) };
     }
 
+    private WorkflowValidationResponse ValidateWorkflow(JsonElement? p)
+    {
+        WorkflowGraph? wf = null;
+        if (p is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("workflow", out var wfEl))
+            wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
+        else
+            wf = _repository.Get(GetRequiredString(p, "id"));
+
+        if (wf is null)
+            throw new InvalidOperationException("Workflow not found.");
+
+        var saveIssues = WorkflowValidator.ValidateForSave(wf, _registry, _repository);
+        var runIssues = WorkflowValidator.ValidateForRun(wf, _registry, _repository);
+        var canSave = !saveIssues.Any(static i => i.Severity == ValidationSeverity.Error);
+        var canRun = !runIssues.Any(static i => i.Severity == ValidationSeverity.Error);
+
+        return new WorkflowValidationResponse(saveIssues, runIssues, canSave, canRun);
+    }
+
     private object StartWorkflow(JsonElement? p)
     {
         WorkflowGraph? wf = null;
-        if (p is not null && p.Value.TryGetProperty("workflow", out var wfEl))
+        if (p is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("workflow", out var wfEl))
             wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
         else
             wf = _repository.Get(GetRequiredString(p, "id"));
@@ -341,7 +557,9 @@ public sealed class LocalWebBridge : IDisposable
         if (wf is null) throw new InvalidOperationException("Workflow not found.");
 
         Dictionary<string, WorkflowValue>? overrides = null;
-        if (p is not null && p.Value.TryGetProperty("variables", out var varsEl) && varsEl.ValueKind == JsonValueKind.Object)
+        if (p is { ValueKind: JsonValueKind.Object } varsParent &&
+            varsParent.TryGetProperty("variables", out var varsEl) &&
+            varsEl.ValueKind == JsonValueKind.Object)
         {
             overrides = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
             foreach (var prop in varsEl.EnumerateObject())
@@ -360,10 +578,13 @@ public sealed class LocalWebBridge : IDisposable
     private object SetBreakpoints(JsonElement? p)
     {
         var ids = new List<string>();
-        if (p is not null && p.Value.TryGetProperty("nodeIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty("nodeIds", out var arr) &&
+            arr.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in arr.EnumerateArray())
-                if (item.GetString() is { Length: > 0 } s) ids.Add(s);
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
+                    ids.Add(s);
         }
         _runner.SetBreakpoints(ids);
         return new { breakpoints = _runner.LatestSnapshot.Breakpoints };
@@ -371,75 +592,244 @@ public sealed class LocalWebBridge : IDisposable
 
     private static string GetRequiredString(JsonElement? p, string name)
     {
-        if (p is not null && p.Value.TryGetProperty(name, out var prop) && prop.GetString() is { Length: > 0 } val)
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty(name, out var prop) &&
+            prop.ValueKind == JsonValueKind.String &&
+            prop.GetString() is { Length: > 0 } val)
+        {
             return val;
+        }
         throw new InvalidOperationException($"Missing required parameter '{name}'.");
     }
 
-    private void OnSnapshotChanged(RunSnapshot snapshot) => BroadcastAsync(new ServerPushEvent("run.state", snapshot));
-
-    private void OnLogAdded(RunLogEntry entry) => BroadcastAsync(new ServerPushEvent("run.log", entry));
-
-    public void BroadcastGameStatus(GameStateSnapshot snapshot) => BroadcastAsync(new ServerPushEvent("game.status", snapshot));
-
-    private void BroadcastAsync(ServerPushEvent evt)
+    private static string? GetOptionalString(JsonElement? p, string name)
     {
-        if (_clients.IsEmpty) return;
-        foreach (var (_, client) in _clients)
-            _ = client.TrySendJsonFireAndForgetAsync(evt);
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty(name, out var prop) &&
+            prop.ValueKind == JsonValueKind.String)
+        {
+            return prop.GetString();
+        }
+        return null;
     }
 
-    private sealed record HttpHead(string Method, string Path, Dictionary<string, string> Query, Dictionary<string, string> Headers);
+    private void OnSnapshotChanged(RunSnapshot snapshot) => Broadcast(new ServerPushEvent("run.state", snapshot));
 
-    private static async Task<HttpHead?> ReadHttpRequestHeadAsync(NetworkStream stream, CancellationToken ct)
+    private void OnLogAdded(RunLogEntry entry) => Broadcast(new ServerPushEvent("run.log", entry));
+
+    private void OnCatalogChanged() => Broadcast(new ServerPushEvent("registry.changed", _registry.GetDefinitions()));
+
+    public void BroadcastGameStatus(GameStateSnapshot snapshot) => Broadcast(new ServerPushEvent("game.status", snapshot));
+
+    private void Broadcast(ServerPushEvent evt)
     {
-        var buf = new byte[8192];
+        if (_clients.IsEmpty) return;
+
+        var json = WorkflowJson.Serialize(evt);
+        foreach (var (_, client) in _clients)
+            client.TryEnqueueRaw(json);
+    }
+
+    private enum HttpHeadStatus
+    {
+        Ok,
+        Closed,
+        TimedOut,
+        HeaderTooLarge,
+        BadRequest
+    }
+
+    private sealed record HttpHead(string Method, string RawTarget, Dictionary<string, string> Headers);
+
+    private readonly record struct HttpHeadReadResult(HttpHeadStatus Status, HttpHead? Head = null, string? Error = null);
+
+    private static async Task<HttpHeadReadResult> ReadHttpRequestHeadAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var buf = new byte[MaxHeaderBytes];
         var total = 0;
         var headerEnd = -1;
 
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(HeaderReadTimeout);
+
         while (total < buf.Length)
         {
-            var n = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct).ConfigureAwait(false);
-            if (n == 0) return null;
-            total += n;
+            int n;
+            try
+            {
+                n = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new HttpHeadReadResult(HttpHeadStatus.TimedOut);
+            }
 
+            if (n == 0)
+                return new HttpHeadReadResult(HttpHeadStatus.Closed);
+
+            total += n;
             headerEnd = FindHeaderEnd(buf.AsSpan(0, total));
             if (headerEnd >= 0) break;
         }
 
-        if (headerEnd < 0) return null;
+        if (headerEnd < 0)
+            return new HttpHeadReadResult(HttpHeadStatus.HeaderTooLarge);
+
+        // Reject NUL bytes in HTTP headers
+        if (buf.AsSpan(0, headerEnd).IndexOf((byte)0) >= 0)
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid control character in HTTP header.");
 
         var headerText = Encoding.ASCII.GetString(buf, 0, headerEnd);
-        var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length == 0) return null;
+        var lines = headerText.Split("\r\n", StringSplitOptions.None);
+        if (lines.Length == 0 || string.IsNullOrWhiteSpace(lines[0]))
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Empty HTTP request line.");
 
         var parts = lines[0].Split(' ');
-        if (parts.Length < 2) return null;
+        if (parts.Length != 3 ||
+            string.IsNullOrWhiteSpace(parts[0]) ||
+            string.IsNullOrWhiteSpace(parts[1]) ||
+            !parts[2].StartsWith("HTTP/", StringComparison.Ordinal))
+        {
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Malformed HTTP request line.");
+        }
 
-        var rawTarget = parts[1];
+        if (!IsValidHttpToken(parts[0]))
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid HTTP method token.");
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (line.Length == 0)
+                continue;
+
+            var colon = line.IndexOf(':');
+            if (colon <= 0)
+                return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Malformed HTTP header line.");
+
+            var name = line[..colon].Trim();
+            if (name.Length == 0 || !IsValidHttpToken(name))
+                return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid HTTP header name.");
+
+            var value = line[(colon + 1)..].Trim();
+            if (headers.TryGetValue(name, out var existing))
+            {
+                // Duplicate Host headers are invalid per RFC 9112 and enable request smuggling.
+                if (string.Equals(name, "host", StringComparison.OrdinalIgnoreCase))
+                    return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Duplicate Host header.");
+
+                headers[name] = $"{existing}, {value}";
+            }
+            else
+            {
+                headers[name] = value;
+            }
+        }
+
+        return new HttpHeadReadResult(HttpHeadStatus.Ok, new HttpHead(parts[0], parts[1], headers));
+    }
+
+    private static bool TryParseRequestTarget(
+        string rawTarget,
+        out string path,
+        out Dictionary<string, string> query,
+        out string? error)
+    {
+        path = string.Empty;
+        query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        error = null;
+
+        if (string.IsNullOrEmpty(rawTarget) || rawTarget[0] != '/')
+        {
+            error = "Request target must start with '/'.";
+            return false;
+        }
+
         var qIdx = rawTarget.IndexOf('?');
-        var path = qIdx >= 0 ? rawTarget[..qIdx] : rawTarget;
-        var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rawPath = qIdx >= 0 ? rawTarget[..qIdx] : rawTarget;
+
+        if (!TryDecodePercentEncoded(rawPath, out var decodedPath))
+        {
+            error = "Malformed percent-encoding in request path.";
+            return false;
+        }
+
+        path = decodedPath;
 
         if (qIdx >= 0 && qIdx + 1 < rawTarget.Length)
         {
             foreach (var pair in rawTarget[(qIdx + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
                 var eq = pair.IndexOf('=');
-                if (eq > 0)
-                    query[Uri.UnescapeDataString(pair[..eq])] = Uri.UnescapeDataString(pair[(eq + 1)..]);
+                if (eq >= 0)
+                {
+                    if (!TryDecodePercentEncoded(pair[..eq], out var key) ||
+                        !TryDecodePercentEncoded(pair[(eq + 1)..], out var val))
+                    {
+                        error = "Malformed percent-encoding in query string.";
+                        return false;
+                    }
+
+                    if (key.Length > 0)
+                        query[key] = val;
+                }
+                else
+                {
+                    if (!TryDecodePercentEncoded(pair, out var key))
+                    {
+                        error = "Malformed percent-encoding in query string.";
+                        return false;
+                    }
+
+                    if (key.Length > 0)
+                        query[key] = string.Empty;
+                }
             }
         }
 
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 1; i < lines.Length; i++)
+        return true;
+    }
+
+    private static bool TryDecodePercentEncoded(string raw, out string decoded)
+    {
+        decoded = string.Empty;
+        for (var i = 0; i < raw.Length; i++)
         {
-            var colon = lines[i].IndexOf(':');
-            if (colon > 0)
-                headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+            if (raw[i] == '%')
+            {
+                if (i + 2 >= raw.Length ||
+                    !Uri.IsHexDigit(raw[i + 1]) ||
+                    !Uri.IsHexDigit(raw[i + 2]))
+                {
+                    return false;
+                }
+                i += 2;
+            }
+            else if (raw[i] < 0x20 || raw[i] == 0x7F)
+            {
+                return false;
+            }
         }
 
-        return new HttpHead(parts[0], path, query, headers);
+        try
+        {
+            decoded = Uri.UnescapeDataString(raw);
+            return true;
+        }
+        catch (UriFormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidHttpToken(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch <= 0x20 || ch >= 0x7F)
+                return false;
+        }
+        return value.Length > 0;
     }
 
     private static int FindHeaderEnd(ReadOnlySpan<byte> span)
@@ -450,52 +840,188 @@ public sealed class LocalWebBridge : IDisposable
         return -1;
     }
 
-    private static async Task WriteHttpResponseAsync(NetworkStream stream, int code, string reason, string contentType, byte[] body, CancellationToken ct)
+    private static void TryShutdownSend(TcpClient tcp)
+    {
+        try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
+    }
+
+    private static async Task WriteHttpResponseAsync(
+        NetworkStream stream,
+        int code,
+        string reason,
+        string contentType,
+        byte[] body,
+        CancellationToken ct,
+        string? extraHeaders = null)
     {
         var head =
             $"HTTP/1.1 {code} {reason}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
             "Cache-Control: no-store\r\n" +
+            $"Content-Security-Policy: {ContentSecurityPolicy}\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
+            (extraHeaders ?? string.Empty) +
             "Connection: close\r\n\r\n";
 
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct).ConfigureAwait(false);
-        await stream.WriteAsync(body, ct).ConfigureAwait(false);
+        if (body.Length > 0)
+            await stream.WriteAsync(body, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    private sealed class WebSocketClient(TcpClient tcp, WebSocket ws) : IDisposable
+    private sealed class WebSocketClient : IDisposable
     {
-        private readonly SemaphoreSlim _sendLock = new(1, 1);
+        private readonly TcpClient _tcp;
+        private readonly WebSocket _ws;
+        private readonly Channel<string> _outbound;
+        private readonly CancellationTokenSource _cts;
+        private readonly Task _writerTask;
+        private int _disposed;
 
-        public async Task SendJsonAsync<T>(T payload, CancellationToken ct)
+        public WebSocketClient(TcpClient tcp, WebSocket ws, CancellationToken serverCt)
         {
-            if (ws.State != WebSocketState.Open) return;
-            var bytes = Encoding.UTF8.GetBytes(WorkflowJson.Serialize(payload));
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            _tcp = tcp;
+            _ws = ws;
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+            _outbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            _writerTask = Task.Run(WriteLoopAsync);
+        }
+
+        public void TryEnqueueJson<T>(T payload)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            TryEnqueueRaw(WorkflowJson.Serialize(payload));
+        }
+
+        public void TryEnqueueRaw(string json)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            _outbound.Writer.TryWrite(json);
+        }
+
+        /// <summary>
+        /// Completes the outbound writer pump before sending an RFC 6455 close frame so
+        /// SendAsync and CloseOutputAsync never run concurrently on the WebSocket.
+        /// </summary>
+        public async Task CloseOutputAsync(
+            WebSocketCloseStatus status,
+            string description,
+            bool drainAfterClose,
+            CancellationToken ct)
+        {
+            _outbound.Writer.TryComplete();
             try
             {
-                if (ws.State == WebSocketState.Open)
-                    await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+                await _writerTask.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
             }
-            finally
+            catch
             {
-                _sendLock.Release();
+                // Writer exited or timed out; proceed with close attempt.
+            }
+
+            if (_ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                try
+                {
+                    using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    closeCts.CancelAfter(TimeSpan.FromSeconds(2));
+                    await _ws.CloseOutputAsync(status, description, closeCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort close handshake.
+                }
+            }
+
+            if (drainAfterClose && _ws.State == WebSocketState.CloseSent && !ct.IsCancellationRequested)
+            {
+                // Drain remaining client payload briefly so the client finishes sending and reads
+                // our 1009 Close frame without hitting a premature TCP RST.
+                try
+                {
+                    using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    drainCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+                    var discard = new byte[16 * 1024];
+                    long drained = 0;
+                    const long maxDrainBytes = 4 * 1024 * 1024;
+                    while (_ws.State == WebSocketState.CloseSent && drained < maxDrainBytes)
+                    {
+                        var r = await _ws.ReceiveAsync(discard, drainCts.Token).ConfigureAwait(false);
+                        if (r.MessageType == WebSocketMessageType.Close)
+                            break;
+                        drained += r.Count;
+                    }
+                }
+                catch
+                {
+                    // Timeout or client disconnect after reading Close frame is expected.
+                }
             }
         }
 
-        public async Task TrySendJsonFireAndForgetAsync<T>(T payload)
+        private async Task WriteLoopAsync()
         {
-            try { await SendJsonAsync(payload, CancellationToken.None).ConfigureAwait(false); }
-            catch { }
+            try
+            {
+                var reader = _outbound.Reader;
+                var token = _cts.Token;
+                while (await reader.WaitToReadAsync(token).ConfigureAwait(false))
+                {
+                    while (reader.TryRead(out var json))
+                    {
+                        if (_ws.State != WebSocketState.Open || token.IsCancellationRequested)
+                            return;
+
+                        var bytes = Encoding.UTF8.GetBytes(json);
+                        await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, token).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch
+            {
+                // Swallow disconnect/cancellation faults so no unobserved task exception escapes.
+            }
+            finally
+            {
+                // Dispose _cts only after the loop exits to prevent ObjectDisposedException races.
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    try { _cts.Dispose(); } catch { }
+                }
+            }
         }
 
         public void Dispose()
         {
-            try { ws.Dispose(); } catch { }
-            try { tcp.Dispose(); } catch { }
-            _sendLock.Dispose();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            _outbound.Writer.TryComplete();
+            try { _cts.Cancel(); } catch { }
+            try
+            {
+                if (_ws.State == WebSocketState.Open)
+                    _ws.Abort();
+            }
+            catch { }
+            try { _ws.Dispose(); } catch { }
+            try { _tcp.Dispose(); } catch { }
+
+            if (_writerTask.IsCompleted)
+            {
+                try { _cts.Dispose(); } catch { }
+            }
         }
     }
 
@@ -505,6 +1031,7 @@ public sealed class LocalWebBridge : IDisposable
         _disposed = true;
         _runner.SnapshotChanged -= OnSnapshotChanged;
         _runner.LogAdded -= OnLogAdded;
+        _registry.CatalogChanged -= OnCatalogChanged;
         Stop();
     }
 }
