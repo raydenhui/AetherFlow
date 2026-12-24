@@ -8,34 +8,38 @@ AetherFlow is a Dalamud plugin for Final Fantasy XIV. It lets players build, deb
 
 Three ideas explain the whole plugin:
 
-1. **Workflows run off the game thread.** All graph traversal, loops, branches, expressions, retries, and debugging run on a background async task (`WorkflowRunner`). `IFramework.Update` only publishes a lightweight lock-free `GameStateSnapshot` (`Volatile.Write`) and drains a strictly bounded micro-dispatch queue (`<= 2` ops or `0.5 ms` per frame). A heavy loop or bad expression can never freeze FFXIV.
+1. **Workflows run off the game thread.** All graph traversal, loops, branches, sub-workflows, expressions, retries, and debugging run on a background async task (`WorkflowRunner`). `IFramework.Update` runs inside `FrameGuard`, publishes a lightweight lock-free `GameStateSnapshot` (`Volatile.Write`), and drains `MainThreadMicroDispatcher` (`<= 2` ops or `0.5 ms` per frame). A heavy loop or bad expression can never freeze FFXIV.
 2. **Hybrid UI: local web editor + thin in-game HUD.** Visual graph editing runs in the user's browser over an embedded loopback server (`LocalWebBridge`) using pure `.NET 10` `TcpListener` + `WebSocket.CreateFromStream` (never `HttpListener`, which fails on Wine). Inside the game, a thin ImGui Runner HUD (`/af`) handles Run, Pause, Step, Emergency Stop, and quick-tweak parameters without opening a browser.
-3. **Standalone MVP, extensible by design.** MVP ships 15 built-in nodes with zero external plugin dependencies, isolating `ECommons` behind `IGameGateway` to limit FFXIV patch breakage. All node forms are generated from `NodeDefinition` schemas so future Tier 1 JSON/IPC Node Packs, Tier 2 Jint JS nodes, and Tier 3 standalone Dalamud IPC addons plug into the same engine and inspector.
+3. **Standalone MVP, extensible by design.** MVP ships 16 built-in nodes (including `core.subWorkflow`) with zero external plugin dependencies, isolating `ECommons` behind `IGameGateway` to limit FFXIV patch breakage. All node forms are generated from `NodeDefinition` schemas so future Tier 1 JSON/IPC Node Packs, Tier 2 Jint JS nodes, and Tier 3 standalone Dalamud IPC addons plug into the same engine and inspector.
 
 The project is in early development. Expect the workflow JSON schema, node catalog, and WebSocket RPC methods to grow as phases land.
 
 ## Architecture
 
-The solution splits into three projects:
+The solution splits into three projects plus offline web tests:
 
-- `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
-- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/`.
-- `tests/AetherFlow.Tests` — Pure `net10.0` offline xUnit suite covering the engine, expressions, micro-loops, storage, and real `127.0.0.1` WebSocket security.
+- `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `WorkflowValidator`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, `MainThreadMicroDispatcher`, `SafetyPolicy`, `SessionLogFile`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
+- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, `FrameGuard`, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`).
+- `tests/AetherFlow.Tests` — Pure `net10.0` offline xUnit suite covering unit tests, seeded property tests, contract/docs-sync tests, concurrency stress tests, and real `127.0.0.1` WebSocket security.
+- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES module `graph-store.js`.
 
 Read these docs before making architectural changes:
 
 - [docs/architecture.md](docs/architecture.md) — File map, threading contract, `ECommonsGameGateway` micro-dispatch, loopback security, and extensibility roadmap.
 - [docs/workflow-schema.md](docs/workflow-schema.md) — `schemaVersion: 1` JSON format, expressions, resilience rules, and the built-in node catalog.
-- [docs/testing.md](docs/testing.md) — Offline unit/integration tests, `FakeGameGateway` patterns, and the in-game verification checklist.
-- [docs/logging-and-performance.md](docs/logging-and-performance.md) — Frame-budget rules, continuation rules, and Wine/Linux requirements.
+- [docs/testing.md](docs/testing.md) — Offline .NET and JS test suites, property/contract/stress rules, CI gates, and the in-game verification checklist.
+- [docs/logging-and-performance.md](docs/logging-and-performance.md) — `FrameGuard`, `AetherFlowLog`, frame-budget rules, continuation rules, and Wine/Linux requirements.
 
 Key invariants that every change must preserve:
 
 - **Never block `IFramework.Update`.** Never call `.Result`, `.Wait()`, synchronous file I/O, or graph logic on the game thread.
-- **Never hijack the game thread with async continuations.** Every `TaskCompletionSource<T>` completed inside `ECommonsGameGateway` must use `TaskCreationOptions.RunContinuationsAsynchronously`.
+- **Keep per-frame hooks wrapped in `FrameGuard`.** Both `Plugin.OnFrameworkUpdate` and `Plugin.DrawUi` run through `FrameGuard` with static lambdas so unhandled errors skip the frame fail-open without crashing FFXIV or spamming logs.
+- **Never hijack the game thread with async continuations.** Every `TaskCompletionSource<T>` completed inside `MainThreadMicroDispatcher` / `ECommonsGameGateway` must use `TaskCreationOptions.RunContinuationsAsynchronously`.
 - **Never touch Dalamud or `ECommons` off-thread.** Background nodes only talk to FFXIV through `IGameGateway` (`LatestSnapshot` for lock-free reads, `async` methods for micro-dispatched queries and actions).
+- **Never perform synchronous disk I/O inside `RunnerHudWindow.Draw()`.** Refresh workflow lists asynchronously via `Volatile.Write` snapshot swaps.
 - **Never use `System.Net.HttpListener`.** It relies on Windows `http.sys` and breaks under Wine / XIVLauncher.Core. Keep `LocalWebBridge` on `TcpListener(IPAddress.Loopback)` + `WebSocket.CreateFromStream`.
 - **Always validate loopback security.** Every WebSocket connection must present the 256-bit per-session token and pass `Host` and `Origin` checks matching `127.0.0.1:<port>` or `localhost:<port>`.
+- **Keep browser graph logic pure and testable.** Put graph state, undo/redo, copy/paste, variable CRUD, Ghost Node port inference, and fit-view math in `src/AetherFlow.Plugin/Resources/Web/graph-store.js` with zero DOM references.
 
 ## Commands
 
@@ -44,11 +48,11 @@ The plugin targets `net10.0-windows7.0` (`win-x64`) with `Dalamud.NET.SDK/15.0.0
 Use the scripts:
 
 ```sh
-# Run all offline unit and integration tests (no Dalamud or FFXIV install needed)
+# Run all offline .NET tests, JS syntax checks, and node --test web store suites
 pwsh -File scripts/Test.ps1
 
-# Run a filtered subset of tests
-pwsh -File scripts/Test.ps1 -Filter "FullyQualifiedName~ExpressionEvaluator"
+# Run a filtered subset of .NET tests (pass -SkipJs to skip JS checks)
+pwsh -File scripts/Test.ps1 -Filter "FullyQualifiedName~ExpressionEvaluator" -SkipJs
 
 # Download Dalamud API 15 libraries if you do not have a local install
 pwsh -File scripts/Get-DalamudLib.ps1
@@ -56,8 +60,13 @@ pwsh -File scripts/Get-DalamudLib.ps1
 # Build the full solution in Release (requires DALAMUD_HOME)
 pwsh -File scripts/Build.ps1 -Configuration Release
 
-# Syntax-check the embedded web editor script
+# Build and link the plugin into a Dalamud dev plugin folder (supports -WhatIf and -NoBuild)
+pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins"
+
+# Syntax-check and test the embedded web editor modules directly
+node --check src/AetherFlow.Plugin/Resources/Web/graph-store.js
 node --check src/AetherFlow.Plugin/Resources/Web/app.js
+node --test tests/web/*.test.mjs
 ```
 
 Underlying commands if running a step directly:
@@ -81,7 +90,7 @@ Rules for scripts:
 - Check inputs before acting and print what the script will do.
 - A script must be safe to run twice. Do not delete or overwrite user files.
 - Add `-WhatIf` support for anything that writes or deletes.
-- Keep scripts short (under ~100 lines).
+- Keep scripts short (under ~120 lines).
 
 ## Git workflow
 
@@ -119,17 +128,19 @@ git log --oneline "$(git describe --tags --abbrev=0)..main"
 
 ## Testing
 
-Run `pwsh -File scripts/Test.ps1` and `pwsh -File scripts/Build.ps1` before opening a pull request. If you edit `src/AetherFlow.Plugin/Resources/Web/app.js`, also run `node --check src/AetherFlow.Plugin/Resources/Web/app.js`.
+Run `pwsh -File scripts/Test.ps1` and `pwsh -File scripts/Build.ps1 -Configuration Release` before opening a pull request. `scripts/Test.ps1` runs both the offline .NET suite and the JavaScript syntax/unit/property checks (`node --check` and `node --test`).
 
 - Keep all logic that does not need live game memory inside `AetherFlow.Core` and test it offline in `tests/AetherFlow.Tests`.
-- Test new nodes against `FakeGameGateway` and deterministic `TimeProvider` delays.
-- Test new WebSocket RPC methods and security guards over real `127.0.0.1` ephemeral ports in `LocalWebBridgeTests`.
+- Keep all pure web editor graph logic in `graph-store.js` and test it offline with `node --test` under `tests/web/` (zero npm packages).
+- Use deterministic `ManualTimeProvider` and `FakeGameGateway` so timing tests never flake.
+- Use seeded property tests for parsers, serializers, HTTP/query parsing, and `GraphStore` command sequences; use contract tests to prevent docs, registry, purity, and asset drift; use stress tests for concurrency races.
+- CI (`.github/workflows/ci.yml`) enforces a `MINIMUM_VALIDATION_TESTS` `.trx` test count floor plus `node --check` and `node --test`. Raise the floor as suites grow; never lower it to hide deleted tests.
 - Name tests `Method_Behaviour_WhenCondition` (or clear behaviour-first sentence names matching the file).
-- Read [docs/testing.md](docs/testing.md) for the test layout and the manual in-game checklist.
+- Read [docs/testing.md](docs/testing.md) for the test layout, mutation checks, and the manual in-game checklist.
 
 ## Logging and performance
 
-Keep `IFramework.Update` fast and predictable. Never log inside `RunnerHudWindow.Draw` or on every frame of `OnFrameworkUpdate`. Log node transitions and user actions through `WorkflowRunner`'s structured log ring buffer (shown in both the Runner HUD and the Web Editor console) and log plugin lifecycle/errors through `IPluginLog`.
+Keep `IFramework.Update` fast and predictable. Never log inside `RunnerHudWindow.Draw` or on every frame of `OnFrameworkUpdate`. Wrap per-frame hooks in `FrameGuard`. Log node transitions and user actions through `WorkflowRunner`'s structured log ring buffer (shown in both the Runner HUD and the Web Editor console) and log plugin lifecycle/errors through `AetherFlowLog` (which forwards to `IPluginLog` and writes dev session files via `SessionLogFile`).
 
 Read [docs/logging-and-performance.md](docs/logging-and-performance.md) for the frame-budget and threading rules.
 
@@ -155,9 +166,10 @@ Update them in the same pull request whenever a change alters what they describe
 **Always**
 
 - Run `scripts/Test.ps1` and `scripts/Build.ps1` before opening a pull request.
-- Add a unit or integration test when you add a node, expression function, or RPC method.
+- Add a unit, property, or contract test when you add a node, expression function, RPC method, or web store command.
 - Keep `AetherFlow.Core` free of Dalamud, `ECommons`, and Windows dependencies.
 - Keep `ECommons` confined to `src/AetherFlow.Plugin/Game/`.
+- Use inline HTML modals in the web editor instead of browser `prompt()` or `confirm()`.
 - Update `docs/architecture.md` and `docs/workflow-schema.md` in the same pull request when behaviour changes.
 - Update this file when you learn a trap or rule a future agent needs.
 
@@ -165,10 +177,11 @@ Update them in the same pull request whenever a change alters what they describe
 
 - Run workflow graph logic, loops, or blocking I/O on `IFramework.Update`.
 - Call Dalamud or `FFXIVClientStructs` APIs directly from a background thread.
+- Perform synchronous disk I/O in `RunnerHudWindow.Draw()`.
 - Use `System.Net.HttpListener` or bind the web server to `0.0.0.0` / non-loopback addresses.
 - Load third-party C# `.dll` addons via nested `AssemblyLoadContext` inside the plugin.
 - Bundle native C++ `imnodes` / `imgui-node-editor` or CEF/WebView2 binaries.
-- Add a NuGet package without asking.
+- Add a NuGet or npm package without asking.
 - Commit to `main` or force-push.
 - Log inside a per-frame draw or update loop.
 
@@ -195,7 +208,7 @@ Do not rename things, reformat unrelated code, or add abstractions for a problem
 - [AGENTS.md format](https://agents.md/)
 - [docs/architecture.md](docs/architecture.md) — File map, threading model, gateway micro-dispatch, loopback WebSocket security, and extensibility roadmap.
 - [docs/workflow-schema.md](docs/workflow-schema.md) — Workflow JSON v1 schema, expression language, and built-in node catalog.
-- [docs/testing.md](docs/testing.md) — Offline tests, fakes, and manual in-game checklist.
-- [docs/logging-and-performance.md](docs/logging-and-performance.md) — Main-thread frame budget, logging levels, and Wine/Linux rules.
+- [docs/testing.md](docs/testing.md) — Offline .NET and JS tests, fakes, CI gates, and manual in-game checklist.
+- [docs/logging-and-performance.md](docs/logging-and-performance.md) — `FrameGuard`, `AetherFlowLog`, main-thread frame budget, logging levels, and Wine/Linux rules.
 
 When you find a source or trap that explains something this file does not, add it here with one line saying what it covers.

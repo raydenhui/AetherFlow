@@ -23,6 +23,11 @@ jobs:
           dotnet-version: |
             10.0.x
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install Dalamud libraries
         shell: pwsh
         run: ./scripts/Get-DalamudLib.ps1 -Destination "$env:RUNNER_TEMP/dalamud-lib"
@@ -39,6 +44,63 @@ jobs:
           dotnet test tests/AetherFlow.Tests/AetherFlow.Tests.csproj -c Release --no-build
           --logger "console;verbosity=normal"
           --logger trx --results-directory TestResults
+
+      - name: Verify minimum .NET test floor
+        shell: pwsh
+        env:
+          MINIMUM_VALIDATION_TESTS: "175"
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $minimum = [int]$env:MINIMUM_VALIDATION_TESTS
+          $trxFiles = @(Get-ChildItem -Path TestResults -Filter '*.trx' -Recurse -File)
+          if ($trxFiles.Count -eq 0) {
+            throw 'No .trx test result files found in TestResults.'
+          }
+          $total = 0
+          $passed = 0
+          $failed = 0
+          foreach ($file in $trxFiles) {
+            [xml]$doc = Get-Content -LiteralPath $file.FullName -Raw
+            $counters = $doc.TestRun.ResultSummary.Counters
+            $total += [int]$counters.total
+            $passed += [int]$counters.passed
+            $failed += [int]$counters.failed
+          }
+          Write-Host "Validation tests executed: total=$total, passed=$passed, failed=$failed (floor=$minimum)"
+          if ($failed -gt 0) {
+            throw "Expected 0 failed tests, got $failed."
+          }
+          if ($total -lt $minimum) {
+            throw "Test count regression: executed $total tests, below MINIMUM_VALIDATION_TESTS=$minimum."
+          }
+
+      - name: Syntax-check and test embedded web editor JS
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $jsFiles = @(Get-ChildItem -Path src/AetherFlow.Plugin/Resources/Web -Filter '*.js' -File | Sort-Object Name)
+          if ($jsFiles.Count -eq 0) {
+            throw 'No embedded JS files found under src/AetherFlow.Plugin/Resources/Web.'
+          }
+          foreach ($file in $jsFiles) {
+            Write-Host "node --check $($file.FullName)"
+            & node --check $file.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "JavaScript syntax check failed for $($file.Name)."
+            }
+          }
+          $webTests = @(Get-ChildItem -Path tests/web -Filter '*.test.mjs' -File | Sort-Object Name)
+          if ($webTests.Count -eq 0) {
+            throw 'No JS test files found under tests/web.'
+          }
+          $testPaths = @($webTests | ForEach-Object { $_.FullName })
+          Write-Host "node --test $($testPaths -join ' ')"
+          & node --test @testPaths
+          if ($LASTEXITCODE -ne 0) {
+            throw "JavaScript tests failed with exit code $LASTEXITCODE."
+          }
 
       - name: Upload test results
         if: always()

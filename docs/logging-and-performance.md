@@ -1,53 +1,70 @@
 # Logging and Performance
 
-AetherFlow was designed from day one to avoid freezing FFXIV's game thread. Every change to `src/AetherFlow.Plugin/` must preserve these rules.
+AetherFlow is built to never freeze FFXIV's game thread. Every change to `src/AetherFlow.Plugin/` and `src/AetherFlow.Core/Runtime/` must keep these rules intact.
 
 ## Main-Thread Performance Rules
 
 ### 1. Keep `IFramework.Update` under 0.5 ms
-`Plugin.OnFrameworkUpdate` runs every game frame. It is only allowed to do three tiny things:
+`Plugin.OnFrameworkUpdate` runs every game frame inside `FrameGuard`. It only does three bounded operations:
 
-1. `ECommonsGameGateway.TickMainThread()` — publishes `GameStateSnapshot` at most once every `50 ms` (20 Hz) via `Volatile.Write`, then drains at most **`2` micro-operations or `0.5 ms`** from `_mainThreadQueue`.
-2. `GlobalSafetySupervisor.Check(snapshot)` — O(1) flag checks and emergency-hotkey check.
-3. Broadcast `game.status` over WebSocket at most once every `500 ms` (2 Hz).
+1. `ECommonsGameGateway.TickMainThread()` — publishes an immutable `GameStateSnapshot` at most once every `50 ms` (20 Hz) via `Volatile.Write`, then drains `MainThreadMicroDispatcher` up to **`2` micro-operations or `0.5 ms`** per frame.
+2. `GlobalSafetySupervisor.Check(snapshot)` — delegates O(1) flag and edge-latched emergency hotkey checks to `SafetyPolicy`.
+3. Broadcasts `game.status` over WebSocket at most once every `500 ms` (2 Hz).
 
 Never run workflow graph traversal, expression evaluation, regex matching, JSON serialization, file I/O, or retry loops inside `OnFrameworkUpdate`.
 
-### 2. Never Hijack the Game Thread with Continuations
-When `ECommonsGameGateway.DispatchAsync<T>` completes a `TaskCompletionSource<T>` on `IFramework.Update`, it **must** be constructed with `TaskCreationOptions.RunContinuationsAsynchronously`.
+### 2. Wrap Per-Frame Hooks in `FrameGuard`
+Both `Plugin.OnFrameworkUpdate` and `Plugin.DrawUi` run through `FrameGuard.Run(surface, state, static self => ...)`:
 
-Without that flag, the `await` continuation inside the calling node runs inline on `IFramework.Update`, dragging downstream workflow logic back onto the game thread and causing frame stutters.
+- Uses static lambdas with explicit state passing to avoid per-frame closure allocations.
+- Catches unhandled exceptions fail-open so a bad frame skips cleanly instead of crashing FFXIV.
+- Rate-limits error logs per surface (default 5-second cooldown) and reports how many repeated failures were suppressed, preventing `/xllog` log floods.
 
-### 3. Keep `RunnerHudWindow.Draw` Lightweight
-- Do not call `WorkflowRepository.ListAll()` (disk I/O) every frame. `RunnerHudWindow` caches the list and refreshes at most every 2 seconds or when the user clicks **Refresh**.
-- Do not build large temporary strings or log inside `Draw()`.
+### 3. Never Hijack the Game Thread with Continuations
+When `MainThreadMicroDispatcher` completes a `TaskCompletionSource<T>` on `IFramework.Update`, it **must** use `TaskCreationOptions.RunContinuationsAsynchronously`.
+
+Without that flag, the `await` continuation inside the calling node runs inline on `IFramework.Update`, pulling downstream workflow logic back onto the game thread and causing frame stutters.
+
+`MainThreadMicroDispatcher` also enforces:
+
+- Bounded queue capacity (rejects excess work under backpressure instead of growing memory unbounded).
+- Eviction of already-cancelled operations without spending the 2-op/frame budget.
+- Deterministic time-budget cutoff via `TimeProvider`.
+- Safe disposal that cancels all pending queued operations so awaiting tasks never hang on plugin unload.
+
+### 4. Keep `RunnerHudWindow.Draw` Free of Synchronous Disk I/O
+- Never call `WorkflowRepository.ListAll()`, `Get()`, or any `File`/`Directory` API inside `RunnerHudWindow.Draw()`.
+- Refresh cached workflow lists asynchronously on startup, on `WorkflowRepository.Changed`, and when the user clicks **Refresh**, publishing the new list with `Volatile.Write`.
 - Read `WorkflowRunner.LatestSnapshot` directly (`Volatile.Read`, zero locks).
+- Do not build large temporary strings or emit logs inside `Draw()`.
 
-### 4. Off-Thread Loop Safety
-- Even off-thread, a buggy infinite loop must not peg a CPU core or spam the game thread.
-- `WorkflowRunner` yields via `await Task.Yield()` between node transitions and enforces `MaxGlobalStepsPerRun` (`50,000`).
+### 5. Off-Thread Loop & Bridge Safety
+- `WorkflowRunner` yields via `await Task.Yield()` between node transitions, enforces `MaxGlobalStepsPerRun` (`50,000`), and caps sub-workflow nesting at `MaxCallDepth` (`16`).
 - `WhileNodeHandler` enforces a `maxIterations` cap (default `50`).
 - `WaitUntilNodeHandler` clamps `pollIntervalMs` to at least `20 ms`.
+- `LocalWebBridge` gives each connected `WebSocketClient` a bounded outbound `Channel<string>` (capacity `128`, `DropOldest`) drained by one dedicated async writer task so slow browsers never stall the engine or race on socket sends.
 
-### 5. Wine / Linux / macOS Compatibility
+### 6. Wine / Linux / macOS Compatibility
 - Never use `System.Net.HttpListener` — its `http.sys` dependency breaks WebSocket upgrades under Wine / XIVLauncher.Core.
 - Always bind `TcpListener` explicitly to `IPAddress.Loopback` (`127.0.0.1`), never `localhost` hostname resolution or `IPAddress.Any`.
 - Never bundle native C++ ImGui node libraries (`cimnodes.dll`) or CEF/WebView2 binaries.
 
 ## Logging Rules
 
-AetherFlow has two distinct log streams:
+AetherFlow uses two separate log streams:
 
 1. **Workflow Execution Console (`WorkflowRunner` ring buffer, max 250 entries):**
-   - Used for run start/finish, node faults, retry attempts, safety-supervisor pauses, and `core.log` nodes.
+   - Records run start/finish, node faults, retry attempts, safety-supervisor pauses, and `core.log` nodes (tagged with `RunId`).
    - Streamed live to both the in-game Runner HUD **Logs** tab and the Web Editor bottom console.
-2. **Dalamud Plugin Log (`IPluginLog`):**
-   - Used only for plugin lifecycle events (startup port, unexpected bridge errors, unhandled micro-dispatch exceptions).
-   - Never prefix messages with `[AetherFlow]` — Dalamud already prefixes plugin logs.
+2. **Plugin Diagnostics (`AetherFlowLog`):**
+   - Wraps Dalamud's `IPluginLog` with structured `[Category]` tags for lifecycle events, bridge errors, `FrameGuard` failures, and unhandled micro-dispatch faults.
+   - Never prefixes messages with `[AetherFlow]` because Dalamud already tags plugin logs.
+   - When `PluginInterface.IsDev` is true, mirrors entries to an asynchronous bounded `SessionLogFile` under `<PluginConfigDir>/logs/aetherflow-YYYYMMDD-HHMMSS.log`. `SessionLogFile` fails open if the disk or path is unwritable so logging can never take down the plugin.
 
 ### Log Levels
-- `INFO` — Workflow started/completed, user-requested save/import, plugin server started.
-- `WARN` — Retried node failure, `OnError` routing, emergency stop, missing NPC target during picker capture.
-- `ERROR` — Unhandled node fault, broken workflow load, failed server bind.
+- `DEBUG` — Verbose diagnostics and dev-only traces.
+- `INFO` — Workflow started/completed, user-requested save/import/rename, plugin server started.
+- `WARN` — Retried node failure, `OnError` routing, emergency stop, missing NPC target during picker capture, workflow deletion.
+- `ERROR` — Unhandled node fault, `FrameGuard` exception, broken workflow load, failed server bind.
 
 Never log inside `RunnerHudWindow.Draw`, `OnFrameworkUpdate`, or `PublishSnapshot`. When adding any new work to `OnFrameworkUpdate`, document its per-frame cost in the PR description.
