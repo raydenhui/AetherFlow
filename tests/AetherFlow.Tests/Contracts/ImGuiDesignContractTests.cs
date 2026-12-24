@@ -205,4 +205,14 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("_settingsBridge.ResetSettings()", src, StringComparison.Ordinal);
         Assert.Contains("DrawGameStateSection", src, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_RequiresHoldingCtrlToDeleteWorkflow()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs");
+        var src = File.ReadAllText(path);
+
+        Assert.Contains("ImGui.GetIO().KeyCtrl", src, StringComparison.Ordinal);
+        Assert.Contains("Hold Ctrl to Delete###delConfirm", src, StringComparison.Ordinal);
+    }
 }

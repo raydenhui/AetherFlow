@@ -102,7 +102,10 @@ const state = {
 
   consoleOpen: false,
   consoleTab: 'logs',
-  dialogSubmit: null
+  dialogSubmit: null,
+  dialogRequireCtrl: false,
+  dialogConfirmLabel: 'Confirm',
+  ctrlHeld: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -834,7 +837,7 @@ function renderDashboard() {
         <button type="button" class="btn btn-primary btn-sm act-open">Open Editor</button>
         <button type="button" class="btn btn-run btn-sm act-run" ${!wf.canRun ? 'disabled title="Fix validation errors before running"' : ''}>Run</button>
         <button type="button" class="btn btn-ghost btn-sm act-dup">Duplicate</button>
-        <button type="button" class="btn btn-danger-soft btn-sm act-del">Delete</button>
+        <button type="button" class="btn btn-danger-soft btn-sm act-del" title="Hold Ctrl + Click to delete workflow">Delete</button>
       </div>
     `;
 
@@ -850,7 +853,7 @@ function renderDashboard() {
     card.querySelector('.act-open').addEventListener('click', () => showView('editor', wf.id));
     card.querySelector('.act-run').addEventListener('click', () => showView('editor', wf.id, true));
     card.querySelector('.act-dup').addEventListener('click', () => duplicateWorkflowById(wf.id));
-    card.querySelector('.act-del').addEventListener('click', () => confirmDeleteWorkflow(wf));
+    card.querySelector('.act-del').addEventListener('click', (e) => requestDeleteWorkflow(wf, e));
 
     els.dashWfList.appendChild(card);
   }
@@ -869,13 +872,24 @@ async function duplicateWorkflowById(id) {
   }
 }
 
+function requestDeleteWorkflow(wf, ev) {
+  if (!wf) return;
+  if (!ev || !ev.ctrlKey) {
+    showToast('Hold Ctrl while clicking Delete to remove a workflow');
+    return;
+  }
+  state.ctrlHeld = true;
+  confirmDeleteWorkflow(wf);
+}
+
 function confirmDeleteWorkflow(wf) {
   if (!wf) return;
   openDialog({
     title: 'Delete Workflow',
     confirmLabel: 'Delete',
     confirmClass: 'btn btn-danger',
-    bodyHtml: `<p style="margin:0;color:var(--text-secondary);">Delete <strong>${escapeHtml(wf.name)}</strong> (<span class="mono">${escapeHtml(wf.id)}</span>)? This permanently removes the workflow file.</p>`,
+    requireCtrl: true,
+    bodyHtml: `<p style="margin:0;color:var(--text-secondary);">Delete <strong>${escapeHtml(wf.name)}</strong> (<span class="mono">${escapeHtml(wf.id)}</span>)? This permanently removes the workflow file.</p><p style="margin:8px 0 0;font-size:12px;color:var(--warning);">Hold <kbd class="mono">Ctrl</kbd> while clicking Delete to confirm.</p>`,
     onSubmit: async () => {
       await rpc('workflow.delete', { id: wf.id });
       showToast(`Deleted "${wf.name}"`);
@@ -2520,7 +2534,7 @@ function addCtxItem(menu, label, onClick, { shortcut = '', checked = null, dange
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     closeContextMenu();
-    if (!disabled && onClick) onClick();
+    if (!disabled && onClick) onClick(e);
   });
   menu.appendChild(btn);
 }
@@ -2702,7 +2716,7 @@ function openWorkflowRowContextMenu(clientX, clientY, wf) {
     addCtxItem(menu, 'Export JSON', () => exportWorkflowById(wf.id));
     addCtxItem(menu, 'Copy JSON', () => copyWorkflowJsonById(wf.id));
     addCtxSep(menu);
-    addCtxItem(menu, 'Delete Workflow', () => confirmDeleteWorkflow(wf), { danger: true });
+    addCtxItem(menu, 'Delete Workflow', (e) => requestDeleteWorkflow(wf, e), { shortcut: 'Ctrl+Click', danger: true });
   });
 }
 
@@ -3471,13 +3485,26 @@ function syncConsoleDrawer() {
 // 14. Generic Inline Dialog Modal & Workflow CRUD
 // =============================================================================
 
-function openDialog({ title, confirmLabel = 'Confirm', confirmClass = 'btn btn-primary', bodyHtml, onInit, onSubmit }) {
+function syncDialogCtrlGuard() {
+  if (!state.dialogRequireCtrl) {
+    els.dialogConfirm.disabled = false;
+    return;
+  }
+  const unlocked = Boolean(state.ctrlHeld);
+  els.dialogConfirm.disabled = !unlocked;
+  els.dialogConfirm.textContent = unlocked ? state.dialogConfirmLabel : `Hold Ctrl to ${state.dialogConfirmLabel}`;
+}
+
+function openDialog({ title, confirmLabel = 'Confirm', confirmClass = 'btn btn-primary', requireCtrl = false, bodyHtml, onInit, onSubmit }) {
   els.dialogTitle.textContent = title;
   els.dialogConfirm.textContent = confirmLabel;
   els.dialogConfirm.className = confirmClass;
   els.dialogContent.innerHTML = bodyHtml;
   els.dialogError.classList.add('hidden');
   state.dialogSubmit = onSubmit;
+  state.dialogRequireCtrl = Boolean(requireCtrl);
+  state.dialogConfirmLabel = confirmLabel;
+  syncDialogCtrlGuard();
   els.dialogBackdrop.classList.remove('hidden');
   if (onInit) onInit(els.dialogContent);
   const first = els.dialogContent.querySelector('input, textarea, select');
@@ -3488,6 +3515,8 @@ function closeDialog() {
   els.dialogBackdrop.classList.add('hidden');
   els.dialogContent.innerHTML = '';
   state.dialogSubmit = null;
+  state.dialogRequireCtrl = false;
+  els.dialogConfirm.disabled = false;
 }
 
 function openNewWorkflowDialog() {
@@ -3856,7 +3885,7 @@ $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) dupl
 $('act-import').addEventListener('click', openImportDialog);
 $('act-export').addEventListener('click', () => { if (store.workflow) downloadJsonFile(store.workflow.id, JSON.stringify(store.workflow, null, 2)); });
 $('act-copy-json').addEventListener('click', () => { if (store.workflow) copyText(JSON.stringify(store.workflow, null, 2), 'Copied workflow JSON'); });
-$('act-delete').addEventListener('click', () => { if (store.workflow) confirmDeleteWorkflow(store.workflow); });
+$('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });
 
 // Run Controls
 els.btnRun.addEventListener('click', () => startRun(false));
@@ -4023,9 +4052,15 @@ els.btnStudioTest.addEventListener('click', () => { const n = store.getNode(stat
 els.dialogClose.addEventListener('click', closeDialog);
 els.dialogCancel.addEventListener('click', closeDialog);
 els.dialogBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.dialogBackdrop) closeDialog(); });
+els.dialogConfirm.addEventListener('click', (e) => { if (state.dialogRequireCtrl) setCtrlHeld(e.ctrlKey); });
 els.dialogForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!state.dialogSubmit) { closeDialog(); return; }
+  if (state.dialogRequireCtrl && !state.ctrlHeld) {
+    els.dialogError.textContent = 'Hold Ctrl while clicking Delete to confirm.';
+    els.dialogError.classList.remove('hidden');
+    return;
+  }
   els.dialogError.classList.add('hidden');
   try {
     await state.dialogSubmit(els.dialogContent);
@@ -4190,7 +4225,27 @@ window.addEventListener('resize', () => {
   if (state.activeView === 'editor') positionEdgeCustomizer();
 });
 
+function setCtrlHeld(held) {
+  const next = Boolean(held);
+  if (state.ctrlHeld === next) return;
+  state.ctrlHeld = next;
+  syncDialogCtrlGuard();
+}
+
+window.addEventListener('keyup', (e) => {
+  setCtrlHeld(e.ctrlKey);
+});
+
+window.addEventListener('blur', () => {
+  setCtrlHeld(false);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) setCtrlHeld(false);
+});
+
 window.addEventListener('keydown', (e) => {
+  setCtrlHeld(e.ctrlKey);
   if (e.key === 'Tab') {
     if (!els.exprRefBackdrop.classList.contains('hidden')) {
       trapFocusInContainer(e, els.exprRefBackdrop);
