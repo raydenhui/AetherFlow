@@ -1,4 +1,3 @@
-using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 
@@ -6,17 +5,13 @@ namespace AetherFlow.Core.Nodes;
 
 public sealed class InteractNpcNodeHandler : INodeHandler
 {
-    private const int DismountPollMs = 80;
-    private const int DismountRetryIntervalMs = 600;
-    private const int DismountSettleMs = 150;
-
     public string TypeId => "game.interactNpc";
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.interactNpc",
         DisplayName: "Interact NPC",
         Category: "NPC & UI",
-        Description: "Targets and interacts with the nearest matching NPC by DataId, dismounting first if enabled, then waits for settle.",
+        Description: "Targets and interacts with the nearest matching NPC by DataId, then waits for settle.",
         AccentColor: "#ec4899",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs:
@@ -28,7 +23,6 @@ public sealed class InteractNpcNodeHandler : INodeHandler
         [
             new ParameterDefinition("dataId", "NPC DataId", ParameterFieldType.NpcPicker, WorkflowValue.FromInt(0), true, "Stable NPC DataId (locale-independent). Use Pick Target NPC."),
             new ParameterDefinition("maxDistance", "Max Distance (y)", ParameterFieldType.Float, WorkflowValue.FromDouble(6.0)),
-            new ParameterDefinition("dismount", "Dismount First", ParameterFieldType.Bool, WorkflowValue.FromBool(true)),
             new ParameterDefinition("expectedAddon", "Expected Addon (Optional)", ParameterFieldType.AddonPicker, WorkflowValue.FromString(string.Empty), true, "Wait until this addon opens (e.g. Talk, SelectString, GuildLeve)."),
             new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(250))
         ]);
@@ -40,14 +34,10 @@ public sealed class InteractNpcNodeHandler : INodeHandler
             return NodeResult.Fault("INVALID_NPC", "NPC DataId must be greater than 0.");
 
         var maxDist = (float)await ctx.GetDoubleParamAsync("maxDistance", 6.0, ct).ConfigureAwait(false);
-        var dismount = await ctx.GetBoolParamAsync("dismount", true, ct).ConfigureAwait(false);
         var expectedAddon = await ctx.GetStringParamAsync("expectedAddon", string.Empty, ct).ConfigureAwait(false);
         var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 250, ct).ConfigureAwait(false), 0, 5000);
 
-        if (dismount)
-            await EnsureDismountedAsync(ctx, ct).ConfigureAwait(false);
-
-        var ok = await ctx.Game.TryInteractNpcAsync(dataId, maxDist, dismount, ct).ConfigureAwait(false);
+        var ok = await ctx.Game.TryInteractNpcAsync(dataId, maxDist, ct).ConfigureAwait(false);
         if (!ok)
             return NodeResult.Fault("NPC_INTERACT_FAILED", $"Could not interact with NPC DataId {dataId} within {maxDist:0.0}y.");
 
@@ -68,37 +58,6 @@ public sealed class InteractNpcNodeHandler : INodeHandler
             ["dataId"] = WorkflowValue.FromInt(dataId),
             ["expectedAddon"] = WorkflowValue.FromString(expectedAddon)
         });
-    }
-
-    private static async Task EnsureDismountedAsync(NodeExecutionContext ctx, CancellationToken ct)
-    {
-        var state = await ctx.Game.TryDismountAsync(ct).ConfigureAwait(false);
-        if (state == DismountState.NotMounted)
-            return;
-
-        ctx.Log("INFO", "Player is mounted; waiting for dismount before interacting with NPC.");
-
-        var lastDismountAttempt = ctx.Time.GetTimestamp();
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(TimeSpan.FromMilliseconds(DismountPollMs), ctx.Time, ct).ConfigureAwait(false);
-
-            var snapshotMounted = ctx.Game.LatestSnapshot.IsMounted;
-            var elapsedMs = ctx.Time.GetElapsedTime(lastDismountAttempt).TotalMilliseconds;
-
-            if (!snapshotMounted || elapsedMs >= DismountRetryIntervalMs)
-            {
-                state = await ctx.Game.TryDismountAsync(ct).ConfigureAwait(false);
-                if (state == DismountState.NotMounted)
-                    break;
-
-                lastDismountAttempt = ctx.Time.GetTimestamp();
-            }
-        }
-
-        // Give the game client a brief settle window after the mount flag clears before interacting.
-        await Task.Delay(TimeSpan.FromMilliseconds(DismountSettleMs), ctx.Time, ct).ConfigureAwait(false);
     }
 }
 

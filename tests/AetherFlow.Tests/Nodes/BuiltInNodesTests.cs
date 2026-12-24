@@ -262,16 +262,19 @@ public sealed class BuiltInNodesTests
     }
 
     [Fact]
-    public async Task InteractNpcNodeDismountsAndWaitsBeforeInteractingWhenMounted()
+    public async Task InteractNpcNodeOmitsDismountParameterAndInteractsDirectlyWhileMounted()
     {
         var clock = new ManualTimeProvider();
         var gw = new FakeGameGateway
         {
-            AutoClearMountOnDismount = false,
             AutoOpenInteractAddons = false,
             LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, IsMounted = true }
         };
         var handler = new InteractNpcNodeHandler();
+
+        Assert.DoesNotContain(handler.Definition.Parameters, p => string.Equals(p.Key, "dismount", StringComparison.OrdinalIgnoreCase));
+
+        // Legacy workflows containing a "dismount" config key still execute cleanly.
         var node = new WorkflowNode
         {
             Id = "i_mount",
@@ -284,108 +287,8 @@ public sealed class BuiltInNodesTests
             }
         };
 
-        var logs = new List<(string Level, string? NodeId, string Message)>();
-        var task = handler.ExecuteAsync(CreateCtx(node, gw, clock, logs: logs), CancellationToken.None);
-
-        // First TryDismountAsync triggered dismount; node polls every 80ms while still mounted
-        await clock.WaitForActiveTimersAsync(1);
-        Assert.Equal(1, gw.DismountCalls);
-        Assert.Equal(0, gw.InteractCalls);
-
-        // Still mounted after 80ms -> does not spam TryDismountAsync
-        clock.AdvanceMilliseconds(80);
-        await clock.WaitForActiveTimersAsync(1);
-        Assert.Equal(1, gw.DismountCalls);
-        Assert.Equal(0, gw.InteractCalls);
-
-        // Dismount completes before next poll -> confirms NotMounted, then waits 150ms dismount settle
-        gw.LatestSnapshot = gw.LatestSnapshot with { IsMounted = false };
-        clock.AdvanceMilliseconds(80);
-        await clock.WaitForActiveTimersAsync(1);
-        Assert.Equal(2, gw.DismountCalls);
-        Assert.Equal(0, gw.InteractCalls);
-
-        // Dismount settle finishes -> interacts once and succeeds
-        clock.AdvanceMilliseconds(150);
-        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(NodeOutcomeKind.Next, res.Kind);
-        Assert.Equal(1, gw.InteractCalls);
-        Assert.Contains(logs, l => l.Level == "INFO" && l.Message.Contains("dismount", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task InteractNpcNodeRetriesBlockedDismountAfterRetryInterval()
-    {
-        var clock = new ManualTimeProvider();
-        var gw = new FakeGameGateway
-        {
-            RemainingBlockedDismounts = 1,
-            AutoClearMountOnDismount = true,
-            AutoOpenInteractAddons = false,
-            LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, IsMounted = true }
-        };
-        var handler = new InteractNpcNodeHandler();
-        var node = new WorkflowNode
-        {
-            Id = "i_blocked",
-            Type = "game.interactNpc",
-            Config = new()
-            {
-                ["dataId"] = WorkflowValue.FromInt(1037282),
-                ["dismount"] = WorkflowValue.FromBool(true),
-                ["settleMs"] = WorkflowValue.FromInt(0)
-            }
-        };
-
-        var task = handler.ExecuteAsync(CreateCtx(node, gw, clock), CancellationToken.None);
-        await clock.WaitForActiveTimersAsync(1);
-        Assert.Equal(1, gw.DismountCalls);
-
-        // Advance past the 600ms dismount retry interval (8 * 80ms = 640ms)
-        for (var i = 0; i < 8; i++)
-        {
-            clock.AdvanceMilliseconds(80);
-            await clock.WaitForActiveTimersAsync(1);
-        }
-
-        // Second dismount call cleared IsMounted; next 80ms poll confirms NotMounted
-        Assert.Equal(2, gw.DismountCalls);
-        clock.AdvanceMilliseconds(80);
-        await clock.WaitForActiveTimersAsync(1);
-        Assert.Equal(3, gw.DismountCalls);
-
-        // Advance 150ms dismount settle
-        clock.AdvanceMilliseconds(150);
-        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(NodeOutcomeKind.Next, res.Kind);
-        Assert.Equal(1, gw.InteractCalls);
-    }
-
-    [Fact]
-    public async Task InteractNpcNodeSkipsDismountWhenDismountParamIsFalse()
-    {
-        var clock = new ManualTimeProvider();
-        var gw = new FakeGameGateway
-        {
-            AutoOpenInteractAddons = false,
-            LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, IsMounted = true }
-        };
-        var handler = new InteractNpcNodeHandler();
-        var node = new WorkflowNode
-        {
-            Id = "i_nodismount",
-            Type = "game.interactNpc",
-            Config = new()
-            {
-                ["dataId"] = WorkflowValue.FromInt(1037282),
-                ["dismount"] = WorkflowValue.FromBool(false),
-                ["settleMs"] = WorkflowValue.FromInt(0)
-            }
-        };
-
         var res = await handler.ExecuteAsync(CreateCtx(node, gw, clock), CancellationToken.None);
         Assert.Equal(NodeOutcomeKind.Next, res.Kind);
-        Assert.Equal(0, gw.DismountCalls);
         Assert.Equal(1, gw.InteractCalls);
     }
 

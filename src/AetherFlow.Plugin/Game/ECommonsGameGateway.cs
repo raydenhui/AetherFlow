@@ -165,41 +165,11 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private bool IsPlayerMounted()
         => _condition[ConditionFlag.Mounted] || _condition[ConditionFlag.RidingPillion];
 
-    public Task<DismountState> TryDismountAsync(CancellationToken ct)
-        => DispatchAsync(() =>
-        {
-            if (!IsPlayerMounted())
-            {
-                return _condition[ConditionFlag.MountOrOrnamentTransition]
-                    ? DismountState.Dismounting
-                    : DismountState.NotMounted;
-            }
-
-            if (_condition[ConditionFlag.MountOrOrnamentTransition])
-                return DismountState.Dismounting;
-
-            var actionManager = ActionManager.Instance();
-            if (actionManager == null)
-                return DismountState.Blocked;
-
-            return actionManager->UseAction(ActionType.GeneralAction, 23)
-                ? DismountState.Dismounting
-                : DismountState.Blocked;
-        }, ct);
-
-    public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, bool dismountFirst, CancellationToken ct)
+    public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, CancellationToken ct)
         => DispatchAsync(() =>
         {
             var player = _objectTable.LocalPlayer;
             if (player is null) return false;
-
-            if (dismountFirst && IsPlayerMounted())
-            {
-                var actionManager = ActionManager.Instance();
-                if (actionManager == null) return false;
-                actionManager->UseAction(ActionType.GeneralAction, 23); // Dismount
-                return false;
-            }
 
             Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
             var bestDist = float.MaxValue;

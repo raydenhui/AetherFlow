@@ -327,7 +327,6 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 {
                     ["dataId"] = WorkflowValue.FromString("{{ vars.npcDataId }}"),
                     ["maxDistance"] = WorkflowValue.FromDouble(6.0),
-                    ["dismount"] = WorkflowValue.FromBool(true),
                     ["expectedAddon"] = WorkflowValue.FromString("SelectString")
                 },
                 Resilience = new() { TimeoutMs = 8000, MaxRetries = 2, RetryDelayMs = 600 }
