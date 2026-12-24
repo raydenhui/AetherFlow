@@ -25,6 +25,33 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Pause active workflow if TerritoryType changes unexpectedly.</summary>
     public bool PauseOnZoneChange { get; set; } = true;
 
+    /// <summary>Default timeout in milliseconds applied to newly created nodes.</summary>
+    public int DefaultNodeTimeoutMs { get; set; } = 10_000;
+
+    /// <summary>Default retry count applied to newly created nodes.</summary>
+    public int DefaultMaxRetries { get; set; } = 0;
+
+    /// <summary>Web Studio color theme ("dark" or "light").</summary>
+    public string StudioTheme { get; set; } = "dark";
+
+    /// <summary>Default wire routing style ("bezier", "step", or "straight").</summary>
+    public string DefaultEdgeStyle { get; set; } = "bezier";
+
+    /// <summary>Always float backward loop wires above node cards in the Web Studio.</summary>
+    public bool FloatLoopEdgesAboveNodes { get; set; } = true;
+
+    /// <summary>Show directional arrows on wires in the Web Studio.</summary>
+    public bool ShowEdgeArrows { get; set; } = true;
+
+    /// <summary>Snap moved or added nodes to a 24px grid in the Web Studio.</summary>
+    public bool SnapToGrid { get; set; } = false;
+
+    /// <summary>Automatically fit the workflow graph to view when opening a workflow.</summary>
+    public bool AutoFitOnOpen { get; set; } = true;
+
+    /// <summary>Preferred engine log verbosity ("DEBUG", "INFO", or "WARN").</summary>
+    public string LogLevel { get; set; } = "INFO";
+
     /// <summary>Last selected workflow Id in the Runner HUD.</summary>
     public string? SelectedWorkflowId { get; set; }
 

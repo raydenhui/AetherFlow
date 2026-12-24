@@ -14,3 +14,20 @@ public sealed record WorkflowValidationResponse(
     IReadOnlyList<ValidationIssue> RunIssues,
     bool CanSave,
     bool CanRun);
+
+public sealed record WorkflowListItem(
+    string Id,
+    string Name,
+    string Description,
+    int NodeCount,
+    int EdgeCount,
+    int ExposedVarCount,
+    IReadOnlyList<string> RequiredPacks,
+    DateTimeOffset? UpdatedAtUtc,
+    string HealthStatus,
+    bool CanSave,
+    bool CanRun,
+    int ErrorCount,
+    int WarningCount,
+    string? FirstIssueMessage,
+    string? FirstIssueSeverity);
