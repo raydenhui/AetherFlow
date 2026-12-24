@@ -52,11 +52,10 @@ public sealed class WebUiContractTests
             Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
         }
 
-        // Local embedded plugin icon favicon & brand logo prevent browser 404 /favicon.ico errors under strict CSP
+        // Local embedded SVG favicon prevents browser 404 /favicon.ico errors under strict CSP
         Assert.Contains("rel=\"icon\"", html, StringComparison.Ordinal);
-        Assert.Contains("href=\"/icon.png\"", html, StringComparison.Ordinal);
-        Assert.Contains("src=\"/icon.png\"", html, StringComparison.Ordinal);
-        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "icon.png")));
+        Assert.Contains("href=\"/favicon.svg\"", html, StringComparison.Ordinal);
+        Assert.True(File.Exists(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "favicon.svg")));
     }
 
     [Fact]
