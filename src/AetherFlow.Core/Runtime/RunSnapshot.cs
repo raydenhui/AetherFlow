@@ -24,7 +24,25 @@ public sealed record RunLogEntry(
     DateTimeOffset TimestampUtc,
     string Level,
     string? NodeId,
-    string Message);
+    string Message,
+    string? RunId = null);
+
+public sealed record ExecutionFrameSnapshot(
+    string WorkflowId,
+    string WorkflowName,
+    string? ActiveNodeId,
+    int Depth);
+
+public sealed record RunSummary(
+    string RunId,
+    string WorkflowId,
+    string WorkflowName,
+    RunStatus Status,
+    string? StatusReason,
+    int StepsExecuted,
+    DateTimeOffset StartedAtUtc,
+    DateTimeOffset FinishedAtUtc,
+    double DurationMs);
 
 public sealed record RunSnapshot(
     string? RunId,
@@ -37,4 +55,8 @@ public sealed record RunSnapshot(
     string? StatusReason,
     IReadOnlyDictionary<string, WorkflowValue> Variables,
     IReadOnlyDictionary<string, NodePinSnapshot> NodePins,
-    IReadOnlyList<string> Breakpoints);
+    IReadOnlyList<string> Breakpoints,
+    IReadOnlyList<ExecutionFrameSnapshot>? CallStack = null,
+    DateTimeOffset? StartedAtUtc = null,
+    DateTimeOffset? FinishedAtUtc = null,
+    double ElapsedMs = 0);
