@@ -294,7 +294,6 @@ public sealed class BuiltInNodesExtendedTests
                     {
                         ["dataId"] = WorkflowValue.FromInt(1037282),
                         ["maxDistance"] = WorkflowValue.FromDouble(6.0),
-                        ["dismount"] = WorkflowValue.FromBool(true),
                         ["expectedAddon"] = WorkflowValue.FromString("SelectString"),
                         ["settleMs"] = WorkflowValue.FromInt(0)
                     },
@@ -313,13 +312,12 @@ public sealed class BuiltInNodesExtendedTests
     }
 
     [Fact]
-    public async Task InteractNpc_MountedWithZeroRetries_DismountsAndCompletesWithoutFaulting()
+    public async Task InteractNpc_MountedWithZeroRetries_InteractsDirectlyAndCompletes()
     {
         var gw = new FakeGameGateway
         {
             LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, TerritoryType = 962, IsMounted = true }
         };
-        var time = new ManualTimeProvider();
         var wf = new WorkflowGraph
         {
             Id = "npc-mounted-default",
@@ -335,7 +333,6 @@ public sealed class BuiltInNodesExtendedTests
                     {
                         ["dataId"] = WorkflowValue.FromInt(1037282),
                         ["maxDistance"] = WorkflowValue.FromDouble(6.0),
-                        ["dismount"] = WorkflowValue.FromBool(true),
                         ["settleMs"] = WorkflowValue.FromInt(0)
                     },
                     Resilience = new() { TimeoutMs = 10_000, MaxRetries = 0, RetryDelayMs = 500 }
@@ -347,59 +344,11 @@ public sealed class BuiltInNodesExtendedTests
             ]
         };
 
-        using var runner = new WorkflowRunner(_registry, gw, time: time);
-        var task = runner.StartAsync(wf);
-        for (var i = 0; i < 60 && !task.IsCompleted; i++)
-        {
-            time.Advance(TimeSpan.FromMilliseconds(100));
-            await Task.Delay(5);
-        }
-        await task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var runner = new WorkflowRunner(_registry, gw);
+        await runner.StartAsync(wf).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
         Assert.Equal(1, gw.InteractCalls);
-        Assert.True(gw.DismountCalls >= 2);
         Assert.DoesNotContain(runner.RecentLogs, l => l.Level is "WARN" or "ERROR");
-    }
-
-    [Fact]
-    public async Task InteractNpc_DismountNeverCompletes_TimesOutCleanly()
-    {
-        var gw = new FakeGameGateway
-        {
-            AutoClearMountOnDismount = false,
-            LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, TerritoryType = 962, IsMounted = true }
-        };
-        var time = new ManualTimeProvider();
-        var wf = new WorkflowGraph
-        {
-            Id = "npc-dismount-timeout",
-            Name = "NPC Dismount Timeout",
-            Nodes =
-            [
-                new WorkflowNode { Id = "s", Type = "core.start" },
-                new WorkflowNode
-                {
-                    Id = "npc",
-                    Type = "game.interactNpc",
-                    Config = new(StringComparer.Ordinal)
-                    {
-                        ["dataId"] = WorkflowValue.FromInt(1037282),
-                        ["dismount"] = WorkflowValue.FromBool(true),
-                        ["settleMs"] = WorkflowValue.FromInt(0)
-                    },
-                    Resilience = new() { TimeoutMs = 1000, MaxRetries = 0, RetryDelayMs = 500 }
-                }
-            ],
-            Edges =
-            [
-                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "npc", ToPort = "exec.in" }
-            ]
-        };
-
-        var snap = await RunToCompletionAsync(wf, gw, time);
-        Assert.Equal(RunStatus.Faulted, snap.Status);
-        Assert.Equal("TIMEOUT", snap.NodePins["npc"].ErrorCode);
-        Assert.Equal(0, gw.InteractCalls);
     }
 }

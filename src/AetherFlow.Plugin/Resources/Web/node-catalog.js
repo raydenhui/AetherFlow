@@ -190,7 +190,7 @@ export const NODE_GUIDE_META = {
     shortDesc: 'Targets and interacts with the nearest NPC by DataId.',
     tip: 'Set expectedAddon (e.g. SelectString) and wire OnError to Close Addons.',
     portNotes: {
-      'exec.in': 'Targets NPC, dismounts if enabled, and interacts.',
+      'exec.in': 'Targets and interacts with the nearest matching NPC.',
       'exec.out': 'Fires after expectedAddon is ready and settleMs elapses.',
       'exec.error': 'Fires if NPC is out of range or addon times out.'
     },
@@ -202,7 +202,6 @@ export const NODE_GUIDE_META = {
     exampleConfig: {
       dataId: '{{ vars.npcDataId }}',
       maxDistance: 6.0,
-      dismount: true,
       expectedAddon: 'SelectString',
       settleMs: 250
     }
