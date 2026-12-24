@@ -985,113 +985,217 @@ function renderVariables() {
   }
 }
 
-function renderGameStatePanel() {
-  const gs = state.game;
-  const list = els.gameStateList;
+const GAME_STATE_METRICS = [
+  { section: 'Zone & Target (Click to copy)', key: 'territoryType', label: 'Territory ID', expr: 'territoryId()' },
+  { key: 'playerPosition', label: 'Player Position', expr: 'distanceTo(x, y, z)' },
+  { key: 'targetName', label: 'Target Name', expr: 'targetName()' },
+  { key: 'targetDataId', label: 'Target DataId', expr: 'targetDataId()' },
+  { section: 'Resources & Leves', key: 'leveAllowances', label: 'Leve Allowances', expr: 'leveAllowances()' },
+  { key: 'acceptedLeves', label: 'Accepted Leves', expr: 'acceptedLeves()' },
+  { key: 'gil', label: 'Gil', expr: 'gil()' }
+];
+
+const GAME_STATE_FLAGS = [
+  { key: 'isLoggedIn', label: 'Logged In', expr: 'isLoggedIn()', tone: '' },
+  { key: 'isOccupied', label: 'Occupied', expr: 'isOccupied()', tone: 'is-warn' },
+  { key: 'isInCombat', label: 'In Combat', expr: 'isInCombat()', tone: 'is-danger' },
+  { key: 'isMounted', label: 'Mounted', expr: 'isMounted()', tone: 'is-warn' },
+  { key: 'isDead', label: 'Dead', expr: 'isDead()', tone: 'is-danger' },
+  { key: 'isBetweenAreas', label: 'Zoning', expr: 'isBetweenAreas()', tone: 'is-warn' }
+];
+
+let gameStateDom = null;
+
+function ensureGameStateDom(list) {
+  if (gameStateDom && gameStateDom.list === list) return gameStateDom;
+
   list.innerHTML = '';
-
-  const online = Boolean(gs && gs.isLoggedIn);
-  els.gsStatusBanner.classList.toggle('is-offline', !online);
-  els.gsStatusLabel.textContent = online ? 'FFXIV Logged In (2 Hz)' : 'FFXIV Offline / Not Logged In';
-
-  if (!gs) {
-    list.innerHTML = '<div class="empty-note">Waiting for live GameStateSnapshot from the Dalamud plugin...</div>';
-    return;
-  }
 
   const addSection = (title) => {
     const h = document.createElement('div');
     h.className = 'cat-heading';
     h.textContent = title;
     list.appendChild(h);
+    return h;
   };
-  const addMetricRow = (label, expr, value) => {
+
+  const metricVals = new Map();
+  for (const m of GAME_STATE_METRICS) {
+    if (m.section) addSection(m.section);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'gs-row';
-    btn.title = `Click to copy {{ ${expr} }}`;
+    btn.title = `Click to copy {{ ${m.expr} }}`;
     btn.innerHTML = `
       <span class="gs-row-left">
-        <span class="gs-row-label">${escapeHtml(label)}</span>
-        <span class="gs-row-expr">${escapeHtml(expr)}</span>
+        <span class="gs-row-label">${escapeHtml(m.label)}</span>
+        <span class="gs-row-expr">${escapeHtml(m.expr)}</span>
       </span>
-      <span class="gs-row-val tabular">${escapeHtml(String(value))}</span>
+      <span class="gs-row-val tabular"></span>
     `;
-    btn.addEventListener('click', () => copyText(`{{ ${expr} }}`));
+    const valEl = btn.querySelector('.gs-row-val');
+    btn.addEventListener('click', () => copyText(`{{ ${m.expr} }}`));
     list.appendChild(btn);
-  };
-
-  const pos = gs.playerPosition || { x: 0, y: 0, z: 0 };
-  addSection('Zone & Target (Click to copy)');
-  addMetricRow('Territory ID', 'territoryId()', gs.territoryType ?? 0);
-  addMetricRow('Player Position', 'distanceTo(x, y, z)', `${Number(pos.x || 0).toFixed(1)}, ${Number(pos.y || 0).toFixed(1)}, ${Number(pos.z || 0).toFixed(1)}`);
-  addMetricRow('Target Name', 'targetName()', gs.targetName ? `${gs.targetName} (${Number(gs.targetDistance || 0).toFixed(1)}y)` : 'None');
-  addMetricRow('Target DataId', 'targetDataId()', gs.targetDataId ?? 0);
-
-  addSection('Resources & Leves');
-  addMetricRow('Leve Allowances', 'leveAllowances()', gs.leveAllowances ?? 0);
-  addMetricRow('Accepted Leves', 'acceptedLeves()', gs.acceptedLeveQuests ?? 0);
-  addMetricRow('Gil', 'gil()', Number(gs.gil || 0).toLocaleString());
+    metricVals.set(m.key, valEl);
+  }
 
   addSection('Character Flags (Click to copy)');
   const flagGrid = document.createElement('div');
   flagGrid.className = 'gs-flags-grid';
-  const flags = [
-    { key: 'isLoggedIn', label: 'Logged In', expr: 'isLoggedIn()', tone: '' },
-    { key: 'isOccupied', label: 'Occupied', expr: 'isOccupied()', tone: 'is-warn' },
-    { key: 'isInCombat', label: 'In Combat', expr: 'isInCombat()', tone: 'is-danger' },
-    { key: 'isMounted', label: 'Mounted', expr: 'isMounted()', tone: 'is-warn' },
-    { key: 'isDead', label: 'Dead', expr: 'isDead()', tone: 'is-danger' },
-    { key: 'isBetweenAreas', label: 'Zoning', expr: 'isBetweenAreas()', tone: 'is-warn' }
-  ];
-  for (const f of flags) {
+  const flagBtns = new Map();
+  for (const f of GAME_STATE_FLAGS) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `gs-flag-btn ${f.tone}${gs[f.key] ? ' is-true' : ''}`;
+    b.className = f.tone ? `gs-flag-btn ${f.tone}` : 'gs-flag-btn';
     b.title = `Click to copy ${f.expr}`;
     b.innerHTML = `<span>${escapeHtml(f.label)}</span><span class="gs-flag-dot"></span>`;
     b.addEventListener('click', () => copyText(f.expr));
     flagGrid.appendChild(b);
+    flagBtns.set(f.key, b);
   }
   list.appendChild(flagGrid);
 
-  const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
-  addSection(`Visible UI Addons (${visibleAddons.length})`);
+  const addonHeading = addSection('Visible UI Addons (0)');
   const addonWrap = document.createElement('div');
   addonWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-  if (visibleAddons.length === 0) {
-    addonWrap.innerHTML = '<div class="empty-note">No tracked UI addons open.</div>';
-  } else {
-    for (const a of visibleAddons) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'var-name-chip';
-      chip.textContent = a;
-      chip.title = `Copy addonVisible("${a}")`;
-      chip.addEventListener('click', () => copyText(`addonVisible("${a}")`));
-      addonWrap.appendChild(chip);
-    }
-  }
+  const addonEmpty = document.createElement('div');
+  addonEmpty.className = 'empty-note';
+  addonEmpty.textContent = 'No tracked UI addons open.';
+  addonWrap.appendChild(addonEmpty);
   list.appendChild(addonWrap);
 
-  const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
-  addSection(`Active Conditions (${activeConditions.length})`);
+  const condHeading = addSection('Active Conditions (0)');
   const condWrap = document.createElement('div');
   condWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-  if (activeConditions.length === 0) {
-    condWrap.innerHTML = '<div class="empty-note">None</div>';
-  } else {
-    for (const c of activeConditions) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'var-name-chip';
-      chip.textContent = c;
-      chip.title = `Copy hasCondition("${c}")`;
-      chip.addEventListener('click', () => copyText(`hasCondition("${c}")`));
-      condWrap.appendChild(chip);
+  const condEmpty = document.createElement('div');
+  condEmpty.className = 'empty-note';
+  condEmpty.textContent = 'None';
+  condWrap.appendChild(condEmpty);
+  list.appendChild(condWrap);
+
+  gameStateDom = {
+    list,
+    metricVals,
+    flagBtns,
+    addonHeading,
+    addonWrap,
+    addonEmpty,
+    addonChips: new Map(),
+    condHeading,
+    condWrap,
+    condEmpty,
+    condChips: new Map()
+  };
+  return gameStateDom;
+}
+
+function reconcileChipList(wrap, chipMap, emptyEl, items, makeTitle, makeCopyText) {
+  const uniqueItems = [];
+  const seen = new Set();
+  for (const raw of items) {
+    const key = String(raw);
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueItems.push(key);
     }
   }
-  list.appendChild(condWrap);
+
+  for (const [key, el] of chipMap.entries()) {
+    if (!seen.has(key)) {
+      el.remove();
+      chipMap.delete(key);
+    }
+  }
+
+  if (uniqueItems.length === 0) {
+    if (emptyEl.parentNode !== wrap) wrap.appendChild(emptyEl);
+    return;
+  }
+
+  if (emptyEl.parentNode === wrap) emptyEl.remove();
+
+  for (let i = 0; i < uniqueItems.length; i++) {
+    const key = uniqueItems[i];
+    let chip = chipMap.get(key);
+    if (!chip) {
+      chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'var-name-chip';
+      chip.textContent = key;
+      chip.title = makeTitle(key);
+      chip.addEventListener('click', () => copyText(makeCopyText(key)));
+      chipMap.set(key, chip);
+    }
+    // Only move the node if its position actually changed so hovered chips never lose :hover.
+    if (wrap.children[i] !== chip) {
+      wrap.insertBefore(chip, wrap.children[i] || null);
+    }
+  }
+}
+
+function setTextIfChanged(el, nextText) {
+  if (el.textContent !== nextText) el.textContent = nextText;
+}
+
+function renderGameStatePanel() {
+  const gs = state.game;
+  const list = els.gameStateList;
+
+  const online = Boolean(gs && gs.isLoggedIn);
+  els.gsStatusBanner.classList.toggle('is-offline', !online);
+  setTextIfChanged(els.gsStatusLabel, online ? 'FFXIV Logged In (2 Hz)' : 'FFXIV Offline / Not Logged In');
+
+  if (!gs) {
+    if (gameStateDom !== null || list.childElementCount === 0) {
+      gameStateDom = null;
+      list.innerHTML = '<div class="empty-note">Waiting for live GameStateSnapshot from the Dalamud plugin...</div>';
+    }
+    return;
+  }
+
+  // Patch existing Game State buttons in place so 2 Hz pushes never destroy hovered DOM nodes.
+  const dom = ensureGameStateDom(list);
+  const pos = gs.playerPosition || { x: 0, y: 0, z: 0 };
+
+  setTextIfChanged(dom.metricVals.get('territoryType'), String(gs.territoryType ?? 0));
+  setTextIfChanged(
+    dom.metricVals.get('playerPosition'),
+    `${Number(pos.x || 0).toFixed(1)}, ${Number(pos.y || 0).toFixed(1)}, ${Number(pos.z || 0).toFixed(1)}`
+  );
+  setTextIfChanged(
+    dom.metricVals.get('targetName'),
+    gs.targetName ? `${gs.targetName} (${Number(gs.targetDistance || 0).toFixed(1)}y)` : 'None'
+  );
+  setTextIfChanged(dom.metricVals.get('targetDataId'), String(gs.targetDataId ?? 0));
+  setTextIfChanged(dom.metricVals.get('leveAllowances'), String(gs.leveAllowances ?? 0));
+  setTextIfChanged(dom.metricVals.get('acceptedLeves'), String(gs.acceptedLeveQuests ?? 0));
+  setTextIfChanged(dom.metricVals.get('gil'), Number(gs.gil || 0).toLocaleString());
+
+  for (const f of GAME_STATE_FLAGS) {
+    dom.flagBtns.get(f.key).classList.toggle('is-true', Boolean(gs[f.key]));
+  }
+
+  const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
+  setTextIfChanged(dom.addonHeading, `Visible UI Addons (${visibleAddons.length})`);
+  reconcileChipList(
+    dom.addonWrap,
+    dom.addonChips,
+    dom.addonEmpty,
+    visibleAddons,
+    (a) => `Copy addonVisible("${a}")`,
+    (a) => `addonVisible("${a}")`
+  );
+
+  const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
+  setTextIfChanged(dom.condHeading, `Active Conditions (${activeConditions.length})`);
+  reconcileChipList(
+    dom.condWrap,
+    dom.condChips,
+    dom.condEmpty,
+    activeConditions,
+    (c) => `Copy hasCondition("${c}")`,
+    (c) => `hasCondition("${c}")`
+  );
 }
 
 // =============================================================================
