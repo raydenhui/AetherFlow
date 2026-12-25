@@ -6,10 +6,10 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 
 | Path | Target | Role |
 | :--- | :--- | :--- |
-| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional wire visual metadata), `WorkflowValue`, `NodeDefinition`, `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, and JSON serialization. |
+| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue`, `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, and JSON serialization. |
 | `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
-| `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()` + 3-tier root precedence + cached ASTs), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
-| `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
+| `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()`, 3-tier root precedence with `$before`, and cached ASTs), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
+| `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, post-action completion polling, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 17 standalone MVP nodes. |
 | `src/AetherFlow.Core/Diagnostics/` | `net10.0` | Bounded async `SessionLogFile` writer for dev diagnostics. |
 | `src/AetherFlow.Core/Storage/` | `net10.0` | Atomic `WorkflowRepository` (`IWorkflowResolver`, `Rename`, `Duplicate`, `ImportJson`, `ExportJson`, `Changed`) and starter Levequest Turn-In template. |
@@ -55,7 +55,7 @@ flowchart LR
 
 ### 1. Background Workflow Worker (`WorkflowRunner`)
 - Runs on `Task.Run` with a per-run `CancellationTokenSource`.
-- Owns graph traversal, loop counters, sub-workflow call stacks (`MaxCallDepth = 16`), `ExpressionEvaluator`, retries, timeouts, breakpoints, pause/step gates, run history (`RecentRuns`), and log capture.
+- Owns graph traversal, loop counters, sub-workflow call stacks (`MaxCallDepth = 16`), `ExpressionEvaluator`, retries, timeouts, optional post-action completion polling (capturing lock-free `PreActionBaseline` as `$before` per attempt), breakpoints, pause/step gates, run history (`RecentRuns`), and log capture.
 - Never touches Dalamud services, ImGui, or `FFXIVClientStructs` directly.
 
 ### 2. FFXIV Main Thread (`IFramework.Update`)

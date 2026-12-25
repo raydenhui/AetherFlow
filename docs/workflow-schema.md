@@ -49,6 +49,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 
 ### Optional Metadata Fields
 - **`WorkflowGraph.updatedAtUtc`:** Optional UTC timestamp stamped automatically on save and rename for dashboard sorting.
+- **`WorkflowNode.completion`:** Optional `NodeCompletionConfig` block for post-action verification (`enabled`, `preset`, `presetTarget`, `condition`, `pollIntervalMs`, `timeoutMs`, `stableForMs`, `onTimeout`). Omitted from JSON when `null` for full backward compatibility with schema v1 files.
 - **`WorkflowEdge` visual options:** `routing` (`"bezier"` | `"step"` | `"straight"`), `loopSide` (`"top"` | `"bottom"`), `aboveNodes` (`bool`), `color` (hex CSS color), `label` (wire badge text), and `bend` (`{ x, y }` manual handle point). All visual fields are optional, ignored by `WorkflowRunner`, and omitted from JSON when `null` for full backward compatibility with schema v1 files.
 
 ### Validation Rules (`WorkflowValidator`)
@@ -56,15 +57,21 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 - `id` must match `^[a-zA-Z0-9_-]{1,64}$` (enforced by `WorkflowValidator` and `WorkflowRepository` to prevent path traversal).
 - Every workflow must have **exactly one** `core.start` node.
 - Node IDs and edge IDs must be unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
-- Expression syntax, `{{ ... }}` templates, loop/delay bounds, regex patterns, and static sub-workflow cycles are checked before execution.
-- `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
+- Expression syntax, `{{ ... }}` templates, loop/delay bounds, completion condition syntax/bounds/presets, regex patterns, and static sub-workflow cycles are checked before execution.
+- `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, completion timeouts that meet or exceed node timeout (`COMPLETION_EXCEEDS_NODE_TIMEOUT`), and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
 - Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
 
-### Resilience & Error Routing
+### Resilience, Post-Action Completion & Error Routing
 Every node inherits a `resilience` block handled uniformly by `WorkflowRunner`:
 - `timeoutMs` (`0` disables timeout): cancels the node attempt via a linked `CancellationTokenSource` and yields error code `TIMEOUT`.
 - `maxRetries` and `retryDelayMs`: retries faulted or timed-out attempts off-thread before failing the node.
 - **`exec.error` port:** If a node faults after retries and has an outgoing `exec.error` edge, `WorkflowRunner` sets `vars.lastErrorCode` and `vars.lastErrorMessage` and transfers control to the recovery branch instead of aborting the workflow.
+
+Nodes where `NodeDefinition.supportsCompletionCondition` is `true` (all 8 `game.*` nodes and future `pack.*` / `ext.*` extension nodes) also support an optional `completion` block executed off-thread by `WorkflowRunner` (and `TestSingleNodeAsync`) right after the node action returns `Next`:
+- **Pre-action baseline (`$before`):** Before each attempt starts, `WorkflowRunner` captures a lock-free `PreActionBaseline` from `IGameGateway.LatestSnapshot` exposing `$before.leveAllowances`, `$before.acceptedLeves`, `$before.gil`, `$before.territoryId`, `$before.isOccupied`, `$before.targetDataId`, and `$before.visibleAddons`. Retries capture a fresh baseline per attempt.
+- **Presets & custom expressions:** `custom` evaluates `condition`; built-in presets resolve to `addonClosed` (`!ui.addonVisible("<target>")`), `addonOpened` (`ui.addonVisible("<target>")`), `notOccupied` (`!character.isOccupied`), `levesDecreased` (`leves.allowances < $before.leveAllowances`), `acceptedLevesChanged` (`leves.accepted != $before.acceptedLeves`), and `gilChanged` (`character.gil != $before.gil`).
+- **Polling, stability, and timeout:** Polls off-thread every `pollIntervalMs` (clamped `20..5000` ms) under a linked timeout (`min(completion.timeoutMs, remainingNodeTimeout)`, where `timeoutMs: 0` shares the remaining outer timeout). `stableForMs > 0` requires the condition to stay true continuously and resets if it flickers false.
+- **Timeout mode & telemetry:** `onTimeout: "fault"` returns `COMPLETION_TIMEOUT` (feeding retries and `exec.error`). `onTimeout: "continue"` logs a warning and continues on `exec.out` with `_completionTimedOut = true`. Completion runs record `_completionWaitMs` and `_completionPolls` in node outputs. Expression syntax/runtime errors fast-fail with `EXPRESSION_ERROR` without burning retries.
 
 ## Expression Language (`ExpressionEvaluator` & `ExpressionCatalog`)
 
@@ -72,7 +79,7 @@ Expressions run completely off-thread using a pure-C# Pratt parser with shared `
 
 - **Field interpolation:** Any string parameter containing `{{ expr }}` is rendered as a template. If the entire parameter is a single `{{ expr }}` block (for example `"{{ vars.npcDataId }}"`), `ResolveValueAsync` preserves the typed `WorkflowValue` (`int`, `bool`, `double`, `string`).
 - **3-tier root precedence:**
-  1. **Explicit workflow roots:** `vars` / `$vars`, `nodes` / `$nodes`, and reserved future roots (`$node`, `$json`, `$prev`, `$item`, `$index`, `$trigger`, `$before`).
+  1. **Explicit workflow roots:** `vars` / `$vars`, `nodes` / `$nodes`, `$before` (pre-action baseline during completion evaluation), and reserved future roots (`$node`, `$json`, `$prev`, `$item`, `$index`, `$trigger`).
   2. **Reserved Game State namespaces (case-insensitive):** `character`, `world`, `target`, `inventory`, `leves`, `ui`, `crafting`, `ext`. If a workflow variable shares a namespace name, `WorkflowValidator` emits `SHADOWS_RESERVED_NAMESPACE` and authors can reference it unambiguously via `vars.<name>`.
   3. **Bare variable fallback:** Any other single identifier resolves against `ctx.Variables`.
 - **Zero-arg call tolerance:** Zero-arg namespaced properties (for example `character.gil` or `world.territoryId`) accept empty parentheses (`character.gil()`) as well as property access, while passing arguments (`character.gil(1)`) throws `ExpressionException`.
@@ -103,7 +110,7 @@ All 20 legacy flat functions remain permanently supported as first-class aliases
 
 ## Built-In MVP Node Catalog (17 Nodes)
 
-All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode.
+All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode. All 8 `game.*` nodes set `supportsCompletionCondition: true`, clamp `settleMs` up to `10000 ms`, and ship safer real-game settle defaults (`400–600 ms`) while honoring explicit `settleMs` values saved in existing v1 workflows.
 
 | Category | Type ID | Exec Outputs | Summary |
 | :--- | :--- | :--- | :--- |
@@ -116,11 +123,11 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by ID with isolated variables, optional input/output bindings, and call-depth protection. |
 | **State & Data** | `core.setVariable` | `exec.out`, `exec.error` | Evaluates an expression and writes `vars.<name>`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
-| **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles. |
-| | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip. |
-| | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by regex match or `fallbackIndex`. |
-| | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard; tolerates `YesAlready`. |
-| | `game.closeAddons` | `exec.out` | Closes all open NPC/UI windows (or specific comma-separated addons), catching nested parent menus like `GuildLeve` returning to `SelectString`. |
-| **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by ID or title. |
-| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items in `Request` addon via `AgentNpcTrade` and settles. |
-| | `game.completeTurnIn` | `exec.out`, `exec.error` | Waits for `JournalResult` or `JournalAccept` and clicks Complete, Accept, or Decline. |
+| **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles (default `450 ms`). |
+| | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip (default `400 ms`). |
+| | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by regex match or `fallbackIndex` (default `450 ms`). |
+| | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard and `waitForOpenMs` poll; tolerates `YesAlready` (default `450 ms`). |
+| | `game.closeAddons` | `exec.out` | Closes all open NPC/UI windows (or specific comma-separated addons), catching nested parent menus like `GuildLeve` returning to `SelectString` (default `550 ms`). |
+| **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by ID or title (default `550 ms`). |
+| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items in `Request` addon via `AgentNpcTrade` and settles (default `600 ms`). |
+| | `game.completeTurnIn` | `exec.out`, `exec.error` | Waits for `JournalResult` or `JournalAccept` and clicks Complete, Accept, or Decline (default `600 ms`). |
