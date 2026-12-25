@@ -129,7 +129,7 @@ public sealed class Plugin : IDalamudPlugin
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af mini, /af stop, /af web"
+            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af mini, /af stop, /af web, /af dryrun [id]"
         };
         CommandManager.AddHandler(PrimaryCommand, cmdInfo);
         CommandManager.AddHandler(AliasCommand, cmdInfo);
@@ -169,7 +169,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnCommand(string command, string args)
     {
-        var trimmed = args.Trim().ToLowerInvariant();
+        var raw = args.Trim();
+        var trimmed = raw.ToLowerInvariant();
         if (trimmed == "stop")
         {
             _runner.Stop("Stopped via /af stop");
@@ -179,6 +180,32 @@ public sealed class Plugin : IDalamudPlugin
         if (trimmed == "mini")
         {
             _miniHudWindow.ToggleManual();
+            return;
+        }
+
+        if (trimmed == "dryrun" || trimmed.StartsWith("dryrun ", StringComparison.Ordinal))
+        {
+            var requestedId = raw.Length > 6 ? raw[6..].Trim() : _config.SelectedWorkflowId;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var wf = !string.IsNullOrWhiteSpace(requestedId)
+                        ? _repository.Get(requestedId)
+                        : _repository.ListAll().FirstOrDefault();
+                    if (wf is null)
+                    {
+                        _log.Warning($"Dry-run workflow '{requestedId ?? "(none)"}' was not found.", "Command");
+                        return;
+                    }
+                    _webBridge.WatchWorkflow(wf);
+                    _ = _runner.StartAsync(wf, new RunStartOptions(DryRun: true, TriggerSource: "dry-run"));
+                }
+                catch (Exception ex)
+                {
+                    _log.Warning(ex, "Failed to start dry-run workflow via /af dryrun.", "Command");
+                }
+            });
             return;
         }
 

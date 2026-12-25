@@ -820,12 +820,19 @@ public sealed partial class RunnerHudWindow
                 ImGui.SameLine(0f, 4f);
             }
 
+            if (node.Disabled)
+            {
+                ImGui.TextColored(UiTheme.MutedTextColor, "[MUTED]");
+                ImGui.SameLine(0f, 4f);
+            }
+
             var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
                 ? cachedTitle
                 : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
             var bpTag = hasBp ? " [BP]" : string.Empty;
+            var dimRow = row.IsUnreachable || node.Disabled;
 
-            if (row.IsUnreachable)
+            if (dimRow)
                 ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.UnreachableMutedColor);
 
             if (ImGui.Selectable($"{row.FlowIndex}. {displayTitle}{bpTag}###nodeRow", isSelected))
@@ -835,7 +842,7 @@ public sealed partial class RunnerHudWindow
                 _ghostConfigError = null;
             }
 
-            if (row.IsUnreachable)
+            if (dimRow)
                 ImGui.PopStyleColor();
             if (isSelected)
                 ImGui.PopStyleColor();
@@ -903,7 +910,9 @@ public sealed partial class RunnerHudWindow
             var hasSchema = _registry.TryGet(node.Type, out var handler);
             var def = hasSchema ? handler!.Definition : null;
             var isSelected = string.Equals(_editingSelectedNodeId, node.Id, StringComparison.Ordinal);
-            var accent = UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
+            var accent = node.Disabled
+                ? UiTheme.UnreachableMutedColor
+                : UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
             var outCount = _cachedOutEdgeCounts.TryGetValue(node.Id, out var c) ? c : 0;
             var hasBp = bps.Contains(node.Id);
             var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
@@ -916,16 +925,26 @@ public sealed partial class RunnerHudWindow
             UiTheme.DrawStatusDot(isActiveNode ? UiTheme.ActiveGreenColor : accent, 4f);
             ImGui.SameLine(0f, 4f);
 
+            if (node.Disabled)
+            {
+                ImGui.TextColored(UiTheme.MutedTextColor, "[MUTED]");
+                ImGui.SameLine(0f, 4f);
+            }
+
             var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
                 ? cachedTitle
                 : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
             var bpTag = hasBp ? " [BP]" : string.Empty;
+            if (node.Disabled)
+                ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.UnreachableMutedColor);
             if (ImGui.Selectable($"{i + 1}. {displayTitle}{bpTag}###nodeRow", isSelected))
             {
                 _editingSelectedNodeId = node.Id;
                 _ghostConfigLoadedNodeId = null;
                 _ghostConfigError = null;
             }
+            if (node.Disabled)
+                ImGui.PopStyleColor();
 
             if (isSelected)
                 ImGui.PopStyleColor();
@@ -995,6 +1014,7 @@ public sealed partial class RunnerHudWindow
         // Card 1: Node Identity & Debug
         UiTheme.DrawCard(IconFont, "nodeIdentityCard", $"Node: {node.Label ?? def?.DisplayName ?? node.Type} ({node.Id})", () =>
         {
+            var isStart = string.Equals(node.Type, "core.start", StringComparison.Ordinal);
             var label = node.Label ?? string.Empty;
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("Title");
@@ -1011,7 +1031,39 @@ public sealed partial class RunnerHudWindow
             if (!string.IsNullOrWhiteSpace(def?.Description))
                 ImGui.TextWrapped(def.Description);
 
-            var bps = _runner.LatestSnapshot.Breakpoints;
+            var activeRun = _runner.LatestSnapshot;
+            var isRunning = activeRun.Status is RunStatus.Running or RunStatus.Paused;
+            ImGui.BeginDisabled(isRunning);
+            if (UiTheme.DrawAccentButton("Run From Here###inspRunFromHere"))
+            {
+                var cached = Volatile.Read(ref _cachedWorkflows);
+                var seeded = BuildSeededNodeOutputs(wf, activeRun);
+                TryStartSelectedWorkflow(wf, cached, dryRun: false, startFromNodeId: node.Id, seededNodeOutputs: seeded);
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip("Start live execution directly from this node, seeding outputs from previous pins.");
+
+            ImGui.SameLine();
+            if (ImGui.Button("Dry Run From Here###inspDryRunFromHere"))
+            {
+                var cached = Volatile.Read(ref _cachedWorkflows);
+                var seeded = BuildSeededNodeOutputs(wf, activeRun);
+                TryStartSelectedWorkflow(wf, cached, dryRun: true, startFromNodeId: node.Id, seededNodeOutputs: seeded);
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip("Simulate execution starting from this node without clicking live FFXIV UI.");
+            ImGui.EndDisabled();
+
+            ImGui.Spacing();
+
+            if (!isStart)
+            {
+                var disabled = node.Disabled;
+                if (ImGui.Checkbox("Disable (Bypass) — skip this node during execution###inspDisabled", ref disabled))
+                    SetEditingWorkflow(WorkflowGraphEditor.SetNodeDisabled(_editingWorkflow!, node.Id, disabled));
+            }
+
+            var bps = activeRun.Breakpoints;
             var hasBp = bps.Contains(node.Id);
             if (ImGui.Checkbox("Pause on Breakpoint before executing this node###inspBp", ref hasBp))
             {
@@ -2565,5 +2617,28 @@ public sealed partial class RunnerHudWindow
                 PostUi(() => SetFeedback($"Test Node failed: {ex.Message}", isError: true));
             }
         });
+    }
+
+    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? BuildSeededNodeOutputs(
+        WorkflowGraph wf,
+        RunSnapshot latestRun)
+    {
+        var seeded = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+        if (string.Equals(latestRun.WorkflowId, wf.Id, StringComparison.Ordinal))
+        {
+            foreach (var (nid, pin) in latestRun.NodePins)
+            {
+                if (pin.Outputs is { Count: > 0 })
+                    seeded[nid] = pin.Outputs;
+            }
+        }
+
+        foreach (var (nid, pin) in _editorTestPins)
+        {
+            if (pin.Outputs is { Count: > 0 })
+                seeded[nid] = pin.Outputs;
+        }
+
+        return seeded.Count > 0 ? seeded : null;
     }
 }

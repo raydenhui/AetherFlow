@@ -79,6 +79,11 @@ public sealed partial class RunnerHudWindow
                 ImGui.BeginDisabled(selected is null);
                 if (UiTheme.DrawSuccessButton("Run Workflow###runnerRun") && selected is not null)
                     TryStartSelectedWorkflow(selected, workflows);
+                ImGui.SameLine();
+                if (UiTheme.DrawAccentButton("Dry Run###runnerDryRun") && selected is not null)
+                    TryStartSelectedWorkflow(selected, workflows, dryRun: true);
+                if (ImGui.IsItemHovered())
+                    UiTheme.DrawWrappedTooltip("Simulate workflow logic without clicking live FFXIV UI (read-only game state still evaluates).");
                 ImGui.EndDisabled();
             }
             else
@@ -156,6 +161,11 @@ public sealed partial class RunnerHudWindow
         UiTheme.DrawCard(IconFont, "runnerStatusCard", "Execution Telemetry", () =>
         {
             UiTheme.DrawStatusPill(StatusColor(snap.Status), $"Status: {snap.Status}");
+            if (snap.IsDryRun)
+            {
+                ImGui.SameLine(0f, 14f);
+                UiTheme.DrawStatusPill(UiTheme.WarningColor, "DRY RUN");
+            }
             ImGui.SameLine(0f, 18f);
             ImGui.TextUnformatted($"Steps: {snap.StepsExecuted}");
             if (!string.IsNullOrEmpty(snap.ActiveNodeId))
@@ -1156,7 +1166,12 @@ public sealed partial class RunnerHudWindow
         }, FontAwesomeIcon.History);
     }
 
-    private void TryStartSelectedWorkflow(WorkflowGraph selected, IReadOnlyList<WorkflowGraph> cachedWorkflows)
+    private void TryStartSelectedWorkflow(
+        WorkflowGraph selected,
+        IReadOnlyList<WorkflowGraph> cachedWorkflows,
+        bool dryRun = false,
+        string? startFromNodeId = null,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededNodeOutputs = null)
     {
         _lastValidationErrors.Clear();
 
@@ -1182,7 +1197,12 @@ public sealed partial class RunnerHudWindow
                 WatchWorkflowAsync(selected);
 
             var overrides = BuildVariableOverrides(selected);
-            _ = _runner.StartAsync(selected, overrides);
+            var options = new RunStartOptions(
+                StartPaused: false,
+                StartFromNodeId: startFromNodeId,
+                DryRun: dryRun,
+                SeededNodeOutputs: seededNodeOutputs);
+            _ = _runner.StartAsync(selected, options, overrides);
         }
         catch (Exception ex)
         {
