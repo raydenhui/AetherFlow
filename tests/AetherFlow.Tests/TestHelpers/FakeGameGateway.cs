@@ -219,4 +219,81 @@ internal sealed class FakeGameGateway : IGameGateway
 
     public Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct)
         => Task.FromResult<IReadOnlyList<string>>(_readyAddons.ToArray());
+
+    public IReadOnlyList<uint> LastPinnedItemIds { get; private set; } = [];
+    public IReadOnlyList<uint> LastAutoDiscoveredItemIds { get; private set; } = [];
+    public int SetWatchedItemsCalls { get; private set; }
+    public List<ItemSearchEntry> SearchCatalog { get; } =
+    [
+        new(36116, "Tsai tou Vounou", 24001, true),
+        new(36117, "Carrot Nibbles", 24002, true),
+        new(2, "Fire Shard", 20001, false),
+        new(3, "Ice Shard", 20002, false),
+        new(19904, "Commanding Craftsman's Syrup", 24003, true)
+    ];
+
+    public void SetWatchedItemIds(IReadOnlyCollection<uint> pinnedIds, IReadOnlyCollection<uint> autoDiscoveredIds)
+    {
+        SetWatchedItemsCalls++;
+        LastPinnedItemIds = pinnedIds.ToArray();
+        LastAutoDiscoveredItemIds = autoDiscoveredIds.ToArray();
+
+        var watchList = AetherFlow.Core.Model.WorkflowItemExtractor.BuildWatchList(pinnedIds, autoDiscoveredIds);
+        var snapshots = new List<WatchedItemSnapshot>(watchList.Count);
+        foreach (var entry in watchList)
+        {
+            var nq = _items.TryGetValue((entry.ItemId, false), out var n) ? n : 0;
+            var hq = _items.TryGetValue((entry.ItemId, true), out var h) ? h : 0;
+            var match = SearchCatalog.FirstOrDefault(e => e.ItemId == entry.ItemId);
+            var name = match?.Name ?? $"Item #{entry.ItemId}";
+            snapshots.Add(new WatchedItemSnapshot(
+                entry.ItemId,
+                name,
+                nq,
+                hq,
+                nq + hq,
+                entry.IsPinned,
+                entry.IsAutoDiscovered));
+        }
+
+        LatestSnapshot = LatestSnapshot with { WatchedItems = snapshots };
+    }
+
+    public Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var q = (query ?? string.Empty).Trim();
+        var cap = Math.Clamp(limit, 1, 100);
+        if (q.Length == 0)
+            return Task.FromResult<IReadOnlyList<ItemSearchEntry>>(SearchCatalog.Take(cap).ToArray());
+
+        var results = new List<ItemSearchEntry>();
+        if (uint.TryParse(q, out var exactId))
+        {
+            var normId = AetherFlow.Core.Model.WorkflowItemExtractor.NormalizeItemId(exactId);
+            foreach (var entry in SearchCatalog)
+            {
+                if (entry.ItemId == normId)
+                {
+                    results.Add(entry);
+                    break;
+                }
+            }
+        }
+
+        foreach (var entry in SearchCatalog)
+        {
+            if (results.Count >= cap)
+                break;
+            if (results.Any(e => e.ItemId == entry.ItemId))
+                continue;
+            if (entry.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                entry.ItemId.ToString().Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(entry);
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<ItemSearchEntry>>(results);
+    }
 }

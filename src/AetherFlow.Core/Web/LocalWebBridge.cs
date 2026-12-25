@@ -41,6 +41,9 @@ public sealed class LocalWebBridge : IDisposable
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
+    private readonly object _watchLock = new();
+    private IReadOnlyList<uint> _autoDiscoveredItemIds = [];
+    private IReadOnlyList<uint> _lastSyncedPinnedItemIds = [];
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -71,6 +74,10 @@ public sealed class LocalWebBridge : IDisposable
         _repository.Changed += OnRepositoryChanged;
         _settings.SettingsChanged += OnSettingsChanged;
         _expressionCatalog.CatalogChanged += OnExpressionCatalogChanged;
+
+        var initialPinned = _settings.GetSettings().WatchedItemIds;
+        if (initialPinned.Count > 0)
+            SyncWatchedItemsToGateway(initialPinned);
     }
 
     public string SessionToken { get; }
@@ -501,6 +508,9 @@ public sealed class LocalWebBridge : IDisposable
                 "capture.targetNpc" => await _game.CaptureTargetNpcAsync(ct).ConfigureAwait(false),
                 "capture.openAddons" => await _game.CaptureOpenAddonsAsync(ct).ConfigureAwait(false),
                 "game.status" => _game.LatestSnapshot,
+                "game.searchItems" => await SearchItemsAsync(req.Params, ct).ConfigureAwait(false),
+                "game.setWatchedItems" => SetWatchedItems(req.Params),
+                "game.watchWorkflow" => WatchWorkflowRpc(req.Params),
                 "settings.get" => _settings.GetSettings(),
                 "settings.update" => UpdateSettings(req.Params),
                 "settings.reset" => _settings.ResetSettings(),
@@ -639,6 +649,7 @@ public sealed class LocalWebBridge : IDisposable
         }
 
         var startPaused = GetOptionalBool(p, "startPaused") ?? false;
+        WatchWorkflow(wf);
         _ = _runner.StartAsync(wf, overrides, startPaused);
         return new { started = true, startPaused };
     }
@@ -687,6 +698,115 @@ public sealed class LocalWebBridge : IDisposable
             ?? throw new InvalidOperationException("Invalid settings payload.");
 
         return _settings.UpdateSettings(update);
+    }
+
+    /// <summary>
+    /// Updates the auto-discovered watched inventory IDs from the given workflow (or clears them when null)
+    /// and merges them with the current persisted pinned item IDs on the gateway.
+    /// </summary>
+    public IReadOnlyList<uint> WatchWorkflow(WorkflowGraph? workflow)
+    {
+        var autoIds = WorkflowItemExtractor.ExtractItemIds(workflow, _registry);
+        lock (_watchLock)
+        {
+            _autoDiscoveredItemIds = autoIds;
+            var pinnedIds = _settings.GetSettings().WatchedItemIds;
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, autoIds);
+        }
+
+        return autoIds;
+    }
+
+    private async Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(JsonElement? p, CancellationToken ct)
+    {
+        var query = GetOptionalString(p, "query") ?? string.Empty;
+        var limit = Math.Clamp(GetOptionalInt(p, "limit") ?? 25, 1, 100);
+        return await _game.SearchItemsAsync(query, limit, ct).ConfigureAwait(false);
+    }
+
+    private object SetWatchedItems(JsonElement? p)
+    {
+        if (p is not { ValueKind: JsonValueKind.Object } obj ||
+            !obj.TryGetProperty("pinnedItemIds", out var arr) ||
+            arr.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException("Missing 'pinnedItemIds' array.");
+        }
+
+        var rawIds = new List<uint>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var num))
+            {
+                var norm = WorkflowItemExtractor.NormalizeItemId(num);
+                if (norm != 0) rawIds.Add(norm);
+            }
+            else if (el.ValueKind == JsonValueKind.String &&
+                     long.TryParse(el.GetString()?.Trim(), out var parsed))
+            {
+                var norm = WorkflowItemExtractor.NormalizeItemId(parsed);
+                if (norm != 0) rawIds.Add(norm);
+            }
+        }
+
+        var updated = _settings.UpdateSettings(new PluginSettingsUpdate
+        {
+            WatchedItemIds = WorkflowItemExtractor.NormalizeItemIds(rawIds, PluginSettingsSnapshot.MaxWatchedItems)
+        });
+        return new { pinnedItemIds = updated.WatchedItemIds };
+    }
+
+    private object WatchWorkflowRpc(JsonElement? p)
+    {
+        WorkflowGraph? wf = null;
+        if (p is { ValueKind: JsonValueKind.Object } obj)
+        {
+            if (obj.TryGetProperty("workflow", out var wfEl))
+            {
+                if (wfEl.ValueKind != JsonValueKind.Null)
+                {
+                    wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options)
+                         ?? throw new InvalidOperationException("Invalid workflow payload.");
+                }
+            }
+            else if (obj.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+            {
+                var id = idEl.GetString();
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    wf = _repository.Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
+                }
+            }
+        }
+
+        var autoIds = WatchWorkflow(wf);
+        return new
+        {
+            autoDiscoveredItemIds = autoIds,
+            pinnedItemIds = _settings.GetSettings().WatchedItemIds
+        };
+    }
+
+    private void SyncWatchedItemsToGateway(IReadOnlyList<uint> pinnedIds)
+    {
+        lock (_watchLock)
+        {
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, _autoDiscoveredItemIds);
+        }
+    }
+
+    private void SyncWatchedItemsIfPinnedChanged(IReadOnlyList<uint> pinnedIds)
+    {
+        lock (_watchLock)
+        {
+            if (_lastSyncedPinnedItemIds.SequenceEqual(pinnedIds))
+                return;
+
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, _autoDiscoveredItemIds);
+        }
     }
 
     private object SetBreakpoints(JsonElement? p)
@@ -738,6 +858,18 @@ public sealed class LocalWebBridge : IDisposable
         return null;
     }
 
+    private static int? GetOptionalInt(JsonElement? p, string name)
+    {
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty(name, out var prop) &&
+            prop.ValueKind == JsonValueKind.Number &&
+            prop.TryGetInt32(out var val))
+        {
+            return val;
+        }
+        return null;
+    }
+
     private void OnSnapshotChanged(RunSnapshot snapshot) => Broadcast(new ServerPushEvent("run.state", snapshot));
 
     private void OnLogAdded(RunLogEntry entry) => Broadcast(new ServerPushEvent("run.log", entry));
@@ -755,7 +887,10 @@ public sealed class LocalWebBridge : IDisposable
         }));
 
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
-        => Broadcast(new ServerPushEvent("settings.changed", snapshot));
+    {
+        SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
+        Broadcast(new ServerPushEvent("settings.changed", snapshot));
+    }
 
     public void BroadcastGameStatus(GameStateSnapshot snapshot) => Broadcast(new ServerPushEvent("game.status", snapshot));
 

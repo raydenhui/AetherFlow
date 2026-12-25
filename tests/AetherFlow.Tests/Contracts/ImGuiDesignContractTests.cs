@@ -210,6 +210,8 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ImGui.InputTextWithHint(\"##gsFilter\"", src, StringComparison.Ordinal);
         Assert.Contains("ImGui.CollapsingHeader(", src, StringComparison.Ordinal);
         Assert.Contains("UiTheme.CategoryHeaderBg", src, StringComparison.Ordinal);
+        Assert.Contains("DrawWatchedInventoryPinBar", src, StringComparison.Ordinal);
+        Assert.Contains("DrawWatchedInventoryTable", src, StringComparison.Ordinal);
     }
 
     [Fact]

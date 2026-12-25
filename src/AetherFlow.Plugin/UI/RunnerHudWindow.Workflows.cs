@@ -71,6 +71,7 @@ public sealed partial class RunnerHudWindow
         {
             _editingWorkflow = next;
             _editingVersion++;
+            WatchWorkflowAsync(next);
         }
     }
 
@@ -89,6 +90,7 @@ public sealed partial class RunnerHudWindow
         _editorTestPins.Clear();
         _overviewJsonBuffer = _editingOriginalJson;
         _overviewJsonDirty = false;
+        WatchWorkflowAsync(cloned);
     }
 
     private void OnEditorObservedRepositoryChange(WorkflowRepositoryChangedEventArgs args)

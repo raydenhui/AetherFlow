@@ -99,6 +99,237 @@ public sealed class ExpressionEvaluator
         }
     }
 
+    internal static bool TryExtractSingleTemplateExpression(string? template, out string innerExpression)
+    {
+        innerExpression = string.Empty;
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
+            return false;
+
+        List<TemplateSegment> segments;
+        try
+        {
+            segments = ScanTemplate(template);
+        }
+        catch (ExpressionException)
+        {
+            return false;
+        }
+
+        string? single = null;
+        var exprCount = 0;
+        foreach (var seg in segments)
+        {
+            if (seg.IsExpression)
+            {
+                exprCount++;
+                single = seg.Text;
+            }
+            else if (seg.IsEscapedOpen || !string.IsNullOrWhiteSpace(seg.Text))
+            {
+                return false;
+            }
+        }
+
+        if (exprCount == 1 && !string.IsNullOrWhiteSpace(single))
+        {
+            innerExpression = single;
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool TryResolveStaticItemId(
+        string? expression,
+        IReadOnlyDictionary<string, WorkflowVariable>? variables,
+        out long itemId)
+    {
+        itemId = 0;
+        if (string.IsNullOrWhiteSpace(expression))
+            return false;
+
+        try
+        {
+            var ast = new Parser(expression).Parse();
+            return TryResolveStaticInt(ast, variables, out itemId);
+        }
+        catch (ExpressionException)
+        {
+            return false;
+        }
+    }
+
+    internal static void ExtractInventoryItemIds(
+        string? expression,
+        IReadOnlyDictionary<string, WorkflowVariable>? variables,
+        Action<long> onItemId)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return;
+
+        try
+        {
+            var ast = new Parser(expression).Parse();
+            WalkForInventoryCalls(ast, variables, onItemId);
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft expressions during live editing auto-discovery.
+        }
+    }
+
+    internal static void ExtractInventoryItemIdsFromTemplate(
+        string? template,
+        IReadOnlyDictionary<string, WorkflowVariable>? variables,
+        Action<long> onItemId)
+    {
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
+            return;
+
+        try
+        {
+            var segments = ScanTemplate(template);
+            foreach (var seg in segments)
+            {
+                if (seg.IsExpression)
+                    ExtractInventoryItemIds(seg.Text, variables, onItemId);
+            }
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft templates during live editing auto-discovery.
+        }
+    }
+
+    private static void WalkForInventoryCalls(
+        ExprNode node,
+        IReadOnlyDictionary<string, WorkflowVariable>? variables,
+        Action<long> onItemId)
+    {
+        switch (node)
+        {
+            case InvokeExpr invoke:
+                if (TryExtractDottedName(invoke.Target, out var segs) && IsInventoryCall(segs) && invoke.Args.Count >= 1)
+                {
+                    if (TryResolveStaticInt(invoke.Args[0], variables, out var id))
+                        onItemId(id);
+                }
+
+                WalkForInventoryCalls(invoke.Target, variables, onItemId);
+                for (var i = 0; i < invoke.Args.Count; i++)
+                    WalkForInventoryCalls(invoke.Args[i], variables, onItemId);
+                break;
+
+            case UnaryExpr unary:
+                WalkForInventoryCalls(unary.Operand, variables, onItemId);
+                break;
+
+            case BinaryExpr binary:
+                WalkForInventoryCalls(binary.Left, variables, onItemId);
+                WalkForInventoryCalls(binary.Right, variables, onItemId);
+                break;
+
+            case MemberExpr member:
+                WalkForInventoryCalls(member.Target, variables, onItemId);
+                break;
+
+            case IndexExpr idx:
+                WalkForInventoryCalls(idx.Target, variables, onItemId);
+                WalkForInventoryCalls(idx.Index, variables, onItemId);
+                break;
+        }
+    }
+
+    private static bool IsInventoryCall(IReadOnlyList<string> segments)
+    {
+        if (segments.Count == 1)
+            return string.Equals(segments[0], "itemCount", StringComparison.OrdinalIgnoreCase);
+
+        if (segments.Count == 2 && string.Equals(segments[0], "inventory", StringComparison.OrdinalIgnoreCase))
+        {
+            return segments[1].ToLowerInvariant() is "count" or "nq" or "hq" or "has";
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveStaticInt(
+        ExprNode node,
+        IReadOnlyDictionary<string, WorkflowVariable>? variables,
+        out long value)
+    {
+        value = 0;
+        switch (node)
+        {
+            case LiteralExpr lit:
+                return TryExtractStaticIntFromValue(lit.Value, out value);
+
+            case UnaryExpr unary when unary.Op == TokenKind.Plus:
+                return TryResolveStaticInt(unary.Operand, variables, out value);
+
+            case IdentifierExpr or MemberExpr or IndexExpr:
+                if (variables is null)
+                    return false;
+
+                var (root, steps) = UnwindAccessChain(node);
+                if (root is not IdentifierExpr id)
+                    return false;
+
+                if (steps.Count == 1 &&
+                    (string.Equals(id.Name, "vars", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(id.Name, "$vars", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var key = steps[0].PropertyName;
+                    if (key is null && steps[0].IndexExpr is LiteralExpr { Value.Kind: WorkflowValueKind.String } keyLit)
+                        key = keyLit.Value.StringValue;
+
+                    if (key is not null && variables.TryGetValue(key, out var varDef))
+                        return TryExtractStaticIntFromValue(varDef.Default, out value);
+                    return false;
+                }
+
+                if (steps.Count == 0 &&
+                    !ExpressionCatalog.IsExplicitWorkflowRoot(id.Name) &&
+                    !ExpressionCatalog.IsReservedNamespace(id.Name) &&
+                    variables.TryGetValue(id.Name, out var bareDef))
+                {
+                    return TryExtractStaticIntFromValue(bareDef.Default, out value);
+                }
+
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryExtractStaticIntFromValue(WorkflowValue val, out long result)
+    {
+        result = 0;
+        switch (val.Kind)
+        {
+            case WorkflowValueKind.Int:
+                result = val.IntValue;
+                return true;
+
+            case WorkflowValueKind.Double:
+                if (double.IsFinite(val.DoubleValue) &&
+                    Math.Abs(val.DoubleValue - Math.Truncate(val.DoubleValue)) < 1e-9)
+                {
+                    result = (long)val.DoubleValue;
+                    return true;
+                }
+                return false;
+
+            case WorkflowValueKind.String:
+                return !string.IsNullOrWhiteSpace(val.StringValue) &&
+                       long.TryParse(val.StringValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
+
+            default:
+                return false;
+        }
+    }
+
     public async ValueTask<WorkflowValue> EvaluateAsync(string expression, ExpressionContext ctx, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(expression))
@@ -434,6 +665,8 @@ public sealed class ExpressionEvaluator
 
     private sealed class LiteralExpr(WorkflowValue value) : ExprNode
     {
+        public WorkflowValue Value => value;
+
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct) => ValueTask.FromResult(value);
     }
 
@@ -866,6 +1099,9 @@ public sealed class ExpressionEvaluator
 
     private sealed class UnaryExpr(TokenKind op, ExprNode operand) : ExprNode
     {
+        public TokenKind Op => op;
+        public ExprNode Operand => operand;
+
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
             var val = await operand.EvalAsync(ctx, ct).ConfigureAwait(false);
@@ -887,6 +1123,9 @@ public sealed class ExpressionEvaluator
 
     private sealed class BinaryExpr(TokenKind op, ExprNode left, ExprNode right) : ExprNode
     {
+        public ExprNode Left => left;
+        public ExprNode Right => right;
+
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
             if (op == TokenKind.AndAnd)
@@ -1033,6 +1272,9 @@ public sealed class ExpressionEvaluator
 
     private sealed class InvokeExpr(ExprNode target, IReadOnlyList<ExprNode> args) : ExprNode
     {
+        public ExprNode Target => target;
+        public IReadOnlyList<ExprNode> Args => args;
+
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
             if (!TryExtractDottedName(target, out var segments))

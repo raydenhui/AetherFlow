@@ -23,6 +23,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] public static IGameGui GameGui { get; private set; } = null!;
     [PluginService] public static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
     [PluginService] public static IKeyState KeyState { get; private set; } = null!;
+    [PluginService] public static IDataManager DataManager { get; private set; } = null!;
     [PluginService] public static IPluginLog Log { get; private set; } = null!;
 
     private readonly AetherFlowLog _log;
@@ -31,6 +32,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem _windowSystem = new("AetherFlow");
     private readonly BuiltInNodeRegistry _registry;
     private readonly WorkflowRepository _repository;
+    private readonly ItemMetadataCache _itemMetadataCache;
     private readonly ECommonsGameGateway _gateway;
     private readonly WorkflowRunner _runner;
     private readonly GlobalSafetySupervisor _supervisor;
@@ -59,7 +61,8 @@ public sealed class Plugin : IDalamudPlugin
         _repository.EnsureStarterWorkflow();
 
         _registry = new BuiltInNodeRegistry();
-        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle);
+        _itemMetadataCache = new ItemMetadataCache(DataManager);
+        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, _itemMetadataCache);
         _runner = new WorkflowRunner(_registry, _gateway, workflowResolver: _repository);
         _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
         _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
@@ -86,6 +89,7 @@ public sealed class Plugin : IDalamudPlugin
             _runner,
             _webBridge,
             _settingsBridge,
+            _itemMetadataCache,
             PluginInterface.UiBuilder);
         _windowSystem.AddWindow(_hudWindow);
 

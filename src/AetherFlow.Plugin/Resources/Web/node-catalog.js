@@ -790,7 +790,8 @@ export const GAME_STATE_GROUPS = [
       { key: 'invHqHelper', label: 'HQ Count', expr: 'inventory.hq(itemId)', alias: null, copyTemplate: false, staticVal: 'Fn' },
       { key: 'invHasHelper', label: 'Has Quantity', expr: 'inventory.has(itemId, 1, false)', alias: null, copyTemplate: false, staticVal: 'Fn' }
     ],
-    flags: []
+    flags: [],
+    hasWatchedInventory: true
   },
   {
     id: 'leves',

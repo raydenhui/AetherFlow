@@ -152,7 +152,8 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         AutoFitOnOpen = _config.AutoFitOnOpen,
         CanvasWheelMode = _config.CanvasWheelMode,
         LogLevel = _config.LogLevel,
-        SessionLogPath = _sessionLogPath
+        SessionLogPath = _sessionLogPath,
+        WatchedItemIds = _config.WatchedItemIds ?? []
     });
 
     private void ApplyLocked(PluginSettingsSnapshot snap)
@@ -172,6 +173,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.AutoFitOnOpen = snap.AutoFitOnOpen;
         _config.CanvasWheelMode = snap.CanvasWheelMode;
         _config.LogLevel = snap.LogLevel;
+        _config.WatchedItemIds = [.. snap.WatchedItemIds];
     }
 
     private void RaiseChanged(PluginSettingsSnapshot snapshot)

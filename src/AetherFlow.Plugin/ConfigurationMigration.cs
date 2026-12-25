@@ -1,3 +1,5 @@
+using AetherFlow.Core.Model;
+
 namespace AetherFlow.Plugin;
 
 /// <summary>
@@ -98,6 +100,13 @@ public static class ConfigurationMigration
         if (!string.Equals(config.LogLevel, normalizedLogLevel, StringComparison.Ordinal))
         {
             config.LogLevel = normalizedLogLevel;
+            changed = true;
+        }
+
+        var normalizedWatched = WorkflowItemExtractor.NormalizeItemIds(config.WatchedItemIds);
+        if (config.WatchedItemIds is null || !config.WatchedItemIds.SequenceEqual(normalizedWatched))
+        {
+            config.WatchedItemIds = [.. normalizedWatched];
             changed = true;
         }
 

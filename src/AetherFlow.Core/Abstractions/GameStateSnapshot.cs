@@ -41,12 +41,33 @@ public sealed record GameStateSnapshot
     public IReadOnlySet<string> ActiveConditions { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Live counts for watched inventory items (pinned + auto-discovered from active workflow),
+    /// polled at 4 Hz with zero steady-state allocations when counts are unchanged.
+    /// </summary>
+    public IReadOnlyList<WatchedItemSnapshot> WatchedItems { get; init; } = [];
+
+    /// <summary>
     /// Optional extension-provided state keyed by extension namespace and field name (backing ext.&lt;plugin&gt;.&lt;field&gt;).
     /// Omitted from JSON when null so 2 Hz ticks pay zero overhead until extensions register state.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? ExtensionValues { get; init; }
 }
+
+public sealed record WatchedItemSnapshot(
+    uint ItemId,
+    string Name,
+    int NqCount,
+    int HqCount,
+    int TotalCount,
+    bool IsPinned,
+    bool IsAutoDiscovered);
+
+public sealed record ItemSearchEntry(
+    uint ItemId,
+    string Name,
+    uint IconId,
+    bool CanBeHq);
 
 public sealed record CapturedNpcInfo(uint DataId, string Name, float Distance, Vec3 Position);
 
