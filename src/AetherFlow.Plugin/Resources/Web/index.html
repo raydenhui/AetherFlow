@@ -63,6 +63,10 @@
       </nav>
 
       <div class="dash-sidebar-footer">
+        <button id="dash-triggers-armed" class="triggers-armed-btn" type="button" title="Toggle global automatic workflow triggers">
+          <span class="chip-dot"></span>
+          <span id="dash-triggers-armed-label">Triggers: Disarmed</span>
+        </button>
         <div class="bridge-card">
           <div class="bridge-card-top">
             <span>Dalamud Bridge</span>
@@ -253,6 +257,11 @@
         </div>
 
         <button id="btn-save" class="btn btn-primary btn-sm" type="button" title="Save workflow (Ctrl+S)">Save</button>
+        <button id="btn-open-triggers" class="btn btn-ghost btn-sm" type="button" title="Configure automatic triggers for this workflow">Triggers (<span id="btn-triggers-count" class="tabular">0</span>)</button>
+        <button id="btn-triggers-armed" class="triggers-armed-btn" type="button" title="Global master switch for automatic workflow triggers">
+          <span class="chip-dot"></span>
+          <span id="btn-triggers-armed-label">Triggers: Off</span>
+        </button>
       </div>
 
       <div class="topbar-center">
@@ -702,6 +711,33 @@
       </div>
       <div id="expr-ref-list" class="detail-drawer-body"></div>
     </aside>
+  </div>
+
+  <!-- Workflow Triggers Editor Modal -->
+  <div id="triggers-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="triggers-modal-title">
+    <div class="modal" style="max-width:660px;">
+      <div class="modal-head">
+        <h3 id="triggers-modal-title" class="modal-title">Workflow Triggers</h3>
+        <button id="btn-close-triggers" class="icon-btn" type="button" aria-label="Close triggers editor">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:70vh;overflow:auto;">
+        <div class="field-group">
+          <label class="switch-row">
+            <span class="field-label">Enable Automatic Triggers for This Workflow</span>
+            <span class="switch"><input id="trig-wf-enabled" type="checkbox" /><span class="switch-track"></span></span>
+          </label>
+          <div class="field-help">Requires BOTH this switch and global <strong>Triggers Armed</strong> to be enabled. Save the workflow to persist trigger edits.</div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px;">
+          <span class="section-label" style="margin:0;">Configured Triggers</span>
+          <button id="btn-add-trigger" class="btn btn-primary btn-xs" type="button">+ Add Trigger</button>
+        </div>
+        <div id="triggers-list" class="triggers-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-triggers-done" class="btn btn-primary btn-sm" type="button">Done</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>

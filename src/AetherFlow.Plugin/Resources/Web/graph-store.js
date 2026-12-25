@@ -138,7 +138,9 @@ export const DEFAULT_STUDIO_SETTINGS = {
   watchedItemIds: [],
   persistExecutionHistory: true,
   maxExecutionHistoryRecords: 200,
-  maxLogsPerRunRecord: 500
+  maxLogsPerRunRecord: 500,
+  triggersArmed: false,
+  disarmTriggersOnEmergencyStop: true
 };
 
 export const DEFAULT_COMPLETION_CONFIG = {
@@ -483,8 +485,103 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     watchedItemIds,
     persistExecutionHistory: merged.persistExecutionHistory !== undefined ? Boolean(merged.persistExecutionHistory) : Boolean(base.persistExecutionHistory),
     maxExecutionHistoryRecords,
-    maxLogsPerRunRecord
+    maxLogsPerRunRecord,
+    triggersArmed: merged.triggersArmed !== undefined ? Boolean(merged.triggersArmed) : Boolean(base.triggersArmed),
+    disarmTriggersOnEmergencyStop: merged.disarmTriggersOnEmergencyStop !== undefined
+      ? Boolean(merged.disarmTriggersOnEmergencyStop)
+      : Boolean(base.disarmTriggersOnEmergencyStop)
   };
+}
+
+export const VALID_TRIGGER_KINDS = ['gameState', 'interval', 'chat', 'hotkey'];
+export const VALID_CONFLICT_POLICIES = ['skip', 'queueOne', 'preempt'];
+
+/**
+ * Normalize a workflow trigger definition into canonical camelCase JSON form.
+ */
+export function normalizeTrigger(raw = {}, fallbackIndex = 1) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawKind = String(src.kind || 'gameState').trim();
+  const kind = VALID_TRIGGER_KINDS.find((k) => k.toLowerCase() === rawKind.toLowerCase()) || 'gameState';
+  const rawPolicy = String(src.conflictPolicy || 'skip').trim();
+  const conflictPolicy = VALID_CONFLICT_POLICIES.find((p) => p.toLowerCase() === rawPolicy.toLowerCase()) || 'skip';
+  const id = typeof src.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(src.id.trim())
+    ? src.id.trim()
+    : `trig_${fallbackIndex}`;
+
+  const clampInt = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(n)));
+  };
+
+  const out = {
+    id,
+    kind,
+    enabled: src.enabled !== undefined ? Boolean(src.enabled) : true,
+    cooldownMs: clampInt(src.cooldownMs, 500, 3_600_000, 5_000),
+    conflictPolicy
+  };
+
+  if (typeof src.label === 'string' && src.label.trim() !== '') out.label = src.label.trim();
+
+  if (kind === 'gameState') {
+    out.condition = typeof src.condition === 'string' ? src.condition : '';
+    out.pollIntervalMs = clampInt(src.pollIntervalMs, 50, 60_000, 250);
+    out.holdMs = clampInt(src.holdMs, 0, 60_000, 250);
+  } else if (kind === 'interval') {
+    out.intervalMs = clampInt(src.intervalMs, 1000, 86_400_000, 60_000);
+    out.onlyWhenIdle = src.onlyWhenIdle !== undefined ? Boolean(src.onlyWhenIdle) : true;
+    if (typeof src.condition === 'string' && src.condition.trim() !== '') out.condition = src.condition.trim();
+  } else if (kind === 'chat') {
+    out.chatPattern = typeof src.chatPattern === 'string' ? src.chatPattern : '';
+    if (Array.isArray(src.chatTypes) && src.chatTypes.length > 0) {
+      out.chatTypes = src.chatTypes.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (typeof src.senderFilter === 'string' && src.senderFilter.trim() !== '') {
+      out.senderFilter = src.senderFilter.trim();
+    }
+  } else if (kind === 'hotkey') {
+    out.hotkey = typeof src.hotkey === 'string' ? src.hotkey.trim() : '';
+  }
+
+  if (src.variableOverrides && typeof src.variableOverrides === 'object' && !Array.isArray(src.variableOverrides)) {
+    const ov = deepClone(src.variableOverrides);
+    if (Object.keys(ov).length > 0) out.variableOverrides = ov;
+  }
+
+  return out;
+}
+
+/**
+ * Pure client-side validation for hotkey chords matching Core TriggerHotkeyParser rules.
+ */
+export function validateTriggerHotkey(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { ok: false, reserved: false, error: 'Hotkey cannot be empty.' };
+  const parts = text.split('+').map((p) => p.trim()).filter(Boolean);
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let key = null;
+  for (const p of parts) {
+    const u = p.toUpperCase();
+    if (u === 'CTRL' || u === 'CONTROL') ctrl = true;
+    else if (u === 'ALT') alt = true;
+    else if (u === 'SHIFT') shift = true;
+    else if (key !== null) return { ok: false, reserved: false, error: `Multiple keys in '${text}'.` };
+    else key = u;
+  }
+  if (!key) return { ok: false, reserved: false, error: 'Hotkey must include a non-modifier key.' };
+  const isFunc = /^F([1-9]|1[0-2])$/.test(key);
+  const isBack = key === 'BACK' || key === 'BACKSPACE';
+  if (ctrl && shift && !alt && isBack) {
+    return { ok: false, reserved: true, error: 'Ctrl+Shift+Backspace is reserved for Emergency Stop.' };
+  }
+  if (!isFunc && !ctrl && !alt && !shift) {
+    return { ok: false, reserved: false, error: 'Non-function keys require Ctrl, Alt, or Shift.' };
+  }
+  return { ok: true, reserved: false, error: null };
 }
 
 /**
@@ -2874,6 +2971,12 @@ export class GraphStore {
     }
     if (!Array.isArray(cloned.nodes)) cloned.nodes = [];
     if (!Array.isArray(cloned.edges)) cloned.edges = [];
+    cloned.triggersEnabled = Boolean(cloned.triggersEnabled);
+    if (Array.isArray(cloned.triggers) && cloned.triggers.length > 0) {
+      cloned.triggers = cloned.triggers.map((t, idx) => normalizeTrigger(t, idx + 1));
+    } else {
+      delete cloned.triggers;
+    }
 
     for (const node of cloned.nodes) {
       if (!node.position || typeof node.position !== 'object') {
@@ -4170,6 +4273,65 @@ export class GraphStore {
     if (this._workflow.annotations.length === 0) {
       delete this._workflow.annotations;
     }
+    this._pushUndo(before);
+    this._notify();
+    return true;
+  }
+
+  setTriggersEnabled(enabled) {
+    if (!this._workflow) return false;
+    const next = Boolean(enabled);
+    if (Boolean(this._workflow.triggersEnabled) === next) return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    this._workflow.triggersEnabled = next;
+    this._pushUndo(before);
+    this._notify();
+    return true;
+  }
+
+  addTrigger(trigger = {}) {
+    if (!this._workflow) return null;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    const list = Array.isArray(this._workflow.triggers) ? this._workflow.triggers : [];
+    const existingIds = new Set(list.map((t) => t.id));
+    let idx = list.length + 1;
+    let candidate = trigger && typeof trigger.id === 'string' && trigger.id.trim() !== ''
+      ? trigger.id.trim()
+      : `trig_${idx}`;
+    while (existingIds.has(candidate)) {
+      idx++;
+      candidate = `trig_${idx}`;
+    }
+    const normalized = normalizeTrigger({ ...trigger, id: candidate }, idx);
+    this._workflow.triggers = [...list, normalized];
+    this._pushUndo(before);
+    this._notify();
+    return normalized;
+  }
+
+  updateTrigger(triggerId, patch = {}) {
+    if (!this._workflow || !Array.isArray(this._workflow.triggers)) return false;
+    const idx = this._workflow.triggers.findIndex((t) => t.id === triggerId);
+    if (idx < 0) return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    const next = normalizeTrigger({ ...this._workflow.triggers[idx], ...patch, id: triggerId }, idx + 1);
+    this._workflow.triggers[idx] = next;
+    this._pushUndo(before);
+    this._notify();
+    return true;
+  }
+
+  removeTrigger(triggerId) {
+    if (!this._workflow || !Array.isArray(this._workflow.triggers)) return false;
+    const next = this._workflow.triggers.filter((t) => t.id !== triggerId);
+    if (next.length === this._workflow.triggers.length) return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    if (next.length === 0) delete this._workflow.triggers;
+    else this._workflow.triggers = next;
     this._pushUndo(before);
     this._notify();
     return true;
