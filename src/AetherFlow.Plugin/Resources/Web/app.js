@@ -3,6 +3,7 @@ import {
   DEFAULT_COMPLETION_CONFIG,
   DEFAULT_STUDIO_SETTINGS,
   GraphStore,
+  KEYBOARD_SHORTCUTS,
   MAX_WATCHED_ITEMS,
   computeBackEdgeIds,
   computeEdgeGeometry,
@@ -347,6 +348,7 @@ const els = {
   zoomLabel: $('zoom-label'),
   btnFit: $('btn-fit'),
   btnAutoLayout: $('btn-auto-layout'),
+  btnShortcuts: $('btn-shortcuts'),
 
   consolePill: $('console-pill'),
   consoleStepCount: $('console-step-count'),
@@ -407,7 +409,11 @@ const els = {
   livePickerSearch: $('live-picker-search'),
   livePickerList: $('live-picker-list'),
   dialogCancel: $('dialog-cancel'),
+  dialogSecondary: $('dialog-secondary'),
   dialogConfirm: $('dialog-confirm'),
+  shortcutsBackdrop: $('shortcuts-backdrop'),
+  shortcutsBody: $('shortcuts-body'),
+  btnShortcutsClose: $('btn-shortcuts-close'),
   toastStack: $('toast-stack')
 };
 
@@ -1385,7 +1391,17 @@ function buildExecutionDetailPanel(run, wfExists) {
 // 4. View Switcher & Workflows Main Dashboard
 // =============================================================================
 
-async function showView(viewName, workflowId = null, autoRun = false, { syncFit = false } = {}) {
+async function showView(viewName, workflowId = null, autoRun = false, { syncFit = false, skipDirtyGuard = false } = {}) {
+  if (viewName === 'editor' && !skipDirtyGuard) {
+    const requestedId = workflowId || state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
+    if (requestedId && store.workflow && store.workflow.id !== requestedId && store.isDirty) {
+      openUnsavedChangesModal(requestedId, async () => {
+        await showView('editor', requestedId, autoRun, { syncFit, skipDirtyGuard: true });
+      });
+      return;
+    }
+  }
+
   closeContextMenu();
   closeAlignMenu();
   closeQuickNodePicker();
@@ -6074,13 +6090,35 @@ function syncDialogCtrlGuard() {
   els.dialogConfirm.textContent = unlocked ? state.dialogConfirmLabel : `Hold Ctrl to ${state.dialogConfirmLabel}`;
 }
 
-function openDialog({ title, confirmLabel = 'Confirm', confirmClass = 'btn btn-primary', requireCtrl = false, bodyHtml, onInit, onSubmit }) {
+function openDialog({
+  title,
+  confirmLabel = 'Confirm',
+  confirmClass = 'btn btn-primary',
+  cancelLabel = 'Cancel',
+  hideConfirm = false,
+  secondaryAction = null,
+  requireCtrl = false,
+  bodyHtml,
+  onInit,
+  onSubmit
+}) {
   els.dialogTitle.textContent = title;
+  els.dialogCancel.textContent = cancelLabel;
   els.dialogConfirm.textContent = confirmLabel;
   els.dialogConfirm.className = confirmClass;
+  els.dialogConfirm.classList.toggle('hidden', Boolean(hideConfirm));
+  if (secondaryAction && secondaryAction.label) {
+    els.dialogSecondary.textContent = secondaryAction.label;
+    els.dialogSecondary.className = secondaryAction.className || 'btn btn-danger-soft';
+    els.dialogSecondary.classList.remove('hidden');
+    state.dialogSecondaryAction = secondaryAction.onClick || null;
+  } else {
+    els.dialogSecondary.classList.add('hidden');
+    state.dialogSecondaryAction = null;
+  }
   els.dialogContent.innerHTML = bodyHtml;
   els.dialogError.classList.add('hidden');
-  state.dialogSubmit = onSubmit;
+  state.dialogSubmit = onSubmit || null;
   state.dialogRequireCtrl = Boolean(requireCtrl);
   state.dialogConfirmLabel = confirmLabel;
   syncDialogCtrlGuard();
@@ -6094,8 +6132,176 @@ function closeDialog() {
   els.dialogBackdrop.classList.add('hidden');
   els.dialogContent.innerHTML = '';
   state.dialogSubmit = null;
+  state.dialogSecondaryAction = null;
   state.dialogRequireCtrl = false;
   els.dialogConfirm.disabled = false;
+  els.dialogConfirm.classList.remove('hidden');
+  els.dialogSecondary.classList.add('hidden');
+}
+
+function openUnsavedChangesModal(targetWorkflowId, onProceed) {
+  const currentName = (store.workflow && store.workflow.name) || 'Current workflow';
+  const targetMeta = (state.workflows || []).find((w) => w.id === targetWorkflowId);
+  const targetName = (targetMeta && targetMeta.name) || targetWorkflowId || 'another workflow';
+
+  openDialog({
+    title: 'Unsaved Changes',
+    confirmLabel: 'Save & Switch',
+    confirmClass: 'btn btn-primary',
+    cancelLabel: 'Cancel',
+    secondaryAction: {
+      label: 'Discard & Switch',
+      className: 'btn btn-danger-soft',
+      onClick: async () => {
+        closeDialog();
+        await onProceed();
+      }
+    },
+    bodyHtml: `
+      <div style="font-size:13px;line-height:1.5;color:var(--text);">
+        <strong>${escapeHtml(currentName)}</strong> has unsaved edits.
+      </div>
+      <div class="field-help" style="font-size:12px;">
+        Choose whether to save your edits before switching to <strong>${escapeHtml(targetName)}</strong>, discard them, or stay on this workflow.
+      </div>
+    `,
+    onSubmit: async () => {
+      const saved = await saveWorkflow();
+      if (!saved) {
+        throw new Error('Could not save current workflow. Fix validation errors or choose Discard & Switch.');
+      }
+      await onProceed();
+    }
+  });
+}
+
+function renderShortcutsModalBody() {
+  els.shortcutsBody.innerHTML = '';
+  for (const group of KEYBOARD_SHORTCUTS) {
+    const sec = document.createElement('section');
+    sec.className = 'shortcut-group';
+
+    const heading = document.createElement('div');
+    heading.className = 'shortcut-group-title';
+    heading.textContent = group.title;
+    sec.appendChild(heading);
+
+    const grid = document.createElement('div');
+    grid.className = 'shortcut-grid';
+    for (const item of group.items) {
+      const row = document.createElement('div');
+      row.className = 'shortcut-row';
+      const keysHtml = item.keys
+        .map((k) => `<kbd class="shortcut-kbd">${escapeHtml(k)}</kbd>`)
+        .join('<span class="shortcut-plus">+</span>');
+      row.innerHTML = `
+        <div class="shortcut-meta">
+          <div class="shortcut-label">${escapeHtml(item.label)}</div>
+          <div class="shortcut-desc">${escapeHtml(item.description)}</div>
+        </div>
+        <div class="shortcut-keys">${keysHtml}</div>
+      `;
+      grid.appendChild(row);
+    }
+    sec.appendChild(grid);
+    els.shortcutsBody.appendChild(sec);
+  }
+}
+
+function openShortcutsModal() {
+  closeContextMenu();
+  closeAlignMenu();
+  closeQuickNodePicker();
+  els.wfMenu.classList.add('hidden');
+  renderShortcutsModalBody();
+  els.shortcutsBackdrop.classList.remove('hidden');
+}
+
+function closeShortcutsModal() {
+  els.shortcutsBackdrop.classList.add('hidden');
+}
+
+function toggleShortcutsModal() {
+  if (els.shortcutsBackdrop.classList.contains('hidden')) openShortcutsModal();
+  else closeShortcutsModal();
+}
+
+function formatBytesCompact(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  return `${(n / 1024).toFixed(1)} KB`;
+}
+
+async function openVersionBackupsModal() {
+  if (!store.workflow) return;
+  const wfId = store.workflow.id;
+  const wfName = store.workflow.name;
+  let backups = [];
+  try {
+    const res = await rpc('workflow.listBackups', { id: wfId });
+    backups = (res && Array.isArray(res.backups)) ? res.backups : [];
+  } catch (err) {
+    showToast(`Could not load backups: ${err.message}`);
+    return;
+  }
+
+  const listHtml = backups.length === 0
+    ? '<div class="empty-note">No prior save backups yet. Up to 5 rolling versions are kept automatically each time you save.</div>'
+    : `<div class="backup-list">${backups.map((b) => `
+        <div class="backup-row">
+          <div class="backup-info">
+            <div class="backup-title">${escapeHtml(formatRelativeTime(b.timestampUtc))}</div>
+            <div class="backup-meta">${escapeHtml(new Date(b.timestampUtc).toLocaleString())} · ${b.nodeCount} nodes · ${b.edgeCount} wires · ${escapeHtml(formatBytesCompact(b.sizeBytes))}</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-xs btn-restore-backup" data-backup-id="${escapeHtml(b.backupId)}">Restore</button>
+        </div>
+      `).join('')}</div>`;
+
+  openDialog({
+    title: `Version Backups — ${wfName}`,
+    cancelLabel: 'Close',
+    hideConfirm: true,
+    bodyHtml: `
+      <div class="field-help" style="font-size:12px;">
+        AetherFlow keeps up to 5 rolling save backups per workflow. Restoring a backup saves your current version into backups first so restore is always undoable.
+      </div>
+      ${listHtml}
+    `,
+    onInit: (root) => {
+      root.querySelectorAll('.btn-restore-backup').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const backupId = btn.dataset.backupId;
+          if (!backupId) return;
+          btn.disabled = true;
+          btn.textContent = 'Restoring…';
+          try {
+            const res = await rpc('workflow.restoreBackup', { id: wfId, backupId });
+            if (res && res.workflow) {
+              store.load(res.workflow);
+              state.selectedNodeIds = new Set();
+              state.selectedEdgeId = null;
+              state.bendEditEdgeId = null;
+              state.inlineEditNodeId = null;
+              els.inspectorDrawer.classList.add('closed');
+              els.edgeCustomizer.classList.add('hidden');
+              els.selectionBar.classList.add('hidden');
+              renderVariables();
+              renderCanvas();
+              await refreshWorkflowList();
+              await runValidation();
+              closeDialog();
+              showToast(`Restored backup for "${res.workflow.name}"`);
+            }
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = 'Restore';
+            els.dialogError.textContent = (err && err.message) ? err.message : String(err);
+            els.dialogError.classList.remove('hidden');
+          }
+        });
+      });
+    }
+  });
 }
 
 function closeLivePickerModal() {
@@ -6803,7 +7009,7 @@ async function loadWorkflowById(id, { silent = false, syncFit = false } = {}) {
 }
 
 async function saveWorkflow() {
-  if (!store.workflow) return;
+  if (!store.workflow) return false;
   try {
     await rpc('workflow.save', { workflow: store.workflow });
     store.markSaved();
@@ -6811,9 +7017,11 @@ async function saveWorkflow() {
     await runValidation();
     addLocalLog('INFO', `Saved "${store.workflow.name}".`);
     showToast(`Saved "${store.workflow.name}"`);
+    return true;
   } catch (err) {
     addLocalLog('ERROR', `Save failed: ${err.message}`);
     showToast(`Save failed: ${err.message}`);
+    return false;
   }
 }
 
@@ -6914,7 +7122,16 @@ document.querySelectorAll('[data-stat-filter], [data-dash-filter]').forEach((btn
   });
 });
 
-els.wfSelect.addEventListener('change', () => { loadWorkflowById(els.wfSelect.value); });
+els.wfSelect.addEventListener('change', () => {
+  const nextId = els.wfSelect.value;
+  if (!nextId) return;
+  if (store.workflow && store.workflow.id !== nextId && store.isDirty) {
+    els.wfSelect.value = store.workflow.id;
+    openUnsavedChangesModal(nextId, () => loadWorkflowById(nextId));
+    return;
+  }
+  loadWorkflowById(nextId);
+});
 els.btnSave.addEventListener('click', saveWorkflow);
 els.btnWfMenu.addEventListener('click', (e) => { e.stopPropagation(); els.wfMenu.classList.toggle('hidden'); });
 window.addEventListener('click', (e) => {
@@ -6932,6 +7149,7 @@ $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) dupl
 $('act-import').addEventListener('click', openImportDialog);
 $('act-export').addEventListener('click', () => { if (store.workflow) downloadJsonFile(store.workflow.id, JSON.stringify(store.workflow, null, 2)); });
 $('act-copy-json').addEventListener('click', () => { if (store.workflow) copyText(JSON.stringify(store.workflow, null, 2), 'Copied workflow JSON'); });
+$('act-backups').addEventListener('click', () => openVersionBackupsModal());
 $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });
 
 // Run Controls
@@ -7149,11 +7367,34 @@ els.btnSelDelete.addEventListener('click', () => deleteSelectedNodes());
 // Dialog
 els.dialogClose.addEventListener('click', closeDialog);
 els.dialogCancel.addEventListener('click', closeDialog);
+els.dialogSecondary.addEventListener('click', async () => {
+  if (!state.dialogSecondaryAction) return;
+  try {
+    await state.dialogSecondaryAction();
+  } catch (err) {
+    els.dialogError.textContent = (err && err.message) ? err.message : String(err);
+    els.dialogError.classList.remove('hidden');
+  }
+});
 els.dialogBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.dialogBackdrop) closeDialog(); });
+
+// Keyboard Shortcut Reference Sheet Modal ('?')
+els.btnShortcuts.addEventListener('click', () => openShortcutsModal());
+els.btnShortcutsClose.addEventListener('click', closeShortcutsModal);
+els.shortcutsBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.shortcutsBackdrop) closeShortcutsModal(); });
+
+// Unsaved-Changes Browser Close / Refresh Guardrail
+window.addEventListener('beforeunload', (e) => {
+  if (store.isDirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 els.dialogConfirm.addEventListener('click', (e) => { if (state.dialogRequireCtrl) setCtrlHeld(e.ctrlKey); });
 els.dialogForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.dialogSubmit) { closeDialog(); return; }
+  const submittedFn = state.dialogSubmit;
+  if (!submittedFn) { closeDialog(); return; }
   if (state.dialogRequireCtrl && !state.ctrlHeld) {
     els.dialogError.textContent = 'Hold Ctrl while clicking Delete to confirm.';
     els.dialogError.classList.remove('hidden');
@@ -7161,8 +7402,8 @@ els.dialogForm.addEventListener('submit', async (e) => {
   }
   els.dialogError.classList.add('hidden');
   try {
-    await state.dialogSubmit(els.dialogContent);
-    closeDialog();
+    await submittedFn(els.dialogContent);
+    if (state.dialogSubmit === submittedFn) closeDialog();
   } catch (err) {
     els.dialogError.textContent = (err && err.message) ? err.message : String(err);
     els.dialogError.classList.remove('hidden');
@@ -7601,6 +7842,7 @@ function hasOpenModalOrMenu() {
   return (
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
+    !els.shortcutsBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
@@ -7652,6 +7894,7 @@ window.addEventListener('keydown', (e) => {
     els.wfMenu.classList.add('hidden');
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
+    if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
@@ -7683,6 +7926,14 @@ window.addEventListener('keydown', (e) => {
   ) {
     return;
   }
+
+  if (e.key === '?' && !mod && !e.altKey) {
+    e.preventDefault();
+    toggleShortcutsModal();
+    return;
+  }
+
+  if (!els.shortcutsBackdrop.classList.contains('hidden')) return;
 
   if (state.activeView !== 'editor') return;
 

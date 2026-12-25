@@ -500,6 +500,8 @@ public sealed class LocalWebBridge : IDisposable
                 "workflow.import" => ImportWorkflow(req.Params),
                 "workflow.export" => ExportWorkflow(req.Params),
                 "workflow.validate" => ValidateWorkflow(req.Params),
+                "workflow.listBackups" => ListWorkflowBackups(req.Params),
+                "workflow.restoreBackup" => RestoreWorkflowBackup(req.Params),
                 "run.start" => StartWorkflow(req.Params),
                 "run.pause" => PauseWorkflow(),
                 "run.resume" => ResumeWorkflow(),
@@ -620,6 +622,21 @@ public sealed class LocalWebBridge : IDisposable
         var id = GetRequiredString(p, "id");
         var json = _repository.ExportJson(id);
         return new { id, json };
+    }
+
+    private object ListWorkflowBackups(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var backups = _repository.ListBackups(id);
+        return new { id, backups };
+    }
+
+    private object RestoreWorkflowBackup(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var backupId = GetRequiredString(p, "backupId");
+        var restored = _repository.RestoreBackup(id, backupId);
+        return new { restored = true, id = restored.Id, backupId, workflow = restored };
     }
 
     private WorkflowValidationResponse ValidateWorkflow(JsonElement? p)
