@@ -189,6 +189,7 @@ public sealed class ImGuiDesignContractTests
             "WorkflowFlowSorter.Sort",
             "GetCachedFlowOrder",
             "DrawFlowOrderedNodeList",
+            "DrawInlineNodeValidationPill",
             "DrawAddNextNodePopup",
             "DrawExprHelperPopup",
             "UndoEditingWorkflow",
@@ -220,6 +221,8 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("UiTheme.CategoryHeaderBg", src, StringComparison.Ordinal);
         Assert.Contains("DrawWatchedInventoryPinBar", src, StringComparison.Ordinal);
         Assert.Contains("DrawWatchedInventoryTable", src, StringComparison.Ordinal);
+        Assert.Contains("TryFindActiveLoopProgress", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.ProgressBar(", src, StringComparison.Ordinal);
     }
 
     [Fact]

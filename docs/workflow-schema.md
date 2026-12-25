@@ -128,8 +128,8 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | **Control Flow** | `core.start` | `exec.out` | Entry point; outputs `startedAtUtc`. |
 | | `core.if` | `exec.true`, `exec.false`, `exec.error` | Branches on a boolean expression. |
 | | `core.switch` | `exec.case1`, `exec.case2`, `exec.case3`, `exec.case4`, `exec.default`, `exec.error` | Multi-branch router supporting `value` matching and ordered boolean `rules` (`caseCount` 2–4). |
-| | `core.while` | `exec.body`, `exec.done`, `exec.error` | Condition loop with `maxIterations` safety cap. |
-| | `core.for` | `exec.body`, `exec.done`, `exec.error` | Numeric range loop (`from`, `to`, `step`, `indexVar`). |
+| | `core.while` | `exec.body`, `exec.done`, `exec.error` | Condition loop with `maxIterations` safety cap; emits `iteration`/`iterations` and `maxIterations` for live loop progress. |
+| | `core.for` | `exec.body`, `exec.done`, `exec.error` | Numeric range loop (`from`, `to`, `step`, `indexVar`); emits `index`, `iteration`/`iterations`, and `totalIterations` for live loop progress. |
 | | `core.forEach` | `exec.body`, `exec.done`, `exec.error` | Iterates a snapshotted JSON array item-by-item or in batches (`batchSize` 1–1000), exposing `itemVar`/`indexVar` and `$item`/`$index`. |
 | | `core.delay` | `exec.out` | Off-thread async wait (`durationMs`). |
 | | `core.waitUntil` | `exec.out`, `exec.error` | Polls an expression off-thread every `pollIntervalMs` until true. |

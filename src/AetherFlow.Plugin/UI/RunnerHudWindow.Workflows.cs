@@ -59,11 +59,13 @@ public sealed partial class RunnerHudWindow
     private readonly List<(WorkflowGraph Graph, long Version)> _undoStack = [];
     private readonly List<(WorkflowGraph Graph, long Version)> _redoStack = [];
 
-    // Version-keyed Flow sort cache (zero per-frame allocations in Draw)
+    // Version-keyed Flow sort & validation cache (zero per-frame allocations in Draw)
     private long _cachedFlowEpoch = -1;
+    private IReadOnlyList<WorkflowGraph>? _cachedFlowWorkflowsRef;
     private IReadOnlyList<FlowOrderedNode> _cachedFlowOrder = [];
     private readonly Dictionary<string, string> _cachedNodeDisplayTitles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _cachedOutEdgeCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Errors, int Warnings, string Tooltip)> _cachedNodeValidation = new(StringComparer.Ordinal);
     private int _cachedUnreachableCount;
 
     // 1-click "+ Add Next / + Branch" popup state
@@ -183,7 +185,8 @@ public sealed partial class RunnerHudWindow
 
     private IReadOnlyList<FlowOrderedNode> GetCachedFlowOrder(WorkflowGraph wf)
     {
-        if (_cachedFlowEpoch == _flowCacheEpoch)
+        var workflows = Volatile.Read(ref _cachedWorkflows);
+        if (_cachedFlowEpoch == _flowCacheEpoch && ReferenceEquals(_cachedFlowWorkflowsRef, workflows))
             return _cachedFlowOrder;
 
         var sorted = WorkflowFlowSorter.Sort(wf, _registry);
@@ -211,6 +214,43 @@ public sealed partial class RunnerHudWindow
             _cachedOutEdgeCounts[fromId] = _cachedOutEdgeCounts.TryGetValue(fromId, out var c) ? c + 1 : 1;
         }
 
+        _cachedNodeValidation.Clear();
+        var resolver = new SnapshotWorkflowResolver(workflows);
+        var issues = WorkflowValidator.ValidateForRun(wf, _registry, resolver);
+        if (issues.Count > 0)
+        {
+            var errorsByNode = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var warnsByNode = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var affectedIds = new HashSet<string>(StringComparer.Ordinal);
+
+            for (var i = 0; i < issues.Count; i++)
+            {
+                var iss = issues[i];
+                if (string.IsNullOrWhiteSpace(iss.NodeId))
+                    continue;
+
+                affectedIds.Add(iss.NodeId);
+                var map = iss.Severity == ValidationSeverity.Error ? errorsByNode : warnsByNode;
+                if (!map.TryGetValue(iss.NodeId, out var list))
+                {
+                    list = [];
+                    map[iss.NodeId] = list;
+                }
+                list.Add($"[{(iss.Severity == ValidationSeverity.Error ? "ERROR" : "WARN")}] {iss.Message}");
+            }
+
+            foreach (var nodeId in affectedIds)
+            {
+                errorsByNode.TryGetValue(nodeId, out var errs);
+                warnsByNode.TryGetValue(nodeId, out var warns);
+                var lines = new List<string>((errs?.Count ?? 0) + (warns?.Count ?? 0));
+                if (errs is not null) lines.AddRange(errs);
+                if (warns is not null) lines.AddRange(warns);
+                _cachedNodeValidation[nodeId] = (errs?.Count ?? 0, warns?.Count ?? 0, string.Join('\n', lines));
+            }
+        }
+
+        _cachedFlowWorkflowsRef = workflows;
         _cachedFlowEpoch = _flowCacheEpoch;
         return sorted;
     }
@@ -826,6 +866,8 @@ public sealed partial class RunnerHudWindow
                 ImGui.SameLine(0f, 4f);
             }
 
+            DrawInlineNodeValidationPill(node.Id);
+
             var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
                 ? cachedTitle
                 : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
@@ -931,6 +973,8 @@ public sealed partial class RunnerHudWindow
                 ImGui.SameLine(0f, 4f);
             }
 
+            DrawInlineNodeValidationPill(node.Id);
+
             var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
                 ? cachedTitle
                 : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
@@ -954,6 +998,27 @@ public sealed partial class RunnerHudWindow
             ImGui.Unindent(16f);
 
             ImGui.PopID();
+        }
+    }
+
+    private void DrawInlineNodeValidationPill(string nodeId)
+    {
+        if (!_cachedNodeValidation.TryGetValue(nodeId, out var valInfo))
+            return;
+
+        if (valInfo.Errors > 0)
+        {
+            ImGui.TextColored(UiTheme.ErrorColor, $"[! {valInfo.Errors}]");
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip(valInfo.Tooltip, 380f);
+            ImGui.SameLine(0f, 4f);
+        }
+        else if (valInfo.Warnings > 0)
+        {
+            ImGui.TextColored(UiTheme.WarningColor, $"[⚠ {valInfo.Warnings}]");
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip(valInfo.Tooltip, 380f);
+            ImGui.SameLine(0f, 4f);
         }
     }
 
