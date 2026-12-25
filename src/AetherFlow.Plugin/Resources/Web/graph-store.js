@@ -1941,6 +1941,83 @@ export function mergeValidationIssues(validation) {
 }
 
 /**
+ * Group node-scoped validation issues by nodeId, keeping errors and warnings
+ * separated with highestSeverity ('error' | 'warning').
+ * Pure helper with zero DOM references.
+ */
+export function indexValidationIssuesByNode(issues) {
+  const byNode = new Map();
+  if (!Array.isArray(issues)) return byNode;
+
+  for (const issue of issues) {
+    if (!issue || !issue.nodeId) continue;
+    const nodeId = String(issue.nodeId);
+    let bucket = byNode.get(nodeId);
+    if (!bucket) {
+      bucket = { errors: [], warnings: [], highestSeverity: 'warning' };
+      byNode.set(nodeId, bucket);
+    }
+
+    const sev = String(issue.severity || '').toLowerCase();
+    if (sev === 'error') {
+      bucket.errors.push(issue);
+      bucket.highestSeverity = 'error';
+    } else {
+      bucket.warnings.push(issue);
+    }
+  }
+
+  return byNode;
+}
+
+function readNumericPinOutput(outputs, key) {
+  if (!outputs || typeof outputs !== 'object' || !(key in outputs)) return null;
+  const raw = outputs[key];
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed)) return Math.trunc(parsed);
+  }
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.intValue === 'number' && Number.isFinite(raw.intValue)) return Math.trunc(raw.intValue);
+    if (typeof raw.doubleValue === 'number' && Number.isFinite(raw.doubleValue)) return Math.trunc(raw.doubleValue);
+  }
+  return null;
+}
+
+/**
+ * Format live loop iteration progress for loop nodes (`core.while`, `core.for`, `core.forEach`)
+ * from their latest NodePinSnapshot outputs. Safe when total <= 0 (zero division guard).
+ */
+export function formatLoopProgress(node, pin) {
+  if (!pin || !pin.outputs || typeof pin.outputs !== 'object') return null;
+
+  const nodeType = node && typeof node.type === 'string' ? node.type : '';
+  const isKnownLoop = nodeType === 'core.while' || nodeType === 'core.for' || nodeType === 'core.forEach';
+
+  const iterActive = readNumericPinOutput(pin.outputs, 'iteration');
+  const iterDone = readNumericPinOutput(pin.outputs, 'iterations');
+  const current = iterActive !== null && iterActive >= 0
+    ? iterActive
+    : (iterDone !== null && iterDone >= 0 ? iterDone : null);
+  if (current === null) return null;
+
+  const totalExplicit = readNumericPinOutput(pin.outputs, 'totalIterations');
+  const maxExplicit = readNumericPinOutput(pin.outputs, 'maxIterations');
+  const rawTotal = totalExplicit !== null ? totalExplicit : (maxExplicit !== null ? maxExplicit : 0);
+
+  if (!isKnownLoop && totalExplicit === null && maxExplicit === null) {
+    return null;
+  }
+
+  const total = rawTotal > 0 ? rawTotal : 0;
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((current / total) * 100))) : 0;
+  const label = total > 0 ? `Iter ${current} / ${total}` : `Iter ${current}`;
+
+  return { current, total, label, pct };
+}
+
+/**
  * Filter and sort dashboard workflow list summaries cleanly.
  */
 export function filterAndSortWorkflows(items, { filter = 'all', search = '', sort = 'updated' } = {}) {

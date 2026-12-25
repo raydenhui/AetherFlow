@@ -17,10 +17,12 @@ import {
   filterAndSortExecutions,
   filterAndSortWorkflows,
   formatDurationMs,
+  formatLoopProgress,
   formatRelativeTime,
   getConnectableTargets,
   getLowSettleHint,
   hitTestMarquee,
+  indexValidationIssuesByNode,
   inferGhostPorts,
   isEdgePinnedAbove,
   isParameterVisible,
@@ -872,6 +874,63 @@ async function runValidation() {
   }
 }
 
+function patchCanvasValidationBadges() {
+  if (!els.nodeLayer) return;
+  const byNode = indexValidationIssuesByNode(state.validationIssues);
+  const cards = els.nodeLayer.querySelectorAll('.node-card[data-node-id]');
+
+  for (const card of cards) {
+    const nodeId = card.dataset.nodeId;
+    const entry = nodeId ? byNode.get(nodeId) : null;
+    const isErr = Boolean(entry && entry.highestSeverity === 'error');
+    const isWarn = Boolean(entry && entry.highestSeverity === 'warning');
+
+    card.classList.toggle('has-val-error', isErr);
+    card.classList.toggle('has-val-warn', isWarn);
+
+    const metaRight = card.querySelector('.node-meta-right');
+    if (!metaRight) continue;
+
+    let badge = metaRight.querySelector('.node-val-badge');
+    if (!entry) {
+      if (badge) badge.remove();
+      continue;
+    }
+
+    if (!badge) {
+      badge = document.createElement('button');
+      badge.type = 'button';
+      badge.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
+      badge.addEventListener('click', (e) => {
+        if (isHandModeActive()) return;
+        e.stopPropagation();
+        const latestMap = indexValidationIssuesByNode(state.validationIssues);
+        const cur = latestMap.get(nodeId);
+        const firstIssue = cur ? (cur.errors[0] || cur.warnings[0]) : null;
+        state.inspectorTab = 'params';
+        state.focusParamKey = (firstIssue && firstIssue.paramKey) || null;
+        selectNode(nodeId, true);
+      });
+      metaRight.prepend(badge);
+    }
+
+    const orderedIssues = [...entry.errors, ...entry.warnings];
+    const count = isErr ? entry.errors.length : entry.warnings.length;
+    const nextClass = `node-val-badge ${isErr ? 'is-error' : 'is-warn'}`;
+    const nextText = isErr ? `! ${count}` : `⚠ ${count}`;
+    const nextTitle = orderedIssues
+      .map((iss) => `[${String(iss.severity || 'warning').toUpperCase()}] ${iss.message}`)
+      .join('\n');
+
+    if (badge.className !== nextClass) badge.className = nextClass;
+    if (badge.textContent !== nextText) badge.textContent = nextText;
+    if (badge.title !== nextTitle) badge.title = nextTitle;
+  }
+}
+
 function updateValidationChip() {
   const issues = state.validationIssues || [];
   const errs = issues.filter((i) => i.severity === 'error').length;
@@ -888,6 +947,7 @@ function updateValidationChip() {
     els.valChip.className = 'chip chip-ok chip-btn';
   }
   renderValidationPane();
+  patchCanvasValidationBadges();
 }
 
 function renderValidationPane() {
@@ -903,9 +963,15 @@ function renderValidationPane() {
     btn.className = `val-item ${issue.severity === 'error' ? 'err' : 'warn'}${hasNode ? ' clickable' : ''}`;
     btn.innerHTML = `
       <div style="font-weight:600;color:var(--text);">${escapeHtml(issue.message)}</div>
-      <div class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(issue.code || '')}${issue.nodeId ? ` · Click to focus ${escapeHtml(issue.nodeId)}` : ''}</div>
+      <div class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(issue.code || '')}${issue.nodeId ? ` · Click to focus ${escapeHtml(issue.nodeId)}` : ''}${issue.paramKey ? `.${escapeHtml(issue.paramKey)}` : ''}</div>
     `;
-    if (hasNode) btn.addEventListener('click', () => focusNode(issue.nodeId));
+    if (hasNode) {
+      btn.addEventListener('click', () => {
+        state.inspectorTab = 'params';
+        state.focusParamKey = issue.paramKey || null;
+        focusNode(issue.nodeId);
+      });
+    }
     els.consoleValPane.appendChild(btn);
   }
 }
@@ -3497,6 +3563,7 @@ function renderCanvas() {
   }
   renderEdges();
   renderSelectionBar();
+  patchCanvasValidationBadges();
 }
 
 function getPortCenter(nodeId, portId, dir) {
@@ -5795,6 +5862,42 @@ function applyRunStateIncremental() {
         badge.textContent = txt;
       } else if (badge) {
         badge.remove();
+      }
+
+      const loopProg = formatLoopProgress(node, pin);
+      let loopBadge = metaRight.querySelector('.node-loop-badge');
+      if (loopProg) {
+        if (!loopBadge) {
+          loopBadge = document.createElement('span');
+          loopBadge.className = 'node-loop-badge';
+          metaRight.appendChild(loopBadge);
+        }
+        if (loopBadge.textContent !== loopProg.label) loopBadge.textContent = loopProg.label;
+        const loopTip = loopProg.total > 0
+          ? `${loopProg.label} (${loopProg.pct}%)`
+          : loopProg.label;
+        if (loopBadge.title !== loopTip) loopBadge.title = loopTip;
+      } else if (loopBadge) {
+        loopBadge.remove();
+      }
+
+      let progWrap = card.querySelector('.node-loop-progress');
+      if (loopProg && loopProg.total > 0) {
+        if (!progWrap) {
+          progWrap = document.createElement('div');
+          progWrap.className = 'node-loop-progress';
+          const bar = document.createElement('div');
+          bar.className = 'node-loop-progress-bar';
+          progWrap.appendChild(bar);
+          const headEl = card.querySelector('.node-head');
+          if (headEl && headEl.nextSibling) card.insertBefore(progWrap, headEl.nextSibling);
+          else card.appendChild(progWrap);
+        }
+        const bar = progWrap.querySelector('.node-loop-progress-bar');
+        const nextWidth = `${loopProg.pct}%`;
+        if (bar && bar.style.width !== nextWidth) bar.style.width = nextWidth;
+      } else if (progWrap) {
+        progWrap.remove();
       }
     }
   }
