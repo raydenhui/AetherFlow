@@ -6,7 +6,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 
 | Path | Target | Role |
 | :--- | :--- | :--- |
-| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue`, `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, `WorkflowItemExtractor`, and JSON serialization. |
+| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue`, `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, `WorkflowFlowSorter`, `WorkflowItemExtractor`, and JSON serialization. |
 | `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot` (including `WatchedItemSnapshot`), `ItemSearchEntry`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
 | `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()`, 3-tier root precedence with `$before`, and cached ASTs), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, post-action completion polling, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
@@ -17,7 +17,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Plugin/` | `net10.0-windows7.0` | `Plugin`, `Configuration`, `ConfigurationMigration`, and `PluginSettingsBridge`. |
 | `src/AetherFlow.Plugin/Diagnostics/` | `net10.0-windows7.0` | `AetherFlowLog` (`IPluginLog` + dev `SessionLogFile`) and rate-limited fail-open `FrameGuard`. |
 | `src/AetherFlow.Plugin/Game/` | `net10.0-windows7.0` | `ECommonsGameGateway` (using `MainThreadMicroDispatcher` and 4 Hz single-pass watched inventory polling), `ItemMetadataCache` (off-thread Lumina `Item` cache), and `GlobalSafetySupervisor` (thin adapter over `SafetyPolicy`). |
-| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, standalone list-structured Workflow Editor (edit/import/export without browser), Game State viewer (with live Watched Inventory), History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
+| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, flow-ordered standalone Workflow Editor (`[Flow]`/`[List]` view via cached `WorkflowFlowSorter`, 1-click `+ Add Next`, 50-step Undo/Redo, inline `ExpressionCatalog` helper, import/export without browser), Game State viewer (with live Watched Inventory), History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
 | `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `favicon.svg`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
 | `tests/AetherFlow.Tests/` | `net10.0` | Offline xUnit unit, property, contract, stress, and loopback WebSocket security tests. |
 | `tests/web/` | Node 22 | Zero-npm `node --test` unit and seeded property suites for `graph-store.js` and `node-catalog.js`. |

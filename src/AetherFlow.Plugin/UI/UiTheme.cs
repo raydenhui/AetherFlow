@@ -13,7 +13,11 @@ internal static class UiTheme
     public static readonly Vector4 WarningColor = new(1f, 0.72f, 0.35f, 1f);
     public static readonly Vector4 ActiveGreenColor = new(0.36f, 0.84f, 0.48f, 1f);
     public static readonly Vector4 InfoAccentColor = new(0.45f, 0.70f, 0.96f, 1f);
+    public static readonly Vector4 BranchPurpleColor = new(0.68f, 0.50f, 0.96f, 1f);
+    public static readonly Vector4 BranchCyanColor = new(0.32f, 0.82f, 0.88f, 1f);
     public static readonly Vector4 MutedTextColor = new(0.65f, 0.67f, 0.72f, 1f);
+    public static readonly Vector4 TreeGuideLineColor = new(0.42f, 0.45f, 0.52f, 0.45f);
+    public static readonly Vector4 UnreachableMutedColor = new(0.55f, 0.56f, 0.60f, 0.78f);
 
     public static readonly Vector4 CardHeaderBg = new(0.16f, 0.18f, 0.23f, 0.92f);
     public static readonly Vector4 CardBodyBg = new(0.11f, 0.12f, 0.15f, 0.60f);

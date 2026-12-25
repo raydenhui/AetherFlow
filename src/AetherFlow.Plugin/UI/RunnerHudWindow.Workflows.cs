@@ -1,3 +1,4 @@
+using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
@@ -10,7 +11,12 @@ public sealed partial class RunnerHudWindow
     private const string ImportClipboardPopupId = "###afImportClipboardPopup";
     private const string DeleteWorkflowPopupId = "###afDeleteWorkflowPopup";
     private const string AddNodePopupId = "###afAddNodePopup";
+    private const string AddNextNodePopupId = "###afAddNextNodePopup";
+    private const string ExprHelperPopupId = "###afExprHelperPopup";
     private const string RenameVarPopupId = "###afRenameVarPopup";
+    private const int MaxUndoHistory = 50;
+    private static readonly string[] ExprHelperGroupFilters =
+        ["All", "Variables", "Character", "World", "Target", "Inventory", "Leves", "UI", "Crafting", "Utilities", "Extensions"];
 
     // Workflows List View state
     private string _wfSearchQuery = string.Empty;
@@ -28,6 +34,8 @@ public sealed partial class RunnerHudWindow
     private bool _openImportClipboardPopup;
     private bool _openDeleteWorkflowPopup;
     private bool _openAddNodePopup;
+    private bool _openAddNextNodePopup;
+    private bool _openExprHelperPopup;
     private bool _openRenameVarPopup;
 
     // Structured Workflow Editor state
@@ -36,13 +44,40 @@ public sealed partial class RunnerHudWindow
     private string _editingOriginalJson = string.Empty;
     private long _editingVersion;
     private long _editingSavedVersion;
+    private long _nextEditVersion = 1;
+    private long _flowCacheEpoch;
     private string? _editingSelectedNodeId;
     private EditorSubTab _editorSubTab = EditorSubTab.Nodes;
+    private bool _nodeListFlowMode = true;
     private string _nodeSearchFilter = string.Empty;
     private string _ghostConfigJsonBuffer = string.Empty;
     private string? _ghostConfigLoadedNodeId;
     private string? _ghostConfigError;
     private readonly Dictionary<string, NodePinSnapshot> _editorTestPins = new(StringComparer.Ordinal);
+
+    // Bounded 50-step Undo/Redo history for the structured editor
+    private readonly List<(WorkflowGraph Graph, long Version)> _undoStack = [];
+    private readonly List<(WorkflowGraph Graph, long Version)> _redoStack = [];
+
+    // Version-keyed Flow sort cache (zero per-frame allocations in Draw)
+    private long _cachedFlowEpoch = -1;
+    private IReadOnlyList<FlowOrderedNode> _cachedFlowOrder = [];
+    private readonly Dictionary<string, string> _cachedNodeDisplayTitles = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _cachedOutEdgeCounts = new(StringComparer.Ordinal);
+    private int _cachedUnreachableCount;
+
+    // 1-click "+ Add Next / + Branch" popup state
+    private string? _addNextSourceNodeId;
+    private string? _addNextSourcePortId;
+    private string _addNextSearchFilter = string.Empty;
+
+    // Inline Expression Helper popup state (powered by ExpressionCatalog)
+    private string? _exprHelperNodeId;
+    private string? _exprHelperParamKey;
+    private ParameterFieldType _exprHelperFieldType = ParameterFieldType.Expression;
+    private bool _exprHelperTargetCompletion;
+    private string _exprHelperSearch = string.Empty;
+    private string _exprHelperGroup = "All";
 
     // Add Variable & Rename Variable buffers
     private string _newVarName = string.Empty;
@@ -65,14 +100,119 @@ public sealed partial class RunnerHudWindow
     private bool IsEditorDirty
         => _editingWorkflow is not null && _editingVersion != _editingSavedVersion;
 
-    private void SetEditingWorkflow(WorkflowGraph next)
+    private bool CanUndoEditor => _undoStack.Count > 0;
+    private bool CanRedoEditor => _redoStack.Count > 0;
+
+    private void SetEditingWorkflow(WorkflowGraph next, bool recordUndo = true)
     {
         if (!ReferenceEquals(next, _editingWorkflow))
         {
+            if (recordUndo && _editingWorkflow is not null)
+            {
+                if (_undoStack.Count >= MaxUndoHistory)
+                    _undoStack.RemoveAt(0);
+                _undoStack.Add((_editingWorkflow, _editingVersion));
+                _redoStack.Clear();
+            }
+
             _editingWorkflow = next;
-            _editingVersion++;
+            _editingVersion = _nextEditVersion++;
+            _flowCacheEpoch++;
             WatchWorkflowAsync(next);
         }
+    }
+
+    private void UndoEditingWorkflow()
+    {
+        if (_editingWorkflow is null || _undoStack.Count == 0)
+            return;
+
+        if (_redoStack.Count >= MaxUndoHistory)
+            _redoStack.RemoveAt(0);
+        _redoStack.Add((_editingWorkflow, _editingVersion));
+
+        var prev = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        _editingWorkflow = prev.Graph;
+        _editingVersion = prev.Version;
+        _flowCacheEpoch++;
+        _ghostConfigLoadedNodeId = null;
+        _ghostConfigError = null;
+        EnsureValidSelectedNode();
+        WatchWorkflowAsync(_editingWorkflow);
+        SetFeedback("Undid last workflow edit.", isError: false);
+    }
+
+    private void RedoEditingWorkflow()
+    {
+        if (_editingWorkflow is null || _redoStack.Count == 0)
+            return;
+
+        if (_undoStack.Count >= MaxUndoHistory)
+            _undoStack.RemoveAt(0);
+        _undoStack.Add((_editingWorkflow, _editingVersion));
+
+        var next = _redoStack[^1];
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        _editingWorkflow = next.Graph;
+        _editingVersion = next.Version;
+        _flowCacheEpoch++;
+        _ghostConfigLoadedNodeId = null;
+        _ghostConfigError = null;
+        EnsureValidSelectedNode();
+        WatchWorkflowAsync(_editingWorkflow);
+        SetFeedback("Redid workflow edit.", isError: false);
+    }
+
+    private void EnsureValidSelectedNode()
+    {
+        if (_editingWorkflow is null)
+        {
+            _editingSelectedNodeId = null;
+            return;
+        }
+
+        if (_editingSelectedNodeId is not null &&
+            _editingWorkflow.Nodes.Any(n => string.Equals(n.Id, _editingSelectedNodeId, StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        _editingSelectedNodeId = _editingWorkflow.Nodes.FirstOrDefault()?.Id;
+    }
+
+    private IReadOnlyList<FlowOrderedNode> GetCachedFlowOrder(WorkflowGraph wf)
+    {
+        if (_cachedFlowEpoch == _flowCacheEpoch)
+            return _cachedFlowOrder;
+
+        var sorted = WorkflowFlowSorter.Sort(wf, _registry);
+        _cachedFlowOrder = sorted;
+        _cachedNodeDisplayTitles.Clear();
+        _cachedOutEdgeCounts.Clear();
+        _cachedUnreachableCount = 0;
+
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            var row = sorted[i];
+            if (row.IsUnreachable)
+                _cachedUnreachableCount++;
+
+            var node = row.Node;
+            var fallback = _registry.TryGet(node.Type, out var handler)
+                ? handler.Definition.DisplayName
+                : node.Type;
+            _cachedNodeDisplayTitles[node.Id] = string.IsNullOrWhiteSpace(node.Label) ? fallback : node.Label;
+        }
+
+        for (var i = 0; i < wf.Edges.Count; i++)
+        {
+            var fromId = wf.Edges[i].FromNode;
+            _cachedOutEdgeCounts[fromId] = _cachedOutEdgeCounts.TryGetValue(fromId, out var c) ? c + 1 : 1;
+        }
+
+        _cachedFlowEpoch = _flowCacheEpoch;
+        return sorted;
     }
 
     private void OpenWorkflowInEditor(WorkflowGraph wf)
@@ -83,6 +223,11 @@ public sealed partial class RunnerHudWindow
         _editingOriginalJson = WorkflowJson.Serialize(cloned);
         _editingVersion = 0;
         _editingSavedVersion = 0;
+        _nextEditVersion = 1;
+        _flowCacheEpoch++;
+        _cachedFlowEpoch = -1;
+        _undoStack.Clear();
+        _redoStack.Clear();
         _editingSelectedNodeId = cloned.Nodes.FirstOrDefault()?.Id;
         _editorSubTab = EditorSubTab.Nodes;
         _ghostConfigLoadedNodeId = null;
@@ -105,6 +250,8 @@ public sealed partial class RunnerHudWindow
             _editingOriginalId = null;
             _editingVersion = 0;
             _editingSavedVersion = 0;
+            _undoStack.Clear();
+            _redoStack.Clear();
             SetFeedback("The open workflow was deleted externally.", isError: false);
             return;
         }
@@ -323,11 +470,35 @@ public sealed partial class RunnerHudWindow
         var health = WorkflowGraphEditor.EvaluateHealth(wf, _registry, resolver);
         var dirty = IsEditorDirty;
 
+        // Keyboard Undo/Redo shortcuts when not actively typing in a text input
+        var io = ImGui.GetIO();
+        if (ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows) &&
+            !io.WantTextInput &&
+            io.KeyCtrl &&
+            !ImGui.IsPopupOpen(string.Empty, ImGuiPopupFlags.AnyPopupId))
+        {
+            if (ImGui.IsKeyPressed(ImGuiKey.Z, false))
+            {
+                if (io.KeyShift) RedoEditingWorkflow();
+                else UndoEditingWorkflow();
+                wf = _editingWorkflow!;
+                dirty = IsEditorDirty;
+            }
+            else if (ImGui.IsKeyPressed(ImGuiKey.Y, false))
+            {
+                RedoEditingWorkflow();
+                wf = _editingWorkflow!;
+                dirty = IsEditorDirty;
+            }
+        }
+
         // Top action bar
         if (ImGui.Button("← Back to Workflows###edBack"))
         {
             _editingWorkflow = null;
             _editingOriginalId = null;
+            _undoStack.Clear();
+            _redoStack.Clear();
             return;
         }
 
@@ -349,6 +520,22 @@ public sealed partial class RunnerHudWindow
         if (UiTheme.DrawAccentButton("Save Workflow###edSave"))
             SaveEditingWorkflowAsync();
         ImGui.EndDisabled();
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!CanUndoEditor);
+        if (ImGui.Button("Undo###edUndo"))
+            UndoEditingWorkflow();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            UiTheme.DrawWrappedTooltip($"Undo last edit (Ctrl+Z) — {_undoStack.Count}/{MaxUndoHistory} step(s)");
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!CanRedoEditor);
+        if (ImGui.Button("Redo###edRedo"))
+            RedoEditingWorkflow();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            UiTheme.DrawWrappedTooltip($"Redo edit (Ctrl+Y / Ctrl+Shift+Z) — {_redoStack.Count} step(s)");
 
         ImGui.SameLine();
         ImGui.BeginDisabled(!dirty);
@@ -382,7 +569,7 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.SameLine();
-        var editorCtrlHeld = ImGui.GetIO().KeyCtrl;
+        var editorCtrlHeld = io.KeyCtrl;
         ImGui.BeginDisabled(!editorCtrlHeld);
         if (UiTheme.DrawDangerButton("Delete###edDel"))
         {
@@ -418,6 +605,7 @@ public sealed partial class RunnerHudWindow
         ImGui.Separator();
         ImGui.Spacing();
 
+        wf = _editingWorkflow!;
         switch (_editorSubTab)
         {
             case EditorSubTab.Nodes:
@@ -447,21 +635,46 @@ public sealed partial class RunnerHudWindow
     }
 
     // -------------------------------------------------------------------------
-    // Editor Sub-Tab 1: Nodes List + Click-to-Modify Node Inspector
+    // Editor Sub-Tab 1: Nodes List (Flow / List) + Click-to-Modify Node Inspector
     // -------------------------------------------------------------------------
 
     private void DrawEditorNodesSplit(WorkflowGraph wf)
     {
         DrawAddNodePopup();
+        DrawAddNextNodePopup();
+        DrawExprHelperPopup();
 
+        var flowOrder = GetCachedFlowOrder(wf);
         var avail = ImGui.GetContentRegionAvail();
-        var listWidth = Math.Clamp(avail.X * 0.36f, 230f, 340f);
+        var listWidth = Math.Clamp(avail.X * 0.38f, 250f, 370f);
 
-        // Left Pane: Ordered Node List
+        // Left Pane: Execution-Flow or Raw-Array Node List
         if (ImGui.BeginChild("###edNodeListPane", new Vector2(listWidth, 0f), true))
         {
-            if (UiTheme.DrawAccentButton("+ Add Node###edAddNodeBtn", new Vector2(-1f, 0f)))
+            var toggleWidth = 104f;
+            var addWidth = Math.Max(90f, ImGui.GetContentRegionAvail().X - toggleWidth - 8f);
+            if (UiTheme.DrawAccentButton("+ Add Node###edAddNodeBtn", new Vector2(addWidth, 0f)))
                 _openAddNodePopup = true;
+
+            ImGui.SameLine();
+            if (_nodeListFlowMode
+                    ? UiTheme.DrawAccentButton("Flow###modeFlow", new Vector2(50f, 0f))
+                    : ImGui.Button("Flow###modeFlow", new Vector2(50f, 0f)))
+            {
+                _nodeListFlowMode = true;
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip("Order nodes by branch-aware execution flow starting from core.start.");
+
+            ImGui.SameLine(0f, 4f);
+            if (!_nodeListFlowMode
+                    ? UiTheme.DrawAccentButton("List###modeList", new Vector2(50f, 0f))
+                    : ImGui.Button("List###modeList", new Vector2(50f, 0f)))
+            {
+                _nodeListFlowMode = false;
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip("Show raw workflow JSON array order (enables Up/Down reordering).");
 
             ImGui.Spacing();
             ImGui.SetNextItemWidth(-1f);
@@ -470,57 +683,17 @@ public sealed partial class RunnerHudWindow
 
             var activeRunSnap = _runner.LatestSnapshot;
             var bps = activeRunSnap.Breakpoints;
+            var searchTrimmed = _nodeSearchFilter.Trim();
 
             if (ImGui.BeginChild("###nodeListScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() - 8f)), false))
             {
-                for (var i = 0; i < wf.Nodes.Count; i++)
+                if (_nodeListFlowMode)
                 {
-                    var node = wf.Nodes[i];
-                    var hasSchema = _registry.TryGet(node.Type, out var handler);
-                    var def = hasSchema ? handler!.Definition : null;
-
-                    if (!string.IsNullOrWhiteSpace(_nodeSearchFilter))
-                    {
-                        var q = _nodeSearchFilter.Trim();
-                        if (!(node.Label ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                            !node.Type.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                            !node.Id.Contains(q, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-                    }
-
-                    var isSelected = string.Equals(_editingSelectedNodeId, node.Id, StringComparison.Ordinal);
-                    var accent = UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
-                    var outCount = wf.Edges.Count(e => string.Equals(e.FromNode, node.Id, StringComparison.Ordinal));
-                    var hasBp = bps.Contains(node.Id);
-                    var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
-                                       activeRunSnap.Status is RunStatus.Running or RunStatus.Paused;
-
-                    ImGui.PushID(node.Id);
-                    if (isSelected)
-                        ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.SidebarNavActiveBg);
-
-                    UiTheme.DrawStatusDot(isActiveNode ? UiTheme.ActiveGreenColor : accent, 4f);
-                    ImGui.SameLine(0f, 4f);
-
-                    var displayTitle = string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label;
-                    var bpTag = hasBp ? " [BP]" : string.Empty;
-                    if (ImGui.Selectable($"{i + 1}. {displayTitle}{bpTag}###nodeRow", isSelected))
-                    {
-                        _editingSelectedNodeId = node.Id;
-                        _ghostConfigLoadedNodeId = null;
-                        _ghostConfigError = null;
-                    }
-
-                    if (isSelected)
-                        ImGui.PopStyleColor();
-
-                    ImGui.Indent(16f);
-                    ImGui.TextDisabled($"{node.Type}  •  {outCount} out");
-                    ImGui.Unindent(16f);
-
-                    ImGui.PopID();
+                    DrawFlowOrderedNodeList(flowOrder, searchTrimmed, activeRunSnap, bps);
+                }
+                else
+                {
+                    DrawRawArrayNodeList(wf, searchTrimmed, activeRunSnap, bps);
                 }
             }
             ImGui.EndChild();
@@ -530,12 +703,18 @@ public sealed partial class RunnerHudWindow
             var isStart = selNode is not null && string.Equals(selNode.Type, "core.start", StringComparison.Ordinal);
 
             ImGui.Separator();
-            ImGui.BeginDisabled(selNode is null);
+            var disableReorder = selNode is null || _nodeListFlowMode;
+            ImGui.BeginDisabled(disableReorder);
             if (ImGui.Button("Up###nUp") && selNode is not null)
                 SetEditingWorkflow(WorkflowGraphEditor.MoveNodeOrder(_editingWorkflow!, selNode.Id, -1));
+            if (_nodeListFlowMode && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                UiTheme.DrawWrappedTooltip("Switch to List order to reorder JSON array");
+
             ImGui.SameLine();
             if (ImGui.Button("Down###nDown") && selNode is not null)
                 SetEditingWorkflow(WorkflowGraphEditor.MoveNodeOrder(_editingWorkflow!, selNode.Id, +1));
+            if (_nodeListFlowMode && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                UiTheme.DrawWrappedTooltip("Switch to List order to reorder JSON array");
             ImGui.EndDisabled();
 
             ImGui.SameLine();
@@ -576,6 +755,235 @@ public sealed partial class RunnerHudWindow
             }
         }
         ImGui.EndChild();
+    }
+
+    private void DrawFlowOrderedNodeList(
+        IReadOnlyList<FlowOrderedNode> flowOrder,
+        string searchQuery,
+        RunSnapshot activeRunSnap,
+        IReadOnlyList<string> bps)
+    {
+        const float indentStep = 12f;
+        var drawList = ImGui.GetWindowDrawList();
+        var guideColor = ImGui.GetColorU32(UiTheme.TreeGuideLineColor);
+        var drewUnreachableDivider = false;
+
+        for (var i = 0; i < flowOrder.Count; i++)
+        {
+            var row = flowOrder[i];
+            var node = row.Node;
+            if (!MatchesNodeFilter(node, searchQuery))
+                continue;
+
+            if (row.IsUnreachable && !drewUnreachableDivider)
+            {
+                drewUnreachableDivider = true;
+                ImGui.Spacing();
+                ImGui.TextColored(UiTheme.UnreachableMutedColor, $"── Unreachable ({_cachedUnreachableCount}) ──");
+                ImGui.Spacing();
+            }
+
+            var hasSchema = _registry.TryGet(node.Type, out var handler);
+            var def = hasSchema ? handler!.Definition : null;
+            var isSelected = string.Equals(_editingSelectedNodeId, node.Id, StringComparison.Ordinal);
+            var accent = row.IsUnreachable
+                ? UiTheme.UnreachableMutedColor
+                : UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
+            var outCount = _cachedOutEdgeCounts.TryGetValue(node.Id, out var c) ? c : 0;
+            var hasBp = bps.Contains(node.Id);
+            var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
+                               activeRunSnap.Status is RunStatus.Running or RunStatus.Paused;
+
+            var visualDepth = Math.Min(row.IndentDepth, WorkflowFlowSorter.MaxVisualIndent);
+            var rowStart = ImGui.GetCursorScreenPos();
+
+            ImGui.PushID(node.Id);
+            if (visualDepth > 0)
+                ImGui.Indent(visualDepth * indentStep);
+
+            if (isSelected)
+                ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.SidebarNavActiveBg);
+
+            UiTheme.DrawStatusDot(isActiveNode ? UiTheme.ActiveGreenColor : accent, 4f);
+            ImGui.SameLine(0f, 4f);
+
+            if (TryGetBranchBadge(row.IncomingPort, out var badgeText, out var badgeColor))
+            {
+                ImGui.TextColored(badgeColor, badgeText);
+                ImGui.SameLine(0f, 4f);
+            }
+
+            if (row.IsUnreachable)
+            {
+                ImGui.TextColored(UiTheme.WarningColor, "[UNREACHABLE]");
+                ImGui.SameLine(0f, 4f);
+            }
+
+            var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
+                ? cachedTitle
+                : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
+            var bpTag = hasBp ? " [BP]" : string.Empty;
+
+            if (row.IsUnreachable)
+                ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.UnreachableMutedColor);
+
+            if (ImGui.Selectable($"{row.FlowIndex}. {displayTitle}{bpTag}###nodeRow", isSelected))
+            {
+                _editingSelectedNodeId = node.Id;
+                _ghostConfigLoadedNodeId = null;
+                _ghostConfigError = null;
+            }
+
+            if (row.IsUnreachable)
+                ImGui.PopStyleColor();
+            if (isSelected)
+                ImGui.PopStyleColor();
+
+            ImGui.Indent(14f);
+            ImGui.TextDisabled($"{node.Type}  •  {outCount} out");
+
+            if (row.NonTreeRefs.Count > 0)
+            {
+                for (var r = 0; r < row.NonTreeRefs.Count; r++)
+                {
+                    if (r > 0) ImGui.SameLine(0f, 4f);
+                    var edgeRef = row.NonTreeRefs[r];
+                    var targetTitle = _cachedNodeDisplayTitles.TryGetValue(edgeRef.TargetNodeId, out var tTitle)
+                        ? tTitle
+                        : edgeRef.TargetNodeId;
+                    var isLoop = edgeRef.Kind == FlowEdgeRefKind.LoopBack;
+                    var chipColor = isLoop ? UiTheme.BranchPurpleColor : UiTheme.BranchCyanColor;
+                    var symbol = isLoop ? "↺" : "↳";
+
+                    ImGui.PushStyleColor(ImGuiCol.Text, chipColor);
+                    if (ImGui.SmallButton($"{symbol} #{edgeRef.TargetFlowIndex} {targetTitle}##jmp_{r}_{edgeRef.TargetNodeId}"))
+                    {
+                        _editingSelectedNodeId = edgeRef.TargetNodeId;
+                        _ghostConfigLoadedNodeId = null;
+                        _ghostConfigError = null;
+                    }
+                    ImGui.PopStyleColor();
+                    if (ImGui.IsItemHovered())
+                    {
+                        var kindText = isLoop ? "Loop back-edge" : "Merge jump";
+                        UiTheme.DrawWrappedTooltip($"{kindText} via {edgeRef.FromPort} -> #{edgeRef.TargetFlowIndex} {targetTitle}\nClick to select target node.");
+                    }
+                }
+            }
+
+            ImGui.Unindent(14f);
+
+            if (visualDepth > 0)
+                ImGui.Unindent(visualDepth * indentStep);
+
+            var rowEndY = ImGui.GetCursorScreenPos().Y - 2f;
+            for (var d = 0; d < visualDepth; d++)
+            {
+                var lineX = rowStart.X + d * indentStep + 5f;
+                drawList.AddLine(new Vector2(lineX, rowStart.Y), new Vector2(lineX, rowEndY), guideColor, 1f);
+            }
+
+            ImGui.PopID();
+        }
+    }
+
+    private void DrawRawArrayNodeList(
+        WorkflowGraph wf,
+        string searchQuery,
+        RunSnapshot activeRunSnap,
+        IReadOnlyList<string> bps)
+    {
+        for (var i = 0; i < wf.Nodes.Count; i++)
+        {
+            var node = wf.Nodes[i];
+            if (!MatchesNodeFilter(node, searchQuery))
+                continue;
+
+            var hasSchema = _registry.TryGet(node.Type, out var handler);
+            var def = hasSchema ? handler!.Definition : null;
+            var isSelected = string.Equals(_editingSelectedNodeId, node.Id, StringComparison.Ordinal);
+            var accent = UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
+            var outCount = _cachedOutEdgeCounts.TryGetValue(node.Id, out var c) ? c : 0;
+            var hasBp = bps.Contains(node.Id);
+            var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
+                               activeRunSnap.Status is RunStatus.Running or RunStatus.Paused;
+
+            ImGui.PushID(node.Id);
+            if (isSelected)
+                ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.SidebarNavActiveBg);
+
+            UiTheme.DrawStatusDot(isActiveNode ? UiTheme.ActiveGreenColor : accent, 4f);
+            ImGui.SameLine(0f, 4f);
+
+            var displayTitle = _cachedNodeDisplayTitles.TryGetValue(node.Id, out var cachedTitle)
+                ? cachedTitle
+                : (string.IsNullOrWhiteSpace(node.Label) ? (def?.DisplayName ?? node.Type) : node.Label);
+            var bpTag = hasBp ? " [BP]" : string.Empty;
+            if (ImGui.Selectable($"{i + 1}. {displayTitle}{bpTag}###nodeRow", isSelected))
+            {
+                _editingSelectedNodeId = node.Id;
+                _ghostConfigLoadedNodeId = null;
+                _ghostConfigError = null;
+            }
+
+            if (isSelected)
+                ImGui.PopStyleColor();
+
+            ImGui.Indent(16f);
+            ImGui.TextDisabled($"{node.Type}  •  {outCount} out");
+            ImGui.Unindent(16f);
+
+            ImGui.PopID();
+        }
+    }
+
+    private static bool MatchesNodeFilter(WorkflowNode node, string query)
+    {
+        if (string.IsNullOrEmpty(query))
+            return true;
+
+        return (node.Label ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+               node.Type.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+               node.Id.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryGetBranchBadge(string? incomingPort, out string badge, out Vector4 color)
+    {
+        badge = string.Empty;
+        color = UiTheme.MutedTextColor;
+        if (string.IsNullOrWhiteSpace(incomingPort) ||
+            string.Equals(incomingPort, "exec.out", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        switch (incomingPort.Trim().ToLowerInvariant())
+        {
+            case "exec.true":
+                badge = "[TRUE]";
+                color = UiTheme.ActiveGreenColor;
+                return true;
+            case "exec.false":
+                badge = "[FALSE]";
+                color = UiTheme.WarningColor;
+                return true;
+            case "exec.body":
+                badge = "[BODY]";
+                color = UiTheme.BranchPurpleColor;
+                return true;
+            case "exec.done":
+                badge = "[DONE]";
+                color = UiTheme.InfoAccentColor;
+                return true;
+            case "exec.error":
+                badge = "[ERR]";
+                color = UiTheme.ErrorColor;
+                return true;
+            default:
+                badge = $"[{incomingPort}]";
+                color = UiTheme.MutedTextColor;
+                return true;
+        }
     }
 
     private void DrawSelectedNodeInspector(WorkflowGraph wf, WorkflowNode node)
@@ -719,7 +1127,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextColored(UiTheme.SectionColor, $"{port.Label} ({port.Id})");
                 ImGui.SameLine(145f);
-                ImGui.SetNextItemWidth(Math.Max(160f, ImGui.GetContentRegionAvail().X - 90f));
+                ImGui.SetNextItemWidth(Math.Max(150f, ImGui.GetContentRegionAvail().X - 108f));
                 if (ImGui.BeginCombo("###portTarget", targetPreview))
                 {
                     if (ImGui.Selectable("(Disconnected)", edge is null))
@@ -737,7 +1145,23 @@ public sealed partial class RunnerHudWindow
                     ImGui.EndCombo();
                 }
 
-                if (edge is not null)
+                if (edge is null)
+                {
+                    ImGui.SameLine();
+                    var addBtnLabel = string.Equals(port.Id, "exec.out", StringComparison.OrdinalIgnoreCase)
+                        ? "+ Add Next###addNext"
+                        : "+ Branch###addNext";
+                    if (UiTheme.DrawAccentButton(addBtnLabel))
+                    {
+                        _addNextSourceNodeId = node.Id;
+                        _addNextSourcePortId = port.Id;
+                        _addNextSearchFilter = string.Empty;
+                        _openAddNextNodePopup = true;
+                    }
+                    if (ImGui.IsItemHovered())
+                        UiTheme.DrawWrappedTooltip($"Create a new node and connect it from {port.Id} in one undoable step.");
+                }
+                else
                 {
                     ImGui.SameLine();
                     if (ImGui.SmallButton("Jump###jmp"))
@@ -894,9 +1318,22 @@ public sealed partial class RunnerHudWindow
             else if (string.Equals(normalizedPreset, "custom", StringComparison.Ordinal))
             {
                 var cond = comp.Condition ?? string.Empty;
-                ImGui.SetNextItemWidth(-1f);
+                ImGui.SetNextItemWidth(Math.Max(160f, ImGui.GetContentRegionAvail().X - 52f));
                 if (ImGui.InputTextWithHint("Condition###compCond", "e.g. leves.allowances < $before.leveAllowances", ref cond, 512))
                     SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, condition: cond));
+                ImGui.SameLine();
+                if (ImGui.SmallButton("fx###compExprHelp"))
+                {
+                    _exprHelperNodeId = node.Id;
+                    _exprHelperParamKey = null;
+                    _exprHelperFieldType = ParameterFieldType.Expression;
+                    _exprHelperTargetCompletion = true;
+                    _exprHelperSearch = string.Empty;
+                    _exprHelperGroup = "All";
+                    _openExprHelperPopup = true;
+                }
+                if (ImGui.IsItemHovered())
+                    UiTheme.DrawWrappedTooltip("Insert canonical expression symbol or variable from ExpressionCatalog.");
             }
 
             if (!string.Equals(normalizedPreset, "custom", StringComparison.Ordinal))
@@ -1026,6 +1463,23 @@ public sealed partial class RunnerHudWindow
                 ImGui.SameLine();
                 if (UiTheme.DrawAccentButton("Capture Open Addons###pickAddons"))
                     CaptureOpenAddonsIntoNodeAsync(node.Id, p.Key);
+            }
+
+            if (p.AllowExpression || p.FieldType == ParameterFieldType.Expression)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("fx###exprHelp"))
+                {
+                    _exprHelperNodeId = node.Id;
+                    _exprHelperParamKey = p.Key;
+                    _exprHelperFieldType = p.FieldType;
+                    _exprHelperTargetCompletion = false;
+                    _exprHelperSearch = string.Empty;
+                    _exprHelperGroup = "All";
+                    _openExprHelperPopup = true;
+                }
+                if (ImGui.IsItemHovered())
+                    UiTheme.DrawWrappedTooltip("Insert canonical expression symbol or variable from ExpressionCatalog.");
             }
 
             ImGui.SetNextItemWidth(-1f);
@@ -1518,6 +1972,228 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.EndPopup();
+    }
+
+    private void DrawAddNextNodePopup()
+    {
+        if (_openAddNextNodePopup)
+        {
+            _openAddNextNodePopup = false;
+            ImGui.OpenPopup(AddNextNodePopupId);
+        }
+
+        if (!ImGui.BeginPopup(AddNextNodePopupId))
+            return;
+
+        var srcTitle = _addNextSourceNodeId is not null && _cachedNodeDisplayTitles.TryGetValue(_addNextSourceNodeId, out var title)
+            ? title
+            : (_addNextSourceNodeId ?? "Node");
+        ImGui.TextColored(UiTheme.SectionColor, $"Add & Connect from {srcTitle} ({_addNextSourcePortId ?? "exec.out"})");
+        ImGui.SetNextItemWidth(280f);
+        ImGui.InputTextWithHint("###addNextSearch", "Search node to add...", ref _addNextSearchFilter, 64);
+        ImGui.Separator();
+
+        var q = _addNextSearchFilter.Trim();
+        if (ImGui.BeginChild("###addNextList", new Vector2(310f, 300f), false))
+        {
+            var groups = _registry.GetDefinitions()
+                .Where(static d => !string.Equals(d.TypeId, "core.start", StringComparison.Ordinal))
+                .Where(d => q.Length == 0 ||
+                            d.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            d.TypeId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            d.Category.Contains(q, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(static d => d.Category);
+
+            var anyMatch = false;
+            foreach (var group in groups)
+            {
+                anyMatch = true;
+                ImGui.TextColored(UiTheme.SectionColor, group.Key);
+                foreach (var def in group)
+                {
+                    if (ImGui.Selectable($"  {def.DisplayName}  ({def.TypeId})###addNext_{def.TypeId}"))
+                    {
+                        if (_editingWorkflow is not null && _addNextSourceNodeId is not null && _addNextSourcePortId is not null)
+                        {
+                            var settings = _settingsBridge.GetSettings();
+                            var (withNode, added) = WorkflowGraphEditor.AddNode(
+                                _editingWorkflow,
+                                def,
+                                defaultTimeoutMs: settings.DefaultNodeTimeoutMs,
+                                defaultMaxRetries: settings.DefaultMaxRetries);
+
+                            if (added is not null)
+                            {
+                                var (connected, _) = WorkflowGraphEditor.Connect(
+                                    withNode,
+                                    _addNextSourceNodeId,
+                                    _addNextSourcePortId,
+                                    added.Id,
+                                    "exec.in");
+                                SetEditingWorkflow(connected);
+                                _editingSelectedNodeId = added.Id;
+                                _ghostConfigLoadedNodeId = null;
+                                _ghostConfigError = null;
+                                SetFeedback($"Added and wired '{def.DisplayName}' from {_addNextSourcePortId}.", isError: false);
+                            }
+                        }
+                        ImGui.CloseCurrentPopup();
+                    }
+                    if (ImGui.IsItemHovered())
+                        UiTheme.DrawWrappedTooltip(def.Description, 320f);
+                }
+                ImGui.Spacing();
+            }
+
+            if (!anyMatch)
+                ImGui.TextDisabled($"No nodes match \"{q}\".");
+        }
+        ImGui.EndChild();
+
+        ImGui.EndPopup();
+    }
+
+    private void DrawExprHelperPopup()
+    {
+        if (_openExprHelperPopup)
+        {
+            _openExprHelperPopup = false;
+            ImGui.OpenPopup(ExprHelperPopupId);
+        }
+
+        if (!ImGui.BeginPopup(ExprHelperPopupId))
+            return;
+
+        ImGui.TextColored(UiTheme.SectionColor, "Expression Helper (ExpressionCatalog)");
+        ImGui.SetNextItemWidth(340f);
+        ImGui.InputTextWithHint("###exprHelpSearch", "Filter symbols, variables, or legacy aliases...", ref _exprHelperSearch, 64);
+
+        var wf = _editingWorkflow;
+        var symbols = ExpressionCatalog.Default.GetSymbols();
+        var q = _exprHelperSearch.Trim();
+
+        // Compact group filter pills
+        for (var i = 0; i < ExprHelperGroupFilters.Length; i++)
+        {
+            if (i > 0 && i != 6) ImGui.SameLine(0f, 4f);
+            var g = ExprHelperGroupFilters[i];
+            var active = string.Equals(_exprHelperGroup, g, StringComparison.Ordinal);
+            if (active ? UiTheme.DrawAccentButton($"{g}##eg_{g}") : ImGui.SmallButton($"{g}##eg_{g}"))
+                _exprHelperGroup = g;
+        }
+
+        ImGui.Separator();
+
+        if (ImGui.BeginChild("###exprHelpList", new Vector2(420f, 280f), false))
+        {
+            var anyShown = false;
+
+            if (wf is not null && wf.Variables.Count > 0 &&
+                (string.Equals(_exprHelperGroup, "All", StringComparison.Ordinal) ||
+                 string.Equals(_exprHelperGroup, "Variables", StringComparison.Ordinal)))
+            {
+                var matchingVars = wf.Variables
+                    .Where(kv => q.Length == 0 ||
+                                 kv.Key.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 (kv.Value.Label ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (matchingVars.Count > 0)
+                {
+                    anyShown = true;
+                    ImGui.TextColored(UiTheme.SectionColor, "Workflow Variables");
+                    foreach (var (key, vDef) in matchingVars)
+                    {
+                        var exprToken = $"vars.{key}";
+                        if (ImGui.Selectable($"  {exprToken}  ({vDef.Type})###ehVar_{key}"))
+                        {
+                            InsertExpressionHelperToken(exprToken);
+                            ImGui.CloseCurrentPopup();
+                        }
+                        if (ImGui.IsItemHovered())
+                            UiTheme.DrawWrappedTooltip($"{vDef.Label ?? key} — Default: {vDef.Default.AsString()}");
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            if (!string.Equals(_exprHelperGroup, "Variables", StringComparison.Ordinal))
+            {
+                var grouped = symbols
+                    .Where(s => string.Equals(_exprHelperGroup, "All", StringComparison.Ordinal) ||
+                                string.Equals(s.Group, _exprHelperGroup, StringComparison.OrdinalIgnoreCase))
+                    .Where(s => q.Length == 0 ||
+                                s.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                s.Signature.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                s.Description.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                (s.LegacyAlias is not null && s.LegacyAlias.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                    .GroupBy(static s => s.Group);
+
+                foreach (var group in grouped)
+                {
+                    anyShown = true;
+                    ImGui.TextColored(UiTheme.SectionColor, group.Key);
+                    foreach (var sym in group)
+                    {
+                        var insertText = string.Equals(sym.Kind, "function", StringComparison.OrdinalIgnoreCase)
+                            ? sym.Signature
+                            : sym.Id;
+                        if (ImGui.Selectable($"  {sym.Signature}  -> {sym.ReturnType}###ehSym_{sym.Id}"))
+                        {
+                            InsertExpressionHelperToken(insertText);
+                            ImGui.CloseCurrentPopup();
+                        }
+                        if (ImGui.IsItemHovered())
+                        {
+                            var tip = sym.LegacyAlias is not null
+                                ? $"{sym.Description}\nExample: {sym.Example}\nLegacy alias: {sym.LegacyAlias}"
+                                : $"{sym.Description}\nExample: {sym.Example}";
+                            UiTheme.DrawWrappedTooltip(tip, 360f);
+                        }
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            if (!anyShown)
+                ImGui.TextDisabled($"No expression symbols match \"{q}\".");
+        }
+        ImGui.EndChild();
+
+        ImGui.EndPopup();
+    }
+
+    private void InsertExpressionHelperToken(string rawExprToken)
+    {
+        if (_editingWorkflow is null || _exprHelperNodeId is null)
+            return;
+
+        var node = _editingWorkflow.Nodes.FirstOrDefault(n => string.Equals(n.Id, _exprHelperNodeId, StringComparison.Ordinal));
+        if (node is null)
+            return;
+
+        if (_exprHelperTargetCompletion)
+        {
+            var existing = node.Completion?.Condition ?? string.Empty;
+            var nextCond = string.IsNullOrWhiteSpace(existing) ? rawExprToken : $"{existing} {rawExprToken}";
+            SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow, node.Id, condition: nextCond));
+            return;
+        }
+
+        if (_exprHelperParamKey is null)
+            return;
+
+        var current = node.Config.TryGetValue(_exprHelperParamKey, out var curVal)
+            ? curVal.AsString()
+            : string.Empty;
+        var token = _exprHelperFieldType == ParameterFieldType.Expression
+            ? rawExprToken
+            : $"{{{{ {rawExprToken} }}}}";
+        var nextText = string.IsNullOrWhiteSpace(current) ? token : $"{current} {token}";
+        SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
+            _editingWorkflow,
+            node.Id,
+            _exprHelperParamKey,
+            WorkflowGraphEditor.ParseParameterInput(nextText, _exprHelperFieldType)));
     }
 
     private void DrawNewWorkflowPopup()

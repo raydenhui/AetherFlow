@@ -186,6 +186,14 @@ public sealed class ImGuiDesignContractTests
             "WorkflowGraphEditor.AddVariable",
             "WorkflowGraphEditor.UpdateNodeCompletion",
             "WorkflowGraphEditor.ShouldShowLowSettleHint",
+            "WorkflowFlowSorter.Sort",
+            "GetCachedFlowOrder",
+            "DrawFlowOrderedNodeList",
+            "DrawAddNextNodePopup",
+            "DrawExprHelperPopup",
+            "UndoEditingWorkflow",
+            "RedoEditingWorkflow",
+            "ExpressionCatalog.Default.GetSymbols",
             "DrawNodeCompletionCard",
             "TestSingleNodeAsync"
         ];
