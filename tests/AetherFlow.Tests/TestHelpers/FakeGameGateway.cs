@@ -133,6 +133,11 @@ internal sealed class FakeGameGateway : IGameGateway
         return Task.FromResult(SelectYesNoResult);
     }
 
+    public List<CapturedLeveEntry> OpenLeves { get; } = [];
+    public CapturedMenuInfo? OpenMenu { get; set; }
+    public bool EnforceLeveTitleMatch { get; set; }
+    public uint LastAcceptedLeveId { get; private set; }
+
     public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -148,6 +153,21 @@ internal sealed class FakeGameGateway : IGameGateway
             _readyAddons.Remove("JournalResult");
             return Task.FromResult(true);
         }
+
+        if (string.Equals(mode, "accept", StringComparison.OrdinalIgnoreCase))
+        {
+            if (leveId == 0 && !string.IsNullOrWhiteSpace(titleContains) && (OpenLeves.Count > 0 || EnforceLeveTitleMatch))
+            {
+                if (!AetherFlow.Core.Nodes.LeveActionNodeHandler.TryMatchOpenLeveId(OpenLeves, titleContains, out var matchedId))
+                    return Task.FromResult(false);
+
+                LastAcceptedLeveId = matchedId;
+                return Task.FromResult(true);
+            }
+
+            LastAcceptedLeveId = leveId;
+        }
+
         return Task.FromResult(true);
     }
 
@@ -219,6 +239,47 @@ internal sealed class FakeGameGateway : IGameGateway
 
     public Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct)
         => Task.FromResult<IReadOnlyList<string>>(_readyAddons.ToArray());
+
+    public Task<CapturedMenuInfo?> CaptureOpenMenuAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(OpenMenu);
+    }
+
+    public Task<IReadOnlyList<CapturedLeveEntry>> CaptureOpenLevesAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<CapturedLeveEntry>>(OpenLeves.ToArray());
+    }
+
+    public Task<IReadOnlyList<CapturedInventoryItem>> CaptureInventoryItemsAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var totals = new Dictionary<uint, (int Nq, int Hq)>();
+        foreach (var ((rawId, isHq), qty) in _items)
+        {
+            if (qty <= 0) continue;
+            var baseId = AetherFlow.Core.Model.WorkflowItemExtractor.NormalizeItemId(rawId);
+            if (baseId == 0) continue;
+            totals.TryGetValue(baseId, out var cur);
+            totals[baseId] = isHq ? (cur.Nq, cur.Hq + qty) : (cur.Nq + qty, cur.Hq);
+        }
+
+        var result = new List<CapturedInventoryItem>(totals.Count);
+        foreach (var (id, (nq, hq)) in totals)
+        {
+            var meta = SearchCatalog.FirstOrDefault(e => e.ItemId == id);
+            result.Add(new CapturedInventoryItem(
+                id,
+                meta?.Name ?? $"Item #{id}",
+                nq,
+                hq,
+                meta?.CanBeHq ?? hq > 0));
+        }
+
+        result.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult<IReadOnlyList<CapturedInventoryItem>>(result);
+    }
 
     public IReadOnlyList<uint> LastPinnedItemIds { get; private set; } = [];
     public IReadOnlyList<uint> LastAutoDiscoveredItemIds { get; private set; } = [];

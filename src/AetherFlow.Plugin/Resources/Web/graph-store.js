@@ -496,6 +496,14 @@ export function filterAndSortExecutions(runs = [], { search = '', status = 'all'
 }
 
 /**
+ * Escape regex metacharacters while preserving CJK / Unicode characters verbatim.
+ */
+export function escapeRegexPattern(text) {
+  if (text === null || text === undefined) return '';
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
  * Coerce a raw Inspector input value according to schema fieldType while
  * preserving `{{ ... }}` expression templates untouched.
  */
@@ -514,7 +522,7 @@ export function parseConfigValue(raw, fieldType) {
     return raw;
   }
 
-  if (fieldType === 'int' || fieldType === 'itemPicker' || fieldType === 'npcPicker') {
+  if (fieldType === 'int' || fieldType === 'itemPicker' || fieldType === 'npcPicker' || fieldType === 'levePicker') {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
       return Math.trunc(raw);
     }

@@ -7,7 +7,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | Path | Target | Role |
 | :--- | :--- | :--- |
 | `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue` (with cached `JsonValuePayload`, `1 MiB` / depth `32` bounds), `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor` (including `"json"` variables), `WorkflowFlowSorter`, `WorkflowItemExtractor`, and JSON serialization. |
-| `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot` (including `WatchedItemSnapshot`), `ItemSearchEntry`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
+| `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot` (including `WatchedItemSnapshot`, `CapturedMenuInfo`, `CapturedLeveEntry`, `CapturedInventoryItem`), `ItemSearchEntry`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
 | `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()`, `??`, ternary `?:`, 3-tier root precedence with `$node`/`$json`/`$prev`/`$item`/`$index`/`$before`, and cached ASTs), `ExpressionDataHelpers` (23 pure JSON/array/string/math/type helpers), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, `ExecutionFrame` loop state & `$json`/`$prev` tracking, post-action completion polling, opt-in stuck-loop watchdog, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy` (edge-latched logout, death, zone-change, cutscene, duty-pop, Tell, and GM-chat rules), `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 20 standalone built-in nodes (including `core.transform`, `core.switch`, and `core.forEach`). |
@@ -97,7 +97,7 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | `history.list` / `history.get` / `history.delete` / `history.clear` / `history.export` | Queries paginated persisted execution summaries, loads full `RunHistoryDetail` traces/logs off-thread (with `WorkflowGraph.IsValidId` path-traversal checks), deletes/clears records, and exports run detail JSON. |
 | `logs.clear` | Clears `WorkflowRunner`'s structured log ring buffer. |
 | `debug.setBreakpoints` | Updates active breakpoint node IDs. |
-| `capture.targetNpc` / `capture.openAddons` / `game.status` | Live game pickers and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
+| `capture.targetNpc` / `capture.openAddons` / `capture.openMenu` / `capture.openLeves` / `capture.inventoryItems` / `game.status` | Live game pickers (NPC, addons, open menu options, open/accepted leves, player inventory) and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
 | `game.searchItems` / `game.setWatchedItems` / `game.watchWorkflow` | Searches cached Lumina items off-thread, persists pinned watched item IDs (`Configuration.WatchedItemIds`), and updates workflow auto-discovered watched items via `WorkflowItemExtractor`. |
 | `settings.get` / `settings.update` / `settings.reset` | Reads, persists, and resets plugin & studio settings via `IPluginSettingsStore` (`PluginSettingsBridge`). |
 

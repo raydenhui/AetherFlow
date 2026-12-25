@@ -581,6 +581,31 @@
     </div>
   </div>
 
+  <!-- Inline Live Game Picker Modal (Item / Menu / Leve) -->
+  <div id="live-picker-backdrop" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="live-picker-title">
+    <div class="dialog live-picker-dialog">
+      <div class="dialog-header live-picker-head">
+        <span id="live-picker-title">Pick Item</span>
+        <div class="live-picker-head-actions">
+          <button id="live-picker-refresh" class="btn btn-xs" type="button">Refresh</button>
+          <button id="live-picker-close" class="btn btn-ghost btn-xs" type="button" aria-label="Close picker">Close</button>
+        </div>
+      </div>
+      <div class="dialog-body live-picker-body">
+        <div id="live-picker-tabs" class="live-picker-tabs hidden" role="tablist">
+          <button id="live-picker-tab-inv" class="live-picker-tab active" data-lp-tab="inventory" type="button" role="tab" aria-selected="true">In Inventory</button>
+          <button id="live-picker-tab-all" class="live-picker-tab" data-lp-tab="all" type="button" role="tab" aria-selected="false">All Items</button>
+        </div>
+        <label id="live-picker-option-row" class="live-picker-option hidden">
+          <input id="live-picker-extra-check" type="checkbox" />
+          <span id="live-picker-extra-label"></span>
+        </label>
+        <input id="live-picker-search" class="input" type="search" placeholder="Search..." autocomplete="off" />
+        <div id="live-picker-list" class="live-picker-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Slide-Over Node Detail Drawer (Progressive Disclosure) -->
   <div id="node-detail-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nd-title">
     <aside id="node-detail-drawer" class="detail-drawer">

@@ -11,6 +11,7 @@ import {
   computeSelectionBounds,
   computeTidyLayout,
   computeTidySelectionLayout,
+  escapeRegexPattern,
   filterAndSortExecutions,
   filterAndSortWorkflows,
   formatDurationMs,
@@ -142,6 +143,8 @@ const state = {
   watchWorkflowTimer: null,
   invSearchTimer: null,
   invSearchSeq: 0,
+  itemNameCache: new Map(),
+  livePicker: null,
   testPins: {},
 
   selectedNodeIds: new Set(),
@@ -386,6 +389,19 @@ const els = {
   dialogForm: $('dialog-form'),
   dialogContent: $('dialog-content'),
   dialogError: $('dialog-error'),
+
+  livePickerBackdrop: $('live-picker-backdrop'),
+  livePickerTitle: $('live-picker-title'),
+  livePickerRefresh: $('live-picker-refresh'),
+  livePickerClose: $('live-picker-close'),
+  livePickerTabs: $('live-picker-tabs'),
+  livePickerTabInv: $('live-picker-tab-inv'),
+  livePickerTabAll: $('live-picker-tab-all'),
+  livePickerOptionRow: $('live-picker-option-row'),
+  livePickerExtraCheck: $('live-picker-extra-check'),
+  livePickerExtraLabel: $('live-picker-extra-label'),
+  livePickerSearch: $('live-picker-search'),
+  livePickerList: $('live-picker-list'),
   dialogCancel: $('dialog-cancel'),
   dialogConfirm: $('dialog-confirm'),
   toastStack: $('toast-stack')
@@ -708,6 +724,11 @@ function connect() {
       appendLogEntry(msg.payload);
     } else if (msg.event === 'game.status') {
       state.game = msg.payload;
+      if (state.game && Array.isArray(state.game.watchedItems)) {
+        for (const wi of state.game.watchedItems) {
+          if (wi && wi.itemId && wi.name) state.itemNameCache.set(Number(wi.itemId), String(wi.name));
+        }
+      }
       if (!els.paneGame.classList.contains('hidden')) {
         renderGameStatePanel();
       }
@@ -4889,7 +4910,18 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         : (p.fieldType === 'expression' ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Expression</span>` : '');
       const actionBtnHtml = p.fieldType === 'npcPicker'
         ? `<button type="button" class="btn btn-xs picker-btn">Pick Target</button>`
-        : (p.fieldType === 'addonPicker' ? `<button type="button" class="btn btn-xs picker-btn">Capture Open</button>` : '');
+        : (p.fieldType === 'addonPicker'
+            ? `<button type="button" class="btn btn-xs picker-btn">Capture Open</button>`
+            : (p.fieldType === 'itemPicker'
+                ? `<button type="button" class="btn btn-xs picker-btn">Pick Item</button>`
+                : (p.fieldType === 'menuPicker'
+                    ? `<button type="button" class="btn btn-xs picker-btn">Capture Menu</button>`
+                    : (p.fieldType === 'levePicker'
+                        ? `<button type="button" class="btn btn-xs picker-btn">Pick Leve</button>`
+                        : ''))));
+      const itemBadgeHtml = p.fieldType === 'itemPicker'
+        ? `<div class="picker-value-badge hidden"></div>`
+        : '';
       const varChipsHtml = (showQuickVarChips && p.allowExpression && wfVars.length > 0)
         ? `<div class="quick-vars${isExprMode ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
         : '';
@@ -4897,10 +4929,24 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       group.innerHTML = `
         <div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label>${modeToggle}</div>
         <div class="field-input-row"><input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />${actionBtnHtml}</div>
+        ${itemBadgeHtml}
         ${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}
         ${varChipsHtml}
       `;
       const inp = group.querySelector('input');
+      const itemBadgeEl = group.querySelector('.picker-value-badge');
+      const syncItemBadge = (rawStr) => {
+        if (!itemBadgeEl) return;
+        const baseId = normalizeItemId(rawStr);
+        if (baseId > 0 && state.itemNameCache.has(baseId)) {
+          itemBadgeEl.textContent = `${state.itemNameCache.get(baseId)} (#${baseId})`;
+          itemBadgeEl.classList.remove('hidden');
+        } else {
+          itemBadgeEl.textContent = '';
+          itemBadgeEl.classList.add('hidden');
+        }
+      };
+      syncItemBadge(val);
       const syncExprUI = (rawStr) => {
         const exprNow = p.fieldType === 'expression' || String(rawStr).includes('{{');
         inp.classList.toggle('is-expression', exprNow);
@@ -4911,6 +4957,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       inp.addEventListener('input', (e) => {
         store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
         syncExprUI(e.target.value);
+        syncItemBadge(e.target.value);
         syncParamVisibility();
         onAnyChange();
       });
@@ -4937,7 +4984,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
               inp.dispatchEvent(new Event('input'));
               addLocalLog('INFO', `Captured target NPC: ${info.name} (DataId=${info.dataId})`, node.id);
               showToast(`Captured NPC: ${info.name}`);
-            } else {
+            } else if (p.fieldType === 'addonPicker') {
               const addons = await rpc('capture.openAddons');
               const joined = Array.isArray(addons) ? addons.join(',') : '';
               if (!joined) {
@@ -4948,6 +4995,55 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
               inp.dispatchEvent(new Event('input'));
               addLocalLog('INFO', `Captured open addons: ${joined}`, node.id);
               showToast('Captured open addons');
+            } else if (p.fieldType === 'itemPicker') {
+              openLivePickerModal({
+                mode: 'item',
+                nodeId: node.id,
+                paramKey: p.key,
+                onSelect: ({ itemId, name }) => {
+                  const baseId = normalizeItemId(itemId);
+                  if (baseId > 0 && name) state.itemNameCache.set(baseId, name);
+                  inp.value = String(baseId);
+                  inp.dispatchEvent(new Event('input'));
+                  addLocalLog('INFO', `Selected item: ${name} (#${baseId})`, node.id);
+                  showToast(`Selected item: ${name}`);
+                }
+              });
+            } else if (p.fieldType === 'menuPicker') {
+              openLivePickerModal({
+                mode: 'menu',
+                nodeId: node.id,
+                paramKey: p.key,
+                onSelect: ({ index, text, alsoSetExtra }) => {
+                  const escaped = escapeRegexPattern(text);
+                  const patch = { [p.key]: escaped };
+                  if (alsoSetExtra) patch.fallbackIndex = index;
+                  store.updateNode(node.id, { config: patch });
+                  inp.value = escaped;
+                  syncExprUI(escaped);
+                  if (alsoSetExtra) renderInspector();
+                  else onAnyChange();
+                  addLocalLog('INFO', `Captured menu option [${index}]: ${text}`, node.id);
+                  showToast(`Captured menu option [${index}]`);
+                }
+              });
+            } else if (p.fieldType === 'levePicker') {
+              openLivePickerModal({
+                mode: 'leve',
+                nodeId: node.id,
+                paramKey: p.key,
+                onSelect: ({ leveId, title, alsoSetExtra }) => {
+                  const patch = { [p.key]: Number(leveId) || 0 };
+                  if (alsoSetExtra && title) patch.titleContains = title;
+                  store.updateNode(node.id, { config: patch });
+                  inp.value = String(patch[p.key]);
+                  syncExprUI(inp.value);
+                  if (alsoSetExtra) renderInspector();
+                  else onAnyChange();
+                  addLocalLog('INFO', `Selected leve: ${title} (#${leveId})`, node.id);
+                  showToast(`Selected leve: ${title}`);
+                }
+              });
             }
           } catch (err) {
             showToast(`Capture failed: ${err.message}`);
@@ -5884,6 +5980,340 @@ function closeDialog() {
   state.dialogRequireCtrl = false;
   els.dialogConfirm.disabled = false;
 }
+
+function closeLivePickerModal() {
+  if (state.livePicker && state.livePicker.searchTimer) {
+    clearTimeout(state.livePicker.searchTimer);
+  }
+  state.livePicker = null;
+  els.livePickerBackdrop.classList.add('hidden');
+  els.livePickerList.innerHTML = '';
+}
+
+function renderLivePickerList() {
+  const ctx = state.livePicker;
+  if (!ctx) return;
+
+  const list = els.livePickerList;
+  list.innerHTML = '';
+
+  if (ctx.loading) {
+    list.innerHTML = `<div class="empty-note">${escapeHtml(ctx.loadingText || 'Loading from FFXIV...')}</div>`;
+    return;
+  }
+
+  if (ctx.error) {
+    list.innerHTML = `<div class="empty-note" style="color:var(--danger-text);">${escapeHtml(ctx.error)}</div>`;
+    return;
+  }
+
+  const q = els.livePickerSearch.value.trim().toLowerCase();
+
+  if (ctx.mode === 'item') {
+    const isAllTab = ctx.tab === 'all';
+    if (isAllTab && !q) {
+      list.innerHTML = '<div class="empty-note">Type an item name or ID to search all FFXIV items.</div>';
+      return;
+    }
+
+    const source = isAllTab ? ctx.allItems : ctx.inventoryItems;
+    const filtered = !q || isAllTab
+      ? source
+      : source.filter((it) =>
+          String(it.name || '').toLowerCase().includes(q) ||
+          String(it.itemId || '').includes(q));
+
+    if (filtered.length === 0) {
+      list.innerHTML = isAllTab
+        ? `<div class="empty-note">No items matched "${escapeHtml(els.livePickerSearch.value.trim())}".</div>`
+        : '<div class="empty-note">No matching items in player inventory (or not logged in). Switch to "All Items" to search the full catalog.</div>';
+      return;
+    }
+
+    for (const item of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'live-picker-row';
+      const pillsHtml = isAllTab
+        ? (item.canBeHq ? '<span class="gs-inv-pill is-hq">HQ</span>' : '')
+        : `<span class="gs-inv-pill is-hq">HQ ${Number(item.hqCount || 0).toLocaleString()}</span><span class="gs-inv-pill is-nq">NQ ${Number(item.nqCount || 0).toLocaleString()}</span>`;
+      btn.innerHTML = `
+        <span class="live-picker-main">
+          <span class="live-picker-row-title">${escapeHtml(item.name || `Item #${item.itemId}`)}</span>
+          <span class="live-picker-row-sub">#${escapeHtml(String(item.itemId))}</span>
+        </span>
+        <span class="live-picker-pills">${pillsHtml}</span>
+      `;
+      btn.addEventListener('click', () => {
+        const cb = ctx.onSelect;
+        closeLivePickerModal();
+        cb({ itemId: item.itemId, name: item.name || `Item #${item.itemId}` });
+      });
+      list.appendChild(btn);
+    }
+    return;
+  }
+
+  if (ctx.mode === 'menu') {
+    const menu = ctx.menuInfo;
+    const entries = menu && Array.isArray(menu.entries) ? menu.entries : [];
+    const filtered = q
+      ? entries.filter((e) => String(e.text || '').toLowerCase().includes(q) || String(e.index).includes(q))
+      : entries;
+
+    if (entries.length === 0) {
+      list.innerHTML = '<div class="empty-note">No SelectString or SelectIconString window is currently open in FFXIV. Open a dialogue menu and click Refresh.</div>';
+      return;
+    }
+
+    if (filtered.length === 0) {
+      list.innerHTML = `<div class="empty-note">No menu options matched "${escapeHtml(els.livePickerSearch.value.trim())}".</div>`;
+      return;
+    }
+
+    for (const entry of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'live-picker-row';
+      btn.innerHTML = `
+        <span class="live-picker-main">
+          <span class="live-picker-row-title">${escapeHtml(entry.text || '(empty)')}</span>
+          <span class="live-picker-row-sub">Index [${escapeHtml(String(entry.index))}] · ${escapeHtml(menu.addonName || 'SelectString')}</span>
+        </span>
+        <span class="live-picker-pills"><span class="gs-inv-pill">[${escapeHtml(String(entry.index))}]</span></span>
+      `;
+      btn.addEventListener('click', () => {
+        const alsoSetExtra = els.livePickerExtraCheck.checked;
+        const cb = ctx.onSelect;
+        closeLivePickerModal();
+        cb({ index: entry.index, text: entry.text || '', addonName: menu.addonName, alsoSetExtra });
+      });
+      list.appendChild(btn);
+    }
+    return;
+  }
+
+  if (ctx.mode === 'leve') {
+    const leves = Array.isArray(ctx.leves) ? ctx.leves : [];
+    const filtered = q
+      ? leves.filter((l) => String(l.title || '').toLowerCase().includes(q) || String(l.leveId || '').includes(q))
+      : leves;
+
+    if (leves.length === 0) {
+      list.innerHTML = '<div class="empty-note">No open GuildLeve entries or accepted leves found. Open a Levemete window in FFXIV and click Refresh.</div>';
+      return;
+    }
+
+    if (filtered.length === 0) {
+      list.innerHTML = `<div class="empty-note">No leves matched "${escapeHtml(els.livePickerSearch.value.trim())}".</div>`;
+      return;
+    }
+
+    for (const leve of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'live-picker-row';
+      const lvText = leve.classJobLevel > 0 ? `Lv.${leve.classJobLevel} · ` : '';
+      const pills = leve.isAccepted
+        ? '<span class="gs-inv-badge is-auto">Accepted</span>'
+        : '<span class="gs-inv-badge is-pinned">Open</span>';
+      btn.innerHTML = `
+        <span class="live-picker-main">
+          <span class="live-picker-row-title">${escapeHtml(leve.title || `Leve #${leve.leveId}`)}</span>
+          <span class="live-picker-row-sub">${escapeHtml(lvText)}#${escapeHtml(String(leve.leveId))}</span>
+        </span>
+        <span class="live-picker-pills">${pills}</span>
+      `;
+      btn.addEventListener('click', () => {
+        const alsoSetExtra = els.livePickerExtraCheck.checked;
+        const cb = ctx.onSelect;
+        closeLivePickerModal();
+        cb({ leveId: leve.leveId, title: leve.title || '', alsoSetExtra });
+      });
+      list.appendChild(btn);
+    }
+  }
+}
+
+async function fetchLivePickerData() {
+  const ctx = state.livePicker;
+  if (!ctx) return;
+
+  const seq = ++ctx.reqSeq;
+  ctx.error = null;
+
+  if (ctx.mode === 'item') {
+    if (ctx.tab === 'inventory') {
+      ctx.loading = true;
+      ctx.loadingText = 'Scanning player bags...';
+      renderLivePickerList();
+      try {
+        const items = await rpc('capture.inventoryItems');
+        if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+        ctx.inventoryItems = Array.isArray(items) ? items : [];
+        for (const it of ctx.inventoryItems) {
+          if (it && it.itemId && it.name) state.itemNameCache.set(Number(it.itemId), String(it.name));
+        }
+        ctx.loading = false;
+      } catch (err) {
+        if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+        ctx.loading = false;
+        ctx.error = err.message;
+      }
+      renderLivePickerList();
+    } else {
+      const q = els.livePickerSearch.value.trim();
+      if (!q) {
+        ctx.allItems = [];
+        ctx.loading = false;
+        renderLivePickerList();
+        return;
+      }
+      ctx.loading = true;
+      ctx.loadingText = 'Searching Lumina item catalog...';
+      renderLivePickerList();
+      try {
+        const items = await rpc('game.searchItems', { query: q, limit: 25 });
+        if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+        ctx.allItems = Array.isArray(items) ? items : [];
+        for (const it of ctx.allItems) {
+          if (it && it.itemId && it.name) state.itemNameCache.set(Number(it.itemId), String(it.name));
+        }
+        ctx.loading = false;
+      } catch (err) {
+        if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+        ctx.loading = false;
+        ctx.error = err.message;
+      }
+      renderLivePickerList();
+    }
+    return;
+  }
+
+  if (ctx.mode === 'menu') {
+    ctx.loading = true;
+    ctx.loadingText = 'Reading open SelectString / SelectIconString menu...';
+    renderLivePickerList();
+    try {
+      const info = await rpc('capture.openMenu');
+      if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+      ctx.menuInfo = info || null;
+      els.livePickerTitle.textContent = info && info.addonName
+        ? `Capture Menu (${info.addonName})`
+        : 'Capture Menu';
+      ctx.loading = false;
+    } catch (err) {
+      if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+      ctx.loading = false;
+      ctx.error = err.message;
+    }
+    renderLivePickerList();
+    return;
+  }
+
+  if (ctx.mode === 'leve') {
+    ctx.loading = true;
+    ctx.loadingText = 'Capturing open GuildLeve & accepted leves...';
+    renderLivePickerList();
+    try {
+      const leves = await rpc('capture.openLeves');
+      if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+      ctx.leves = Array.isArray(leves) ? leves : [];
+      ctx.loading = false;
+    } catch (err) {
+      if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
+      ctx.loading = false;
+      ctx.error = err.message;
+    }
+    renderLivePickerList();
+  }
+}
+
+function syncLivePickerTabUI() {
+  const ctx = state.livePicker;
+  if (!ctx || ctx.mode !== 'item') return;
+  const isInv = ctx.tab === 'inventory';
+  els.livePickerTabInv.classList.toggle('active', isInv);
+  els.livePickerTabInv.setAttribute('aria-selected', isInv ? 'true' : 'false');
+  els.livePickerTabAll.classList.toggle('active', !isInv);
+  els.livePickerTabAll.setAttribute('aria-selected', !isInv ? 'true' : 'false');
+  els.livePickerSearch.placeholder = isInv
+    ? 'Filter inventory items by name or ID...'
+    : 'Search all FFXIV items by name or ID...';
+}
+
+function openLivePickerModal({ mode, nodeId, paramKey, onSelect }) {
+  state.livePicker = {
+    mode,
+    nodeId,
+    paramKey,
+    onSelect,
+    tab: 'inventory',
+    loading: false,
+    loadingText: '',
+    error: null,
+    reqSeq: 0,
+    searchTimer: null,
+    inventoryItems: [],
+    allItems: [],
+    menuInfo: null,
+    leves: []
+  };
+
+  els.livePickerSearch.value = '';
+  els.livePickerTabs.classList.toggle('hidden', mode !== 'item');
+  els.livePickerOptionRow.classList.toggle('hidden', mode === 'item');
+
+  if (mode === 'item') {
+    els.livePickerTitle.textContent = 'Pick Item';
+    syncLivePickerTabUI();
+  } else if (mode === 'menu') {
+    els.livePickerTitle.textContent = 'Capture Menu';
+    els.livePickerExtraCheck.checked = true;
+    els.livePickerExtraLabel.textContent = 'Also set Fallback Index';
+    els.livePickerSearch.placeholder = 'Filter menu options...';
+  } else {
+    els.livePickerTitle.textContent = 'Pick Levequest';
+    els.livePickerExtraCheck.checked = false;
+    els.livePickerExtraLabel.textContent = 'Also fill Title Substring';
+    els.livePickerSearch.placeholder = 'Filter leve title or ID...';
+  }
+
+  els.livePickerBackdrop.classList.remove('hidden');
+  els.livePickerSearch.focus();
+  fetchLivePickerData();
+}
+
+els.livePickerClose.addEventListener('click', closeLivePickerModal);
+els.livePickerBackdrop.addEventListener('mousedown', (e) => {
+  if (e.target === els.livePickerBackdrop) closeLivePickerModal();
+});
+els.livePickerRefresh.addEventListener('click', () => fetchLivePickerData());
+els.livePickerTabInv.addEventListener('click', () => {
+  if (!state.livePicker || state.livePicker.mode !== 'item') return;
+  state.livePicker.tab = 'inventory';
+  syncLivePickerTabUI();
+  fetchLivePickerData();
+});
+els.livePickerTabAll.addEventListener('click', () => {
+  if (!state.livePicker || state.livePicker.mode !== 'item') return;
+  state.livePicker.tab = 'all';
+  syncLivePickerTabUI();
+  fetchLivePickerData();
+});
+els.livePickerSearch.addEventListener('input', () => {
+  const ctx = state.livePicker;
+  if (!ctx) return;
+  if (ctx.mode === 'item' && ctx.tab === 'all') {
+    if (ctx.searchTimer) clearTimeout(ctx.searchTimer);
+    ctx.searchTimer = setTimeout(() => {
+      ctx.searchTimer = null;
+      fetchLivePickerData();
+    }, 150);
+  } else {
+    renderLivePickerList();
+  }
+});
 
 function openNewWorkflowDialog() {
   openDialog({
@@ -7051,6 +7481,7 @@ function setSpacePanHeld(held) {
 function hasOpenModalOrMenu() {
   return (
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
@@ -7101,6 +7532,7 @@ window.addEventListener('keydown', (e) => {
     closeAlignMenu();
     els.wfMenu.classList.add('hidden');
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
+    if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
@@ -7124,6 +7556,7 @@ window.addEventListener('keydown', (e) => {
     isEditableElement(e.target) ||
     isEditableElement(document.activeElement) ||
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||

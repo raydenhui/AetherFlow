@@ -463,30 +463,47 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         }, ct);
 
     public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct)
-        => DispatchAsync(() =>
+    {
+        var normalizedMode = mode.ToLowerInvariant();
+        if (normalizedMode == "accept" && leveId == 0 && !string.IsNullOrWhiteSpace(titleContains))
+            return GatewayAsyncHelper.AcceptLeveByTitleAsync(this, titleContains, ct);
+
+        return DispatchAsync(() => ExecuteLeveActionOnMainThread(normalizedMode, leveId), ct);
+    }
+
+    internal Task<bool> FireAcceptLeveOnMainThreadAsync(uint leveId, CancellationToken ct)
+        => DispatchAsync(() => ExecuteLeveActionOnMainThread("accept", leveId), ct);
+
+    private bool ExecuteLeveActionOnMainThread(string normalizedMode, uint leveId)
+    {
+        switch (normalizedMode)
         {
-            switch (mode.ToLowerInvariant())
-            {
-                case "complete":
-                    if (!TryGetReadyAddon("JournalResult", out var jr)) return false;
-                    new AddonMaster.JournalResult(jr).Complete();
-                    return true;
+            case "complete":
+                if (!TryGetReadyAddon("JournalResult", out var jr)) return false;
+                new AddonMaster.JournalResult(jr).Complete();
+                return true;
 
-                case "close":
-                    if (!TryGetReadyAddon("GuildLeve", out var glClose)) return true;
-                    glClose->Close(true);
-                    return true;
+            case "close":
+                if (!TryGetReadyAddon("GuildLeve", out var glClose)) return true;
+                glClose->Close(true);
+                return true;
 
-                case "accept":
-                    if (!TryGetReadyAddon("GuildLeve", out var gl)) return false;
-                    // Select first matching leve via GuildLeve callback (index 0 fallback when leveId == 0)
-                    ECommons.Automation.Callback.Fire(gl, true, 3, (int)leveId);
-                    return true;
+            case "accept":
+                if (!TryGetReadyAddon("GuildLeve", out var gl)) return false;
+                var targetId = leveId;
+                if (targetId == 0)
+                {
+                    var openRaw = ReadOpenGuildLeveEntriesOnMainThread((AddonGuildLeve*)gl);
+                    if (openRaw.Count > 0 && openRaw[0].LeveId > 0)
+                        targetId = openRaw[0].LeveId;
+                }
+                ECommons.Automation.Callback.Fire(gl, true, 3, (int)targetId);
+                return true;
 
-                default:
-                    return false;
-            }
-        }, ct);
+            default:
+                return false;
+        }
+    }
 
     public Task<bool> JournalActionAsync(string action, CancellationToken ct)
         => DispatchAsync(() =>
@@ -692,6 +709,154 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             return open;
         }, ct);
 
+    public Task<CapturedMenuInfo?> CaptureOpenMenuAsync(CancellationToken ct)
+        => DispatchAsync<CapturedMenuInfo?>(() =>
+        {
+            if (TryGetReadyAddon("SelectString", out var ss))
+            {
+                var master = new AddonMaster.SelectString(ss);
+                var entries = master.Entries
+                    .Select((e, i) => new CapturedMenuEntry(i, e.Text ?? string.Empty))
+                    .ToArray();
+                return new CapturedMenuInfo("SelectString", entries);
+            }
+
+            if (TryGetReadyAddon("SelectIconString", out var sis))
+            {
+                var master = new AddonMaster.SelectIconString(sis);
+                var entries = master.Entries
+                    .Select((e, i) => new CapturedMenuEntry(i, e.Text ?? string.Empty))
+                    .ToArray();
+                return new CapturedMenuInfo("SelectIconString", entries);
+            }
+
+            return null;
+        }, ct);
+
+    public Task<IReadOnlyList<CapturedLeveEntry>> CaptureOpenLevesAsync(CancellationToken ct)
+        => GatewayAsyncHelper.CaptureOpenLevesAsync(
+            DispatchAsync(CaptureOpenLevesRawOnMainThread, ct),
+            _itemCache,
+            ct);
+
+    private (List<(uint LeveId, string VisibleText)> OpenRaw, List<uint> AcceptedIds) CaptureOpenLevesRawOnMainThread()
+    {
+        List<(uint LeveId, string VisibleText)> openList = [];
+        if (TryGetReadyAddon("GuildLeve", out var gl))
+            openList = ReadOpenGuildLeveEntriesOnMainThread((AddonGuildLeve*)gl);
+
+        var accepted = new List<uint>();
+        var qm = QuestManager.Instance();
+        if (qm != null)
+        {
+            var leves = qm->LeveQuests;
+            for (var i = 0; i < leves.Length; i++)
+            {
+                var id = (uint)leves[i].LeveId;
+                if (id != 0)
+                    accepted.Add(id);
+            }
+        }
+
+        return (openList, accepted);
+    }
+
+    public Task<IReadOnlyList<CapturedInventoryItem>> CaptureInventoryItemsAsync(CancellationToken ct)
+        => GatewayAsyncHelper.CaptureInventoryItemsAsync(
+            DispatchAsync(CaptureInventoryTotalsOnMainThread, ct),
+            _itemCache,
+            ct);
+
+    private Dictionary<uint, (int Nq, int Hq)> CaptureInventoryTotalsOnMainThread()
+    {
+        var totals = new Dictionary<uint, (int Nq, int Hq)>(140);
+        var inv = InventoryManager.Instance();
+        if (inv == null)
+            return totals;
+
+        ReadOnlySpan<InventoryType> bags =
+        [
+            InventoryType.Inventory1,
+            InventoryType.Inventory2,
+            InventoryType.Inventory3,
+            InventoryType.Inventory4
+        ];
+
+        for (var b = 0; b < bags.Length; b++)
+        {
+            var container = inv->GetInventoryContainer(bags[b]);
+            if (container == null || !container->IsLoaded)
+                continue;
+
+            var size = (int)container->Size;
+            for (var slot = 0; slot < size; slot++)
+            {
+                var item = container->GetInventorySlot(slot);
+                if (item == null || item->ItemId == 0 || item->Quantity <= 0)
+                    continue;
+
+                var baseId = WorkflowItemExtractor.NormalizeItemId(item->GetBaseItemId());
+                if (baseId == 0)
+                    continue;
+
+                var isHq = item->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality);
+                totals.TryGetValue(baseId, out var cur);
+                totals[baseId] = isHq
+                    ? (cur.Nq, cur.Hq + item->Quantity)
+                    : (cur.Nq + item->Quantity, cur.Hq);
+            }
+        }
+
+        return totals;
+    }
+
+    private static List<(uint LeveId, string VisibleText)> ReadOpenGuildLeveEntriesOnMainThread(AddonGuildLeve* gl)
+    {
+        var entries = new List<(uint LeveId, string VisibleText)>();
+        if (gl == null || gl->AtkComponentTreeList228 == null)
+            return entries;
+
+        var items = gl->AtkComponentTreeList228->Items;
+        var count = (int)items.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var item = items[i].Value;
+            if (item == null || item->IsHidden)
+                continue;
+
+            if (item->Type is not (TreeListItemType.None or TreeListItemType.LastItemInGroup))
+                continue;
+
+            uint leveId = 0;
+            if (item->UIntValues.Count > 0)
+            {
+                // GuildLeve leaf rows store the Leve row ID in UIntValues (index 0 or 1 depending on layout).
+                for (var u = 0; u < (int)item->UIntValues.Count; u++)
+                {
+                    var candidate = item->UIntValues[u];
+                    if (candidate is > 0 and < 100_000)
+                    {
+                        leveId = candidate;
+                        break;
+                    }
+                }
+            }
+
+            var visibleText = string.Empty;
+            if (item->StringValues.Count > 0)
+            {
+                var strPtr = item->StringValues[0];
+                if (strPtr.Value != null)
+                    visibleText = strPtr.ToString().Trim();
+            }
+
+            if (leveId != 0 || visibleText.Length > 0)
+                entries.Add((leveId, visibleText));
+        }
+
+        return entries;
+    }
+
     private bool TryGetReadyAddon(string name, out AtkUnitBase* addon)
     {
         addon = null;
@@ -727,5 +892,111 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         }
 
         _dispatcher.Dispose();
+    }
+}
+
+/// <summary>
+/// Non-unsafe async continuations that resolve Lumina Item and Leve metadata strictly off the game thread
+/// after micro-dispatched main-thread reads complete.
+/// </summary>
+file static class GatewayAsyncHelper
+{
+    public static async Task<bool> AcceptLeveByTitleAsync(
+        ECommonsGameGateway gateway,
+        string titleContains,
+        CancellationToken ct)
+    {
+        var openLeves = await gateway.CaptureOpenLevesAsync(ct).ConfigureAwait(false);
+        if (!LeveActionNodeHandler.TryMatchOpenLeveId(openLeves, titleContains, out var matchedLeveId))
+            return false;
+
+        return await gateway.FireAcceptLeveOnMainThreadAsync(matchedLeveId, ct).ConfigureAwait(false);
+    }
+
+    public static async Task<IReadOnlyList<CapturedLeveEntry>> CaptureOpenLevesAsync(
+        Task<(List<(uint LeveId, string VisibleText)> OpenRaw, List<uint> AcceptedIds)> rawTask,
+        ItemMetadataCache cache,
+        CancellationToken ct)
+    {
+        var (openRaw, acceptedIds) = await rawTask.ConfigureAwait(false);
+
+        var acceptedSet = new HashSet<uint>(acceptedIds);
+        var seen = new HashSet<uint>();
+        var results = new List<CapturedLeveEntry>(openRaw.Count + acceptedIds.Count);
+
+        foreach (var (rawId, visibleText) in openRaw)
+        {
+            ct.ThrowIfCancellationRequested();
+            uint resolvedId = rawId;
+            string title = visibleText;
+            int level = 0;
+
+            if (resolvedId != 0)
+            {
+                var meta = cache.ResolveLeve(resolvedId);
+                title = string.IsNullOrWhiteSpace(meta.Title) || meta.Title.StartsWith("Leve #", StringComparison.Ordinal)
+                    ? (!string.IsNullOrWhiteSpace(visibleText) ? visibleText : meta.Title)
+                    : meta.Title;
+                level = meta.ClassJobLevel;
+            }
+            else if (!string.IsNullOrWhiteSpace(visibleText) && cache.TryFindLeveByTitle(visibleText, out var byTitle))
+            {
+                resolvedId = byTitle.LeveId;
+                title = byTitle.Title;
+                level = byTitle.ClassJobLevel;
+            }
+
+            if (resolvedId != 0 && !seen.Add(resolvedId))
+                continue;
+
+            if (resolvedId != 0 || !string.IsNullOrWhiteSpace(title))
+            {
+                results.Add(new CapturedLeveEntry(
+                    resolvedId,
+                    string.IsNullOrWhiteSpace(title) ? $"Leve #{resolvedId}" : title,
+                    IsAccepted: resolvedId != 0 && acceptedSet.Contains(resolvedId),
+                    ClassJobLevel: level));
+            }
+        }
+
+        foreach (var id in acceptedIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (id == 0 || !seen.Add(id))
+                continue;
+
+            var meta = cache.ResolveLeve(id);
+            results.Add(new CapturedLeveEntry(
+                id,
+                meta.Title,
+                IsAccepted: true,
+                ClassJobLevel: meta.ClassJobLevel));
+        }
+
+        return results;
+    }
+
+    public static async Task<IReadOnlyList<CapturedInventoryItem>> CaptureInventoryItemsAsync(
+        Task<Dictionary<uint, (int Nq, int Hq)>> rawTask,
+        ItemMetadataCache cache,
+        CancellationToken ct)
+    {
+        var rawTotals = await rawTask.ConfigureAwait(false);
+        var results = new List<CapturedInventoryItem>(rawTotals.Count);
+
+        foreach (var (baseId, (nq, hq)) in rawTotals)
+        {
+            ct.ThrowIfCancellationRequested();
+            var meta = cache.ResolveItem(baseId);
+            results.Add(new CapturedInventoryItem(
+                baseId,
+                meta.Name,
+                nq,
+                hq,
+                meta.CanBeHq));
+        }
+
+        results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return results;
     }
 }

@@ -74,4 +74,12 @@ public sealed record ItemSearchEntry(
 
 public sealed record CapturedNpcInfo(uint DataId, string Name, float Distance, Vec3 Position);
 
+public sealed record CapturedMenuEntry(int Index, string Text);
+
+public sealed record CapturedMenuInfo(string AddonName, IReadOnlyList<CapturedMenuEntry> Entries);
+
+public sealed record CapturedLeveEntry(uint LeveId, string Title, bool IsAccepted, int ClassJobLevel);
+
+public sealed record CapturedInventoryItem(uint ItemId, string Name, int NqCount, int HqCount, bool CanBeHq);
+
 public sealed record MenuSelectResult(bool Success, string? MatchedText = null, int MatchedIndex = -1, string? Error = null);

@@ -4,8 +4,10 @@ using Lumina.Excel.Sheets;
 
 namespace AetherFlow.Plugin.Game;
 
+public readonly record struct LeveMetadata(uint LeveId, string Title, int ClassJobLevel);
+
 /// <summary>
-/// Thread-safe Lumina Item sheet cache. Resolves item names off-thread and serves
+/// Thread-safe Lumina Item and Leve sheet cache. Resolves item and leve names off-thread and serves
 /// zero-disk-I/O lock-free catalog searches for both ImGui Draw() and WebSocket RPCs.
 /// Keeps Lumina strictly confined to AetherFlow.Plugin.
 /// </summary>
@@ -13,8 +15,11 @@ public sealed class ItemMetadataCache
 {
     private readonly IDataManager _dataManager;
     private readonly ConcurrentDictionary<uint, ItemSearchEntry> _byId = new();
+    private readonly ConcurrentDictionary<uint, LeveMetadata> _levesById = new();
     private readonly object _buildLock = new();
+    private readonly object _leveBuildLock = new();
     private ItemSearchEntry[]? _catalog;
+    private Dictionary<string, LeveMetadata>? _levesByTitle;
     private int _catalogBuilding;
 
     public ItemMetadataCache(IDataManager dataManager)
@@ -90,6 +95,79 @@ public sealed class ItemMetadataCache
     public string GetItemName(uint rawItemId) => ResolveItem(rawItemId).Name;
 
     /// <summary>
+    /// Lock-free cache-only lookup safe for ImGui Draw() (never touches Lumina Excel sheets).
+    /// Triggers background catalog warmup when not yet ready.
+    /// </summary>
+    public bool TryGetCachedItemName(uint rawItemId, out string name)
+    {
+        name = string.Empty;
+        var id = WorkflowItemExtractor.NormalizeItemId(rawItemId);
+        if (id == 0)
+            return false;
+
+        if (_byId.TryGetValue(id, out var entry))
+        {
+            name = entry.Name;
+            return true;
+        }
+
+        if (Volatile.Read(ref _catalog) is null)
+            WarmCatalogAsync();
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves localized title and class level for a Lumina Leve row ID off-thread.
+    /// </summary>
+    public LeveMetadata ResolveLeve(uint leveId)
+    {
+        if (leveId == 0)
+            return new LeveMetadata(0, "Leve #0", 0);
+
+        if (_levesById.TryGetValue(leveId, out var cached))
+            return cached;
+
+        LeveMetadata resolved;
+        try
+        {
+            var sheet = _dataManager.GetExcelSheet<Leve>();
+            if (sheet is not null && sheet.TryGetRow(leveId, out var row))
+            {
+                var title = row.Name.ExtractText().Trim();
+                if (string.IsNullOrEmpty(title))
+                    title = $"Leve #{leveId}";
+                resolved = new LeveMetadata(leveId, title, row.ClassJobLevel);
+            }
+            else
+            {
+                resolved = new LeveMetadata(leveId, $"Leve #{leveId}", 0);
+            }
+        }
+        catch
+        {
+            resolved = new LeveMetadata(leveId, $"Leve #{leveId}", 0);
+        }
+
+        _levesById.TryAdd(leveId, resolved);
+        return resolved;
+    }
+
+    /// <summary>
+    /// Resolves a Lumina Leve entry by exact localized title off-thread (fallback when GuildLeve UI
+    /// exposes visible row text without a numeric row ID).
+    /// </summary>
+    public bool TryFindLeveByTitle(string? visibleTitle, out LeveMetadata meta)
+    {
+        meta = default;
+        var trimmed = (visibleTitle ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+            return false;
+
+        var map = Volatile.Read(ref _levesByTitle) ?? BuildLeveTitleIndex();
+        return map.TryGetValue(trimmed, out meta);
+    }
+
+    /// <summary>
     /// Non-blocking lock-free search over the cached catalog for ImGui Draw().
     /// If the catalog is still warming up, kicks off WarmCatalogAsync() and returns any cached ID hit.
     /// </summary>
@@ -132,6 +210,49 @@ public sealed class ItemMetadataCache
             ct.ThrowIfCancellationRequested();
             return SearchArray(built, query, cap);
         }, ct);
+    }
+
+    private Dictionary<string, LeveMetadata> BuildLeveTitleIndex()
+    {
+        var existing = Volatile.Read(ref _levesByTitle);
+        if (existing is not null)
+            return existing;
+
+        lock (_leveBuildLock)
+        {
+            existing = Volatile.Read(ref _levesByTitle);
+            if (existing is not null)
+                return existing;
+
+            var dict = new Dictionary<string, LeveMetadata>(2048, StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var sheet = _dataManager.GetExcelSheet<Leve>();
+                if (sheet is not null)
+                {
+                    foreach (var row in sheet)
+                    {
+                        if (row.RowId == 0)
+                            continue;
+
+                        var title = row.Name.ExtractText().Trim();
+                        if (string.IsNullOrEmpty(title))
+                            continue;
+
+                        var meta = new LeveMetadata(row.RowId, title, row.ClassJobLevel);
+                        _levesById.TryAdd(row.RowId, meta);
+                        dict.TryAdd(title, meta);
+                    }
+                }
+            }
+            catch
+            {
+                // Return partial/empty index cleanly on sheet error.
+            }
+
+            Volatile.Write(ref _levesByTitle, dict);
+            return dict;
+        }
     }
 
     private ItemSearchEntry[] BuildCatalog()

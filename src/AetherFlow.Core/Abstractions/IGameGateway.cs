@@ -35,6 +35,22 @@ public interface IGameGateway
     Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct);
 
     /// <summary>
+    /// Captures all selectable entries from an open SelectString or SelectIconString addon.
+    /// Returns null when neither menu addon is ready.
+    /// </summary>
+    Task<CapturedMenuInfo?> CaptureOpenMenuAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Captures open GuildLeve entries and accepted levequests with localized titles resolved off-thread.
+    /// </summary>
+    Task<IReadOnlyList<CapturedLeveEntry>> CaptureOpenLevesAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Single-pass micro-dispatched scan of player bags (Inventory1..4) with localized names resolved off-thread.
+    /// </summary>
+    Task<IReadOnlyList<CapturedInventoryItem>> CaptureInventoryItemsAsync(CancellationToken ct);
+
+    /// <summary>
     /// Updates the watched inventory item IDs (pinned take priority over auto-discovered, capped at 64).
     /// Item names must be resolved off the game thread before publishing watch specs to IFramework.Update.
     /// </summary>
