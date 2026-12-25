@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 
@@ -21,16 +23,42 @@ public sealed record WorkflowListResult(
     IReadOnlyList<WorkflowGraph> Workflows,
     IReadOnlyList<WorkflowLoadError> Errors);
 
+public sealed record WorkflowBackupSummary(
+    string BackupId,
+    string WorkflowId,
+    DateTimeOffset TimestampUtc,
+    long SizeBytes,
+    int NodeCount,
+    int EdgeCount);
+
 public sealed class WorkflowRepository : IWorkflowResolver
 {
+    public const int MaxBackupsPerWorkflow = 5;
+    private const string BackupsFolderName = ".backups";
+    private const string BackupTimestampFormat = "yyyyMMdd-HHmmssfff";
+    private static readonly Regex ValidBackupIdRegex = new(@"^[0-9]{8}-[0-9]{9}(-[0-9]{1,3})?$", RegexOptions.Compiled);
+
     private readonly string _directory;
+    private readonly TimeProvider _timeProvider;
+    private readonly Action<string>? _onWarning;
     private readonly object _lock = new();
+    private int _backupWarningLogged;
 
     public WorkflowRepository(string directory)
+        : this(directory, null, null)
+    {
+    }
+
+    public WorkflowRepository(string directory, TimeProvider? timeProvider = null, Action<string>? onWarning = null)
     {
         _directory = directory;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _onWarning = onWarning;
         Directory.CreateDirectory(_directory);
     }
+
+    public static bool IsValidBackupId(string? backupId) =>
+        !string.IsNullOrWhiteSpace(backupId) && ValidBackupIdRegex.IsMatch(backupId);
 
     public event Action<WorkflowRepositoryChangedEventArgs>? Changed;
 
@@ -94,13 +122,14 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
-        var stamped = workflow with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var stamped = workflow with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
         var path = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
         lock (_lock)
         {
             Directory.CreateDirectory(_directory);
+            TryBackupExistingFileLocked(stamped.Id, path);
             WriteAtomicLocked(path, json);
         }
 
@@ -119,7 +148,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot create invalid workflow: " + string.Join("; ", errors));
 
-        var stamped = workflow with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var stamped = workflow with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
         var path = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
@@ -150,7 +179,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
         var oldPath = GetSafePath(oldId);
-        var stamped = updated with { UpdatedAtUtc = DateTimeOffset.UtcNow };
+        var stamped = updated with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
         var newPath = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
@@ -167,6 +196,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             if (!samePath && File.Exists(newPath))
                 throw new InvalidOperationException($"Workflow '{stamped.Id}' already exists.");
 
+            TryBackupExistingFileLocked(oldId, oldPath);
             WriteAtomicLocked(newPath, json);
 
             if (!samePath && File.Exists(oldPath))
@@ -196,7 +226,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         {
             Id = targetId,
             Name = string.IsNullOrWhiteSpace(newName) ? $"{existing.Name} (Copy)" : newName.Trim(),
-            UpdatedAtUtc = DateTimeOffset.UtcNow
+            UpdatedAtUtc = _timeProvider.GetUtcNow()
         };
 
         Save(copy);
@@ -246,7 +276,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             {
                 Id = newId,
                 Name = string.IsNullOrWhiteSpace(newName) ? existing.Name : newName,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
+                UpdatedAtUtc = _timeProvider.GetUtcNow()
             };
 
             var errors = WorkflowValidator.ValidateForSave(updated)
@@ -257,6 +287,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 throw new InvalidOperationException("Cannot rename workflow: " + string.Join("; ", errors));
 
             var json = WorkflowJson.Serialize(updated);
+            TryBackupExistingFileLocked(oldId, oldPath);
             WriteAtomicLocked(newPath, json);
 
             if (!samePath && File.Exists(oldPath))
@@ -274,6 +305,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         lock (_lock)
         {
             if (!File.Exists(path)) return false;
+            TryBackupExistingFileLocked(id, path);
             File.Delete(path);
             deleted = true;
         }
@@ -282,6 +314,92 @@ public sealed class WorkflowRepository : IWorkflowResolver
             RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Deleted, id));
 
         return deleted;
+    }
+
+    /// <summary>
+    /// Lists up to <see cref="MaxBackupsPerWorkflow"/> rolling save backups for <paramref name="id"/>, newest first.
+    /// </summary>
+    public IReadOnlyList<WorkflowBackupSummary> ListBackups(string id)
+    {
+        var backupDir = GetSafeBackupDirectory(id);
+        lock (_lock)
+        {
+            if (!Directory.Exists(backupDir))
+                return [];
+
+            var summaries = new List<WorkflowBackupSummary>();
+            foreach (var file in Directory.EnumerateFiles(backupDir, "*.json"))
+            {
+                var backupId = Path.GetFileNameWithoutExtension(file);
+                if (!IsValidBackupId(backupId))
+                    continue;
+
+                try
+                {
+                    var info = new FileInfo(file);
+                    var json = File.ReadAllText(file);
+                    var wf = WorkflowJson.Deserialize<WorkflowGraph>(json);
+                    if (wf is null) continue;
+
+                    var ts = ParseBackupTimestampUtc(backupId, info.LastWriteTimeUtc);
+                    summaries.Add(new WorkflowBackupSummary(
+                        backupId,
+                        id,
+                        ts,
+                        info.Length,
+                        wf.Nodes.Count,
+                        wf.Edges.Count));
+                }
+                catch
+                {
+                    // Skip unreadable/corrupt backup snapshots without blocking other backups.
+                }
+            }
+
+            summaries.Sort(static (a, b) => CompareBackupIdsDescending(a.BackupId, b.BackupId));
+            return summaries;
+        }
+    }
+
+    /// <summary>
+    /// Restores a rolling backup snapshot for <paramref name="id"/> atomically,
+    /// backing up the current live file first so the restore itself is undoable.
+    /// </summary>
+    public WorkflowGraph RestoreBackup(string id, string backupId)
+    {
+        var livePath = GetSafePath(id);
+        var backupPath = GetSafeBackupFilePath(id, backupId);
+        WorkflowGraph restored;
+
+        lock (_lock)
+        {
+            if (!File.Exists(backupPath))
+                throw new InvalidOperationException($"Backup '{backupId}' for workflow '{id}' not found.");
+
+            var backupJson = File.ReadAllText(backupPath);
+            var parsed = WorkflowJson.Deserialize<WorkflowGraph>(backupJson)
+                ?? throw new InvalidOperationException($"Backup '{backupId}' could not be deserialized.");
+
+            restored = parsed with
+            {
+                Id = id,
+                UpdatedAtUtc = _timeProvider.GetUtcNow()
+            };
+
+            var errors = WorkflowValidator.ValidateForSave(restored)
+                .Where(static i => i.Severity == ValidationSeverity.Error)
+                .Select(static i => i.Message)
+                .ToList();
+            if (errors.Count > 0)
+                throw new InvalidOperationException("Cannot restore invalid backup: " + string.Join("; ", errors));
+
+            Directory.CreateDirectory(_directory);
+            TryBackupExistingFileLocked(id, livePath);
+            WriteAtomicLocked(livePath, WorkflowJson.Serialize(restored));
+        }
+
+        RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, id));
+        return restored;
     }
 
     public void EnsureStarterWorkflow()
@@ -431,6 +549,149 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (!WorkflowGraph.IsValidId(id))
             throw new ArgumentException($"Invalid workflow id '{id}'. Use only letters, digits, '-' or '_'.", nameof(id));
         return Path.Combine(_directory, $"{id}.json");
+    }
+
+    private string GetSafeBackupDirectory(string workflowId)
+    {
+        if (!WorkflowGraph.IsValidId(workflowId))
+            throw new ArgumentException($"Invalid workflow id '{workflowId}'. Use only letters, digits, '-' or '_'.", nameof(workflowId));
+        return Path.Combine(_directory, BackupsFolderName, workflowId);
+    }
+
+    private string GetSafeBackupFilePath(string workflowId, string backupId)
+    {
+        var backupDir = GetSafeBackupDirectory(workflowId);
+        if (!IsValidBackupId(backupId))
+            throw new ArgumentException($"Invalid backup id '{backupId}'.", nameof(backupId));
+
+        var fullDir = Path.GetFullPath(backupDir);
+        var fullFile = Path.GetFullPath(Path.Combine(fullDir, $"{backupId}.json"));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!fullFile.StartsWith(fullDir + Path.DirectorySeparatorChar, comparison))
+            throw new ArgumentException($"Invalid backup id '{backupId}'.", nameof(backupId));
+
+        return fullFile;
+    }
+
+    private void TryBackupExistingFileLocked(string workflowId, string livePath)
+    {
+        if (!File.Exists(livePath)) return;
+
+        try
+        {
+            var backupDir = GetSafeBackupDirectory(workflowId);
+            Directory.CreateDirectory(backupDir);
+
+            var baseStamp = _timeProvider.GetUtcNow().ToString(BackupTimestampFormat, CultureInfo.InvariantCulture);
+            var candidatePath = Path.Combine(backupDir, $"{baseStamp}.json");
+            if (File.Exists(candidatePath))
+            {
+                var found = false;
+                for (var suffix = 1; suffix <= 999; suffix++)
+                {
+                    var next = Path.Combine(backupDir, $"{baseStamp}-{suffix}.json");
+                    if (!File.Exists(next))
+                    {
+                        candidatePath = next;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return;
+            }
+
+            var bytes = File.ReadAllBytes(livePath);
+            WriteAtomicBytesLocked(candidatePath, bytes);
+            PruneBackupsLocked(backupDir);
+        }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref _backupWarningLogged, 1) == 0)
+            {
+                try
+                {
+                    _onWarning?.Invoke($"Rolling workflow backup skipped (fail-open): {ex.Message}");
+                }
+                catch
+                {
+                    // Never allow warning callback failures to block workflow writes.
+                }
+            }
+        }
+    }
+
+    private static void WriteAtomicBytesLocked(string path, byte[] bytes)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(temp))
+                    File.Delete(temp);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp file.
+            }
+            throw;
+        }
+    }
+
+    private static void PruneBackupsLocked(string backupDir)
+    {
+        var files = Directory.EnumerateFiles(backupDir, "*.json")
+            .Select(static f => (Path: f, Id: Path.GetFileNameWithoutExtension(f)))
+            .Where(static x => IsValidBackupId(x.Id))
+            .ToList();
+
+        if (files.Count <= MaxBackupsPerWorkflow) return;
+
+        files.Sort(static (a, b) => CompareBackupIdsDescending(a.Id, b.Id));
+        for (var i = MaxBackupsPerWorkflow; i < files.Count; i++)
+        {
+            try
+            {
+                File.Delete(files[i].Path);
+            }
+            catch
+            {
+                // Best-effort pruning.
+            }
+        }
+    }
+
+    private static DateTimeOffset ParseBackupTimestampUtc(string backupId, DateTime fallbackUtc)
+    {
+        if (backupId.Length >= 18 &&
+            DateTimeOffset.TryParseExact(
+                backupId[..18],
+                BackupTimestampFormat,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var parsed))
+        {
+            return parsed;
+        }
+
+        return new DateTimeOffset(DateTime.SpecifyKind(fallbackUtc, DateTimeKind.Utc));
+    }
+
+    private static int CompareBackupIdsDescending(string a, string b)
+    {
+        var aStamp = a.Length >= 18 ? a[..18] : a;
+        var bStamp = b.Length >= 18 ? b[..18] : b;
+        var cmp = string.CompareOrdinal(bStamp, aStamp);
+        if (cmp != 0) return cmp;
+
+        var aSuffix = a.Length > 19 && int.TryParse(a[19..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var av) ? av : 0;
+        var bSuffix = b.Length > 19 && int.TryParse(b[19..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bv) ? bv : 0;
+        return bSuffix.CompareTo(aSuffix);
     }
 
     private void RaiseChanged(WorkflowRepositoryChangedEventArgs args)
