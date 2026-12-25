@@ -438,126 +438,418 @@ public sealed class ExpressionEvaluator
 
     private readonly record struct PathStep(string? PropertyName, ExprNode? IndexExpr);
 
-    private sealed class PathExpr(string root, IReadOnlyList<PathStep> steps) : ExprNode
+    private sealed class IdentifierExpr(string name) : ExprNode
     {
-        public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
-        {
-            WorkflowValue current;
-            int nextStep;
+        public string Name => name;
 
-            if ((root is "vars" or "$vars") && steps.Count >= 1)
+        public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
+            => EvaluateAccessChainAsync(this, ctx, ct);
+    }
+
+    private sealed class MemberExpr(ExprNode target, string propertyName) : ExprNode
+    {
+        public ExprNode Target => target;
+        public string PropertyName => propertyName;
+
+        public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
+            => EvaluateAccessChainAsync(this, ctx, ct);
+    }
+
+    private sealed class IndexExpr(ExprNode target, ExprNode index) : ExprNode
+    {
+        public ExprNode Target => target;
+        public ExprNode Index => index;
+
+        public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
+            => EvaluateAccessChainAsync(this, ctx, ct);
+    }
+
+    private static (ExprNode Root, List<PathStep> Steps) UnwindAccessChain(ExprNode node)
+    {
+        var steps = new List<PathStep>();
+        var current = node;
+        while (true)
+        {
+            if (current is MemberExpr m)
             {
-                var varName = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
-                if (varName is null || !ctx.Variables.TryGetValue(varName, out current))
-                    return WorkflowValue.Null;
-                nextStep = 1;
+                steps.Add(new PathStep(m.PropertyName, null));
+                current = m.Target;
             }
-            else if ((root is "nodes" or "$nodes") && steps.Count >= 2)
+            else if (current is IndexExpr idx)
             {
-                var nodeId = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
-                var outputKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
-                if (nodeId is null || outputKey is null ||
-                    !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs) ||
-                    !outputs.TryGetValue(outputKey, out current))
-                {
-                    return WorkflowValue.Null;
-                }
-                nextStep = 2;
-            }
-            else if (ctx.Variables.TryGetValue(root, out current))
-            {
-                nextStep = 0;
+                steps.Add(new PathStep(null, idx.Index));
+                current = idx.Target;
             }
             else
             {
-                return WorkflowValue.Null;
+                break;
             }
-
-            if (nextStep >= steps.Count)
-                return current;
-
-            return await TraverseJsonAsync(current, steps, nextStep, ctx, ct).ConfigureAwait(false);
         }
 
-        private static async ValueTask<string?> ResolveStepKeyAsync(PathStep step, ExpressionContext ctx, CancellationToken ct)
+        steps.Reverse();
+        return (current, steps);
+    }
+
+    private static bool TryExtractDottedName(ExprNode node, out List<string> segments)
+    {
+        segments = [];
+        var current = node;
+        while (current is MemberExpr m)
         {
-            if (step.PropertyName is not null)
-                return step.PropertyName;
-            if (step.IndexExpr is not null)
-                return (await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false)).AsString();
-            return null;
+            segments.Add(m.PropertyName);
+            current = m.Target;
         }
 
-        private static async ValueTask<WorkflowValue> TraverseJsonAsync(
-            WorkflowValue value,
-            IReadOnlyList<PathStep> steps,
-            int startIndex,
-            ExpressionContext ctx,
-            CancellationToken ct)
+        if (current is not IdentifierExpr id)
         {
-            if (value.Kind != WorkflowValueKind.Json || string.IsNullOrWhiteSpace(value.StringValue))
-                return WorkflowValue.Null;
+            segments.Clear();
+            return false;
+        }
 
-            JsonDocument doc;
-            try
-            {
-                doc = JsonDocument.Parse(value.StringValue);
-            }
-            catch (JsonException)
-            {
-                return WorkflowValue.Null;
-            }
+        segments.Add(id.Name);
+        segments.Reverse();
+        return true;
+    }
 
-            using (doc)
+    private static async ValueTask<WorkflowValue> EvaluateAccessChainAsync(ExprNode node, ExpressionContext ctx, CancellationToken ct)
+    {
+        var (root, steps) = UnwindAccessChain(node);
+
+        if (root is IdentifierExpr id)
+        {
+            var rootName = id.Name;
+
+            // Tier 1: Explicit workflow roots (highest precedence; never shadowed by variables).
+            if (ExpressionCatalog.IsExplicitWorkflowRoot(rootName))
             {
-                var element = doc.RootElement;
-                for (var i = startIndex; i < steps.Count; i++)
+                if (string.Equals(rootName, "vars", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rootName, "$vars", StringComparison.OrdinalIgnoreCase))
                 {
-                    var step = steps[i];
-                    if (step.PropertyName is not null)
-                    {
-                        if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(step.PropertyName, out var prop))
-                        {
-                            element = prop;
-                        }
-                        else if (element.ValueKind == JsonValueKind.Array &&
-                                 int.TryParse(step.PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIdx) &&
-                                 arrIdx >= 0 && arrIdx < element.GetArrayLength())
-                        {
-                            element = element[arrIdx];
-                        }
-                        else
-                        {
-                            return WorkflowValue.Null;
-                        }
-                    }
-                    else if (step.IndexExpr is not null)
-                    {
-                        var idxVal = await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false);
-                        if (element.ValueKind == JsonValueKind.Array)
-                        {
-                            if (!idxVal.IsNumber) return WorkflowValue.Null;
-                            var arrIdx = idxVal.AsInt(-1);
-                            if (arrIdx < 0 || arrIdx >= element.GetArrayLength())
-                                return WorkflowValue.Null;
-                            element = element[(int)arrIdx];
-                        }
-                        else if (element.ValueKind == JsonValueKind.Object)
-                        {
-                            var key = idxVal.AsString();
-                            if (!element.TryGetProperty(key, out var prop))
-                                return WorkflowValue.Null;
-                            element = prop;
-                        }
-                        else
-                        {
-                            return WorkflowValue.Null;
-                        }
-                    }
+                    if (steps.Count < 1)
+                        return WorkflowValue.Null;
+
+                    var varName = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                    if (varName is null || !ctx.Variables.TryGetValue(varName, out var varVal))
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 1
+                        ? varVal
+                        : await TraverseJsonAsync(varVal, steps, 1, ctx, ct).ConfigureAwait(false);
                 }
 
-                return WorkflowValue.FromJsonElement(element);
+                if (string.Equals(rootName, "nodes", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rootName, "$nodes", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (steps.Count < 2)
+                        return WorkflowValue.Null;
+
+                    var nodeId = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                    var outputKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
+                    if (nodeId is null || outputKey is null ||
+                        !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs) ||
+                        !outputs.TryGetValue(outputKey, out var outVal))
+                    {
+                        return WorkflowValue.Null;
+                    }
+
+                    return steps.Count == 2
+                        ? outVal
+                        : await TraverseJsonAsync(outVal, steps, 2, ctx, ct).ConfigureAwait(false);
+                }
+
+                // Reserved future workflow roots ($node, $json, $prev, $item, $index, $trigger, $before).
+                return WorkflowValue.Null;
             }
+
+            // Tier 2: Reserved Game State namespaces (checked before bare variable fallback).
+            if (ExpressionCatalog.IsReservedNamespace(rootName))
+            {
+                if (steps.Count == 0)
+                    return WorkflowValue.Null;
+
+                var resolvedKeys = new string[steps.Count];
+                for (var i = 0; i < steps.Count; i++)
+                {
+                    var key = await ResolveStepKeyAsync(steps[i], ctx, ct).ConfigureAwait(false);
+                    if (key is null)
+                        return WorkflowValue.Null;
+                    resolvedKeys[i] = key;
+                }
+
+                if (!TryResolveGameStateProperty(rootName, resolvedKeys, ctx.Game.LatestSnapshot, out var propVal, out var consumed))
+                    return WorkflowValue.Null;
+
+                return consumed >= steps.Count
+                    ? propVal
+                    : await TraverseJsonAsync(propVal, steps, consumed, ctx, ct).ConfigureAwait(false);
+            }
+
+            // Tier 3: Bare variable fallback.
+            if (!ctx.Variables.TryGetValue(rootName, out var bareVal))
+                return WorkflowValue.Null;
+
+            return steps.Count == 0
+                ? bareVal
+                : await TraverseJsonAsync(bareVal, steps, 0, ctx, ct).ConfigureAwait(false);
+        }
+
+        // Postfix member/index access on an arbitrary primary expression (e.g. (vars.obj).a[0] or fn().field).
+        var targetVal = await root.EvalAsync(ctx, ct).ConfigureAwait(false);
+        return steps.Count == 0
+            ? targetVal
+            : await TraverseJsonAsync(targetVal, steps, 0, ctx, ct).ConfigureAwait(false);
+    }
+
+    private static bool TryResolveGameStateProperty(
+        string ns,
+        IReadOnlyList<string> keys,
+        GameStateSnapshot snap,
+        out WorkflowValue value,
+        out int consumedSteps)
+    {
+        value = WorkflowValue.Null;
+        consumedSteps = 0;
+        if (keys.Count == 0)
+            return false;
+
+        var first = keys[0].ToLowerInvariant();
+        switch (ns.ToLowerInvariant())
+        {
+            case "character":
+                switch (first)
+                {
+                    case "gil":
+                        value = WorkflowValue.FromInt(snap.Gil);
+                        consumedSteps = 1;
+                        return true;
+                    case "isloggedin":
+                        value = WorkflowValue.FromBool(snap.IsLoggedIn);
+                        consumedSteps = 1;
+                        return true;
+                    case "isdead":
+                        value = WorkflowValue.FromBool(snap.IsDead);
+                        consumedSteps = 1;
+                        return true;
+                    case "isincombat":
+                        value = WorkflowValue.FromBool(snap.IsInCombat);
+                        consumedSteps = 1;
+                        return true;
+                    case "ismounted":
+                        value = WorkflowValue.FromBool(snap.IsMounted);
+                        consumedSteps = 1;
+                        return true;
+                    case "isoccupied":
+                        value = WorkflowValue.FromBool(snap.IsOccupied);
+                        consumedSteps = 1;
+                        return true;
+                    case "pos":
+                        if (keys.Count >= 2)
+                        {
+                            switch (keys[1].ToLowerInvariant())
+                            {
+                                case "x":
+                                    value = WorkflowValue.FromDouble(snap.PlayerPosition.X);
+                                    consumedSteps = 2;
+                                    return true;
+                                case "y":
+                                    value = WorkflowValue.FromDouble(snap.PlayerPosition.Y);
+                                    consumedSteps = 2;
+                                    return true;
+                                case "z":
+                                    value = WorkflowValue.FromDouble(snap.PlayerPosition.Z);
+                                    consumedSteps = 2;
+                                    return true;
+                                default:
+                                    return false;
+                            }
+                        }
+
+                        var posJson = string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{{\"x\":{snap.PlayerPosition.X},\"y\":{snap.PlayerPosition.Y},\"z\":{snap.PlayerPosition.Z}}}");
+                        value = WorkflowValue.FromJson(posJson);
+                        consumedSteps = 1;
+                        return true;
+                    default:
+                        return false;
+                }
+
+            case "world":
+                switch (first)
+                {
+                    case "territoryid":
+                        value = WorkflowValue.FromInt(snap.TerritoryType);
+                        consumedSteps = 1;
+                        return true;
+                    case "isbetweenareas":
+                        value = WorkflowValue.FromBool(snap.IsBetweenAreas);
+                        consumedSteps = 1;
+                        return true;
+                    default:
+                        return false;
+                }
+
+            case "target":
+                switch (first)
+                {
+                    case "dataid":
+                        value = WorkflowValue.FromInt(snap.TargetDataId);
+                        consumedSteps = 1;
+                        return true;
+                    case "name":
+                        value = WorkflowValue.FromString(snap.TargetName);
+                        consumedSteps = 1;
+                        return true;
+                    case "distance":
+                        value = WorkflowValue.FromDouble(snap.TargetDistance);
+                        consumedSteps = 1;
+                        return true;
+                    default:
+                        return false;
+                }
+
+            case "leves":
+                switch (first)
+                {
+                    case "allowances":
+                        value = WorkflowValue.FromInt(snap.LeveAllowances);
+                        consumedSteps = 1;
+                        return true;
+                    case "accepted":
+                        value = WorkflowValue.FromInt(snap.AcceptedLeveQuests);
+                        consumedSteps = 1;
+                        return true;
+                    default:
+                        return false;
+                }
+
+            case "crafting":
+                if (first == "iscrafting")
+                {
+                    value = WorkflowValue.FromBool(snap.ActiveConditions.Contains("Crafting"));
+                    consumedSteps = 1;
+                    return true;
+                }
+                return false;
+
+            case "ext":
+                if (keys.Count >= 2 && snap.ExtensionValues is not null)
+                {
+                    if (TryGetCaseInsensitive(snap.ExtensionValues, keys[0], out var extBag) &&
+                        extBag is not null &&
+                        TryGetCaseInsensitive(extBag, keys[1], out var extVal))
+                    {
+                        value = extVal;
+                        consumedSteps = 2;
+                        return true;
+                    }
+                }
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryGetCaseInsensitive<TValue>(
+        IReadOnlyDictionary<string, TValue> dict,
+        string key,
+        out TValue value)
+    {
+        if (dict.TryGetValue(key, out value!))
+            return true;
+
+        foreach (var kv in dict)
+        {
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = kv.Value;
+                return true;
+            }
+        }
+
+        value = default!;
+        return false;
+    }
+
+    private static async ValueTask<string?> ResolveStepKeyAsync(PathStep step, ExpressionContext ctx, CancellationToken ct)
+    {
+        if (step.PropertyName is not null)
+            return step.PropertyName;
+        if (step.IndexExpr is not null)
+            return (await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false)).AsString();
+        return null;
+    }
+
+    private static async ValueTask<WorkflowValue> TraverseJsonAsync(
+        WorkflowValue value,
+        IReadOnlyList<PathStep> steps,
+        int startIndex,
+        ExpressionContext ctx,
+        CancellationToken ct)
+    {
+        if (value.Kind != WorkflowValueKind.Json || string.IsNullOrWhiteSpace(value.StringValue))
+            return WorkflowValue.Null;
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(value.StringValue);
+        }
+        catch (JsonException)
+        {
+            return WorkflowValue.Null;
+        }
+
+        using (doc)
+        {
+            var element = doc.RootElement;
+            for (var i = startIndex; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                if (step.PropertyName is not null)
+                {
+                    if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(step.PropertyName, out var prop))
+                    {
+                        element = prop;
+                    }
+                    else if (element.ValueKind == JsonValueKind.Array &&
+                             int.TryParse(step.PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIdx) &&
+                             arrIdx >= 0 && arrIdx < element.GetArrayLength())
+                    {
+                        element = element[arrIdx];
+                    }
+                    else
+                    {
+                        return WorkflowValue.Null;
+                    }
+                }
+                else if (step.IndexExpr is not null)
+                {
+                    var idxVal = await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false);
+                    if (element.ValueKind == JsonValueKind.Array)
+                    {
+                        if (!idxVal.IsNumber) return WorkflowValue.Null;
+                        var arrIdx = idxVal.AsInt(-1);
+                        if (arrIdx < 0 || arrIdx >= element.GetArrayLength())
+                            return WorkflowValue.Null;
+                        element = element[(int)arrIdx];
+                    }
+                    else if (element.ValueKind == JsonValueKind.Object)
+                    {
+                        var key = idxVal.AsString();
+                        if (!element.TryGetProperty(key, out var prop))
+                            return WorkflowValue.Null;
+                        element = prop;
+                    }
+                    else
+                    {
+                        return WorkflowValue.Null;
+                    }
+                }
+            }
+
+            return WorkflowValue.FromJsonElement(element);
         }
     }
 
@@ -728,55 +1020,145 @@ public sealed class ExpressionEvaluator
         }
     }
 
-    private sealed class CallExpr(string name, IReadOnlyList<ExprNode> args) : ExprNode
+    private sealed class InvokeExpr(ExprNode target, IReadOnlyList<ExprNode> args) : ExprNode
     {
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
+            if (!TryExtractDottedName(target, out var segments))
+                throw new ExpressionException("Expression target is not callable.");
+
             var evalArgs = new WorkflowValue[args.Count];
             for (var i = 0; i < args.Count; i++)
                 evalArgs[i] = await args[i].EvalAsync(ctx, ct).ConfigureAwait(false);
 
             var snap = ctx.Game.LatestSnapshot;
-            return name.ToLowerInvariant() switch
+
+            if (segments.Count == 1)
             {
-                "itemcount" => await EvalItemCountAsync(evalArgs, ctx, ct).ConfigureAwait(false),
-                "leveallowances" => WorkflowValue.FromInt(snap.LeveAllowances),
-                "acceptedleves" => WorkflowValue.FromInt(snap.AcceptedLeveQuests),
-                "gil" => WorkflowValue.FromInt(snap.Gil),
-                "territoryid" => WorkflowValue.FromInt(snap.TerritoryType),
-                "isloggedin" => WorkflowValue.FromBool(snap.IsLoggedIn),
-                "isbetweenareas" => WorkflowValue.FromBool(snap.IsBetweenAreas),
-                "isdead" => WorkflowValue.FromBool(snap.IsDead),
-                "isincombat" => WorkflowValue.FromBool(snap.IsInCombat),
-                "ismounted" => WorkflowValue.FromBool(snap.IsMounted),
-                "isoccupied" => WorkflowValue.FromBool(snap.IsOccupied),
-                "targetdataid" => WorkflowValue.FromInt(snap.TargetDataId),
-                "targetname" => WorkflowValue.FromString(snap.TargetName),
-                "addonvisible" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.VisibleAddons.Contains(evalArgs[0].AsString())),
-                "hascondition" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.ActiveConditions.Contains(evalArgs[0].AsString())),
-                "distanceto" => EvalDistance(evalArgs, snap),
-                "len" => EvalLen(evalArgs),
-                "contains" => WorkflowValue.FromBool(evalArgs.Length >= 2 && evalArgs[0].AsString().Contains(evalArgs[1].AsString(), StringComparison.OrdinalIgnoreCase)),
-                "min" => EvalMin(evalArgs),
-                "max" => EvalMax(evalArgs),
-                _ => throw new ExpressionException($"Unknown function '{name}'.")
-            };
+                var name = segments[0];
+                return name.ToLowerInvariant() switch
+                {
+                    "itemcount" => await EvalItemCountAsync(evalArgs, ctx, ct, "itemCount").ConfigureAwait(false),
+                    "leveallowances" => WorkflowValue.FromInt(snap.LeveAllowances),
+                    "acceptedleves" => WorkflowValue.FromInt(snap.AcceptedLeveQuests),
+                    "gil" => WorkflowValue.FromInt(snap.Gil),
+                    "territoryid" => WorkflowValue.FromInt(snap.TerritoryType),
+                    "isloggedin" => WorkflowValue.FromBool(snap.IsLoggedIn),
+                    "isbetweenareas" => WorkflowValue.FromBool(snap.IsBetweenAreas),
+                    "isdead" => WorkflowValue.FromBool(snap.IsDead),
+                    "isincombat" => WorkflowValue.FromBool(snap.IsInCombat),
+                    "ismounted" => WorkflowValue.FromBool(snap.IsMounted),
+                    "isoccupied" => WorkflowValue.FromBool(snap.IsOccupied),
+                    "targetdataid" => WorkflowValue.FromInt(snap.TargetDataId),
+                    "targetname" => WorkflowValue.FromString(snap.TargetName),
+                    "addonvisible" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.VisibleAddons.Contains(evalArgs[0].AsString())),
+                    "hascondition" => WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.ActiveConditions.Contains(evalArgs[0].AsString())),
+                    "distanceto" => EvalDistance(evalArgs, snap, "distanceTo"),
+                    "len" => EvalLen(evalArgs),
+                    "contains" => WorkflowValue.FromBool(evalArgs.Length >= 2 && evalArgs[0].AsString().Contains(evalArgs[1].AsString(), StringComparison.OrdinalIgnoreCase)),
+                    "min" => EvalMin(evalArgs),
+                    "max" => EvalMax(evalArgs),
+                    _ => throw new ExpressionException($"Unknown function '{name}'.")
+                };
+            }
+
+            var fullName = string.Join('.', segments);
+            var ns = segments[0].ToLowerInvariant();
+            if (segments.Count == 2)
+            {
+                var member = segments[1].ToLowerInvariant();
+                switch ((ns, member))
+                {
+                    case ("character", "hascondition"):
+                        return WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.ActiveConditions.Contains(evalArgs[0].AsString()));
+                    case ("world", "distanceto"):
+                        return EvalDistance(evalArgs, snap, "world.distanceTo");
+                    case ("inventory", "count"):
+                        return await EvalItemCountAsync(evalArgs, ctx, ct, "inventory.count").ConfigureAwait(false);
+                    case ("inventory", "nq"):
+                        return await EvalInventoryNqAsync(evalArgs, ctx, ct).ConfigureAwait(false);
+                    case ("inventory", "hq"):
+                        return await EvalInventoryHqAsync(evalArgs, ctx, ct).ConfigureAwait(false);
+                    case ("inventory", "has"):
+                        return await EvalInventoryHasAsync(evalArgs, ctx, ct).ConfigureAwait(false);
+                    case ("ui", "addonvisible"):
+                        return WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.VisibleAddons.Contains(evalArgs[0].AsString()));
+                }
+            }
+
+            // Zero-arg call tolerance for canonical namespaced properties (e.g. character.gil() -> character.gil).
+            if (ExpressionCatalog.IsReservedNamespace(ns))
+            {
+                var subKeys = segments.GetRange(1, segments.Count - 1);
+                if (TryResolveGameStateProperty(ns, subKeys, snap, out var propVal, out var consumed) &&
+                    consumed == subKeys.Count)
+                {
+                    if (evalArgs.Length > 0)
+                        throw new ExpressionException($"Property '{fullName}' does not accept arguments.");
+                    return propVal;
+                }
+            }
+
+            throw new ExpressionException($"Unknown function '{fullName}'.");
         }
 
-        private static async ValueTask<WorkflowValue> EvalItemCountAsync(WorkflowValue[] evalArgs, ExpressionContext ctx, CancellationToken ct)
+        private static async ValueTask<WorkflowValue> EvalItemCountAsync(
+            WorkflowValue[] evalArgs,
+            ExpressionContext ctx,
+            CancellationToken ct,
+            string fnName)
         {
             if (evalArgs.Length < 1)
-                throw new ExpressionException("itemCount(itemId[, hqOnly]) requires at least 1 argument.");
+                throw new ExpressionException($"{fnName}(itemId[, hqOnly]) requires at least 1 argument.");
             var itemId = (uint)Math.Max(0, evalArgs[0].AsInt());
             var hqOnly = evalArgs.Length >= 2 && evalArgs[1].AsBool();
             var count = await ctx.Game.GetItemCountAsync(itemId, hqOnly, ct).ConfigureAwait(false);
             return WorkflowValue.FromInt(count);
         }
 
-        private static WorkflowValue EvalDistance(WorkflowValue[] evalArgs, GameStateSnapshot snap)
+        private static async ValueTask<WorkflowValue> EvalInventoryNqAsync(
+            WorkflowValue[] evalArgs,
+            ExpressionContext ctx,
+            CancellationToken ct)
+        {
+            if (evalArgs.Length < 1)
+                throw new ExpressionException("inventory.nq(itemId) requires 1 argument.");
+            var itemId = (uint)Math.Max(0, evalArgs[0].AsInt());
+            var total = await ctx.Game.GetItemCountAsync(itemId, hqOnly: false, ct).ConfigureAwait(false);
+            var hq = await ctx.Game.GetItemCountAsync(itemId, hqOnly: true, ct).ConfigureAwait(false);
+            return WorkflowValue.FromInt(Math.Max(0, total - hq));
+        }
+
+        private static async ValueTask<WorkflowValue> EvalInventoryHqAsync(
+            WorkflowValue[] evalArgs,
+            ExpressionContext ctx,
+            CancellationToken ct)
+        {
+            if (evalArgs.Length < 1)
+                throw new ExpressionException("inventory.hq(itemId) requires 1 argument.");
+            var itemId = (uint)Math.Max(0, evalArgs[0].AsInt());
+            var hq = await ctx.Game.GetItemCountAsync(itemId, hqOnly: true, ct).ConfigureAwait(false);
+            return WorkflowValue.FromInt(hq);
+        }
+
+        private static async ValueTask<WorkflowValue> EvalInventoryHasAsync(
+            WorkflowValue[] evalArgs,
+            ExpressionContext ctx,
+            CancellationToken ct)
+        {
+            if (evalArgs.Length < 1)
+                throw new ExpressionException("inventory.has(itemId[, minQty[, hqOnly]]) requires at least 1 argument.");
+            var itemId = (uint)Math.Max(0, evalArgs[0].AsInt());
+            var minQty = evalArgs.Length >= 2 ? evalArgs[1].AsInt(1) : 1L;
+            var hqOnly = evalArgs.Length >= 3 && evalArgs[2].AsBool();
+            var count = await ctx.Game.GetItemCountAsync(itemId, hqOnly, ct).ConfigureAwait(false);
+            return WorkflowValue.FromBool(count >= minQty);
+        }
+
+        private static WorkflowValue EvalDistance(WorkflowValue[] evalArgs, GameStateSnapshot snap, string fnName)
         {
             if (evalArgs.Length < 3)
-                throw new ExpressionException("distanceTo(x, y, z) requires 3 numeric arguments.");
+                throw new ExpressionException($"{fnName}(x, y, z) requires 3 numeric arguments.");
             var target = new Vec3((float)evalArgs[0].AsDouble(), (float)evalArgs[1].AsDouble(), (float)evalArgs[2].AsDouble());
             return WorkflowValue.FromDouble(snap.PlayerPosition.DistanceTo(target));
         }
@@ -921,7 +1303,83 @@ public sealed class ExpressionEvaluator
                     ExitDepth();
                 }
             }
-            return ParsePrimary();
+            return ParsePostfix();
+        }
+
+        private ExprNode ParsePostfix()
+        {
+            var expr = ParsePrimary();
+            var stepsEntered = 0;
+            try
+            {
+                while (true)
+                {
+                    if (Match(TokenKind.Dot))
+                    {
+                        if (Current.Kind == TokenKind.Identifier)
+                        {
+                            EnterDepth();
+                            stepsEntered++;
+                            expr = new MemberExpr(expr, Consume().Text);
+                        }
+                        else if (Current.Kind == TokenKind.Number)
+                        {
+                            var numTok = Consume();
+                            var parts = numTok.Text.Split('.');
+                            if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
+                            {
+                                foreach (var part in parts)
+                                {
+                                    EnterDepth();
+                                    stepsEntered++;
+                                    expr = new MemberExpr(expr, part);
+                                }
+                            }
+                            else
+                            {
+                                throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
+                            }
+                        }
+                        else
+                        {
+                            throw new ExpressionException($"Expected identifier or index after '.'. Got '{Current.Text}' at position {Current.Position}.");
+                        }
+                    }
+                    else if (Match(TokenKind.LBracket))
+                    {
+                        EnterDepth();
+                        stepsEntered++;
+                        var indexExpr = ParseOr();
+                        Expect(TokenKind.RBracket, "Expected ']' to close index expression.");
+                        expr = new IndexExpr(expr, indexExpr);
+                    }
+                    else if (Match(TokenKind.LParen))
+                    {
+                        EnterDepth();
+                        stepsEntered++;
+                        var args = new List<ExprNode>();
+                        if (Current.Kind != TokenKind.RParen)
+                        {
+                            do
+                            {
+                                args.Add(ParseOr());
+                            } while (Match(TokenKind.Comma));
+                        }
+                        Expect(TokenKind.RParen, "Expected ')' after call arguments.");
+                        expr = new InvokeExpr(expr, args);
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                return expr;
+            }
+            finally
+            {
+                _depth -= stepsEntered;
+            }
         }
 
         private ExprNode ParsePrimary()
@@ -965,76 +1423,7 @@ public sealed class ExpressionEvaluator
 
                 case TokenKind.Identifier:
                     Consume();
-                    if (Match(TokenKind.LParen))
-                    {
-                        EnterDepth();
-                        try
-                        {
-                            var args = new List<ExprNode>();
-                            if (Current.Kind != TokenKind.RParen)
-                            {
-                                do
-                                {
-                                    args.Add(ParseOr());
-                                } while (Match(TokenKind.Comma));
-                            }
-                            Expect(TokenKind.RParen, $"Expected ')' after arguments to '{tok.Text}'.");
-                            return new CallExpr(tok.Text, args);
-                        }
-                        finally
-                        {
-                            ExitDepth();
-                        }
-                    }
-
-                    var steps = new List<PathStep>();
-                    while (true)
-                    {
-                        if (Match(TokenKind.Dot))
-                        {
-                            if (Current.Kind == TokenKind.Identifier)
-                            {
-                                steps.Add(new PathStep(Consume().Text, null));
-                            }
-                            else if (Current.Kind == TokenKind.Number)
-                            {
-                                var numTok = Consume();
-                                var parts = numTok.Text.Split('.');
-                                if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
-                                {
-                                    foreach (var part in parts)
-                                        steps.Add(new PathStep(part, null));
-                                }
-                                else
-                                {
-                                    throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
-                                }
-                            }
-                            else
-                            {
-                                throw new ExpressionException($"Expected identifier or index after '.'. Got '{Current.Text}' at position {Current.Position}.");
-                            }
-                        }
-                        else if (Match(TokenKind.LBracket))
-                        {
-                            EnterDepth();
-                            try
-                            {
-                                var indexExpr = ParseOr();
-                                Expect(TokenKind.RBracket, "Expected ']' to close index expression.");
-                                steps.Add(new PathStep(null, indexExpr));
-                            }
-                            finally
-                            {
-                                ExitDepth();
-                            }
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                    return new PathExpr(tok.Text, steps);
+                    return new IdentifierExpr(tok.Text);
 
                 default:
                     throw new ExpressionException($"Unexpected token '{tok.Text}' at position {tok.Position}.");

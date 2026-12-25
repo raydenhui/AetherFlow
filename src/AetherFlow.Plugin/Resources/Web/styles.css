@@ -1553,6 +1553,73 @@ textarea.input {
 .gs-flag-btn.is-warn.is-true .gs-flag-dot { background: var(--warning); }
 .gs-flag-btn.is-danger.is-true { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger-text); }
 .gs-flag-btn.is-danger.is-true .gs-flag-dot { background: var(--danger); }
+.gs-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+.gs-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+.gs-group-head:hover { background: var(--surface-hover); }
+.gs-group-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.gs-group-chevron {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.gs-group.is-collapsed .gs-group-chevron { transform: rotate(-90deg); }
+.gs-group-count {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.gs-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--divider);
+}
+.gs-group.is-collapsed .gs-group-body { display: none; }
+.gs-sub-heading {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.gs-chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.gs-alias-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--surface-solid);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
 
 /* LEFT-SIDE Floating Console & Diagnostics Drawer */
 .console-drawer-left {
@@ -2809,6 +2876,16 @@ textarea.input {
 .expr-syntax-pill .mono {
   color: var(--expr-text);
   font-size: 10.5px;
+}
+.expr-ref-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nd-pill-alias {
+  font-family: var(--font-mono);
+  color: var(--muted);
+  border-style: dashed;
 }
 
 /* Responsive Breakpoints for Nodes Page & Dashboard Shell */

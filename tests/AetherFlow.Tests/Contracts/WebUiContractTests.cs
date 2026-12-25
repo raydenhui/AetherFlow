@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Nodes;
 
@@ -43,6 +43,8 @@ public sealed class WebUiContractTests
             "node-detail-backdrop",
             "node-detail-drawer",
             "expr-ref-backdrop",
+            "expr-ref-group-pills",
+            "gs-search",
             "btn-insp-help",
             "btn-palette-open-guide"
         ];
@@ -101,6 +103,11 @@ public sealed class WebUiContractTests
         {
             Assert.Contains($"name: '{fn}'", js, StringComparison.Ordinal);
         }
+
+        foreach (var sym in ExpressionCatalog.BuiltInSymbols)
+        {
+            Assert.Contains($"id: '{sym.Id}'", js, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -111,6 +118,7 @@ public sealed class WebUiContractTests
         string[] requiredRpcs =
         [
             "registry.getNodeSchemas",
+            "expression.getCatalog",
             "workflow.list",
             "workflow.get",
             "workflow.save",
@@ -149,6 +157,7 @@ public sealed class WebUiContractTests
             "run.log",
             "game.status",
             "registry.changed",
+            "expression.catalogChanged",
             "workflow.changed",
             "settings.changed"
         ];

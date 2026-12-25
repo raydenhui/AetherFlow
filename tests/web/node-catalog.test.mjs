@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EXPRESSION_CATALOG_DEFAULTS,
   EXPRESSION_FUNCTIONS,
+  EXPRESSION_GROUP_ORDER,
+  GAME_STATE_GROUPS,
   NODE_GUIDE_META,
   buildNodeCatalogItem,
   buildNodeExampleSnippet,
   buildSampleNodeId,
+  filterExpressionCatalog,
   filterExpressionFunctions,
   getCategoryAppearance,
-  groupNodeCatalog
+  groupNodeCatalog,
+  matchesGameStateQuery
 } from '../../src/AetherFlow.Plugin/Resources/Web/node-catalog.js';
 
 const SAMPLE_SCHEMAS = [
@@ -343,3 +348,47 @@ test('groupNodeCatalog places Quests & Turn-In right after NPC & UI and preserve
   const closeItem = buildNodeCatalogItem(schemas[schemas.length - 1]);
   assert.deepEqual(closeItem.parameters[1].visibleWhen, { paramKey: 'mode', values: ['specific'] });
 });
+
+test('filterExpressionCatalog groups symbols, supports legacy alias search, and surfaces dynamic extension symbols', () => {
+  const all = filterExpressionCatalog(null);
+  assert.equal(all.totalCount, EXPRESSION_CATALOG_DEFAULTS.length);
+  assert.equal(all.filteredCount, EXPRESSION_CATALOG_DEFAULTS.length);
+  assert.equal(all.groupPills[0].id, 'All');
+  for (const grp of EXPRESSION_GROUP_ORDER) {
+    assert.ok(all.groupPills.some((p) => p.id === grp), `Missing group pill ${grp}`);
+  }
+
+  const invOnly = filterExpressionCatalog(EXPRESSION_CATALOG_DEFAULTS, { group: 'Inventory' });
+  assert.equal(invOnly.filteredCount, 4);
+  assert.deepEqual(
+    invOnly.items.map((s) => s.id),
+    ['inventory.count', 'inventory.nq', 'inventory.hq', 'inventory.has']
+  );
+
+  // Searching by legacy alias finds canonical namespaced symbol
+  const byAlias = filterExpressionCatalog(EXPRESSION_CATALOG_DEFAULTS, { query: 'leveAllowances()' });
+  assert.equal(byAlias.filteredCount, 1);
+  assert.equal(byAlias.items[0].id, 'leves.allowances');
+
+  // Dynamic extension symbol merges cleanly and deduplicates
+  const withExt = [
+    ...EXPRESSION_CATALOG_DEFAULTS,
+    { id: 'ext.vnavmesh.isReady', group: 'Extensions', kind: 'property', signature: 'ext.vnavmesh.isReady', returnType: 'bool', threadingMode: 'IPC', description: 'Navmesh ready.', example: 'ext.vnavmesh.isReady' },
+    { id: 'EXT.VNAVMESH.ISREADY', group: 'Extensions', kind: 'property', signature: 'duplicate' }
+  ];
+  const extFiltered = filterExpressionCatalog(withExt, { group: 'Extensions' });
+  assert.equal(extFiltered.filteredCount, 1);
+  assert.equal(extFiltered.items[0].id, 'ext.vnavmesh.isReady');
+});
+
+test('GAME_STATE_GROUPS defines all 8 namespace sections and matchesGameStateQuery filters accurately', () => {
+  assert.deepEqual(
+    GAME_STATE_GROUPS.map((g) => g.id),
+    ['character', 'world', 'target', 'inventory', 'leves', 'ui', 'crafting', 'extensions']
+  );
+  assert.equal(matchesGameStateQuery('', 'Character', 'Gil'), true);
+  assert.equal(matchesGameStateQuery('gil()', 'Character', 'Gil', 'character.gil', 'gil()'), true);
+  assert.equal(matchesGameStateQuery('character.pos.x', 'Character', 'Position X', 'character.pos.x'), true);
+  assert.equal(matchesGameStateQuery('missing_xyz', 'Character', 'Gil', 'character.gil'), false);
+});
+

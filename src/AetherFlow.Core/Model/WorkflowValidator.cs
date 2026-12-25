@@ -71,6 +71,17 @@ public static class WorkflowValidator
                 "Workflow Name cannot be empty."));
         }
 
+        foreach (var varName in graph.Variables.Keys)
+        {
+            if (ExpressionCatalog.IsReservedNamespace(varName))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "SHADOWS_RESERVED_NAMESPACE",
+                    $"Variable '{varName}' shadows reserved Game State namespace '{varName.ToLowerInvariant()}'. Reference it explicitly as 'vars.{varName}'."));
+            }
+        }
+
         var nodesById = new Dictionary<string, WorkflowNode>(StringComparer.Ordinal);
         var startNodes = new List<WorkflowNode>();
 

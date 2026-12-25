@@ -8,7 +8,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | :--- | :--- | :--- |
 | `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional wire visual metadata), `WorkflowValue`, `NodeDefinition`, `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, and JSON serialization. |
 | `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
-| `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` with cached ASTs and `{{ ... }}` templating. |
+| `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()` + 3-tier root precedence + cached ASTs), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 17 standalone MVP nodes. |
 | `src/AetherFlow.Core/Diagnostics/` | `net10.0` | Bounded async `SessionLogFile` writer for dev diagnostics. |
@@ -88,6 +88,7 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | Method | Purpose |
 | :--- | :--- |
 | `registry.getNodeSchemas` | Returns all `NodeDefinition` schemas used to build the palette and Inspector. |
+| `expression.getCatalog` | Returns all canonical `ExpressionSymbolDescriptor` entries (built-in and extension namespaces) from `ExpressionCatalog`. |
 | `workflow.list` / `workflow.get` / `workflow.save` / `workflow.rename` / `workflow.duplicate` / `workflow.delete` | Lists (with validation health summaries), reads, saves, renames, duplicates, and deletes workflow JSON files in `<PluginConfigDir>/workflows/`. |
 | `workflow.import` / `workflow.export` | Validates and imports raw workflow JSON into storage or exports formatted JSON by workflow ID. |
 | `workflow.validate` | Runs `WorkflowValidator.ValidateForSave` and `ValidateForRun` on `{ workflow }` or `{ id }` and returns `{ saveIssues, runIssues, canSave, canRun }`. |
@@ -102,6 +103,7 @@ Server push events follow `{ "event": "<name>", "payload": ... }`:
 - `run.log` — Published for each structured `RunLogEntry`.
 - `game.status` — Published at 2 Hz with the latest `GameStateSnapshot`.
 - `registry.changed` — Published whenever `INodeRegistry.CatalogChanged` fires, carrying the updated `NodeDefinition` list.
+- `expression.catalogChanged` — Published whenever `ExpressionCatalog.CatalogChanged` fires (for example when third-party extension namespaces register or unload).
 - `workflow.changed` — Published whenever `WorkflowRepository.Changed` fires (`saved`, `renamed`, `deleted`) so connected editors stay live-synced with in-game edits.
 - `settings.changed` — Published whenever `IPluginSettingsStore.SettingsChanged` fires so plugin and browser settings stay live-synced.
 

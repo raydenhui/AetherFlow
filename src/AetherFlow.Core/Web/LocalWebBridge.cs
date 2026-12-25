@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
@@ -36,6 +37,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly IGameGateway _game;
     private readonly Func<string, (byte[] Bytes, string ContentType)?> _assetResolver;
     private readonly IPluginSettingsStore _settings;
+    private readonly ExpressionCatalog _expressionCatalog;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -51,7 +53,8 @@ public sealed class LocalWebBridge : IDisposable
         INodeRegistry registry,
         IGameGateway game,
         Func<string, (byte[] Bytes, string ContentType)?> assetResolver,
-        IPluginSettingsStore? settings = null)
+        IPluginSettingsStore? settings = null,
+        ExpressionCatalog? expressionCatalog = null)
     {
         _runner = runner;
         _repository = repository;
@@ -59,6 +62,7 @@ public sealed class LocalWebBridge : IDisposable
         _game = game;
         _assetResolver = assetResolver;
         _settings = settings ?? new InMemoryPluginSettingsStore();
+        _expressionCatalog = expressionCatalog ?? ExpressionCatalog.Default;
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -66,6 +70,7 @@ public sealed class LocalWebBridge : IDisposable
         _registry.CatalogChanged += OnCatalogChanged;
         _repository.Changed += OnRepositoryChanged;
         _settings.SettingsChanged += OnSettingsChanged;
+        _expressionCatalog.CatalogChanged += OnExpressionCatalogChanged;
     }
 
     public string SessionToken { get; }
@@ -473,6 +478,7 @@ public sealed class LocalWebBridge : IDisposable
             object? result = req.Method switch
             {
                 "registry.getNodeSchemas" => _registry.GetDefinitions(),
+                "expression.getCatalog" => _expressionCatalog.GetSymbols(),
                 "workflow.list" => ListWorkflows(),
                 "workflow.get" => GetWorkflow(req.Params),
                 "workflow.save" => SaveWorkflow(req.Params),
@@ -737,6 +743,8 @@ public sealed class LocalWebBridge : IDisposable
     private void OnLogAdded(RunLogEntry entry) => Broadcast(new ServerPushEvent("run.log", entry));
 
     private void OnCatalogChanged() => Broadcast(new ServerPushEvent("registry.changed", _registry.GetDefinitions()));
+
+    private void OnExpressionCatalogChanged() => Broadcast(new ServerPushEvent("expression.catalogChanged", _expressionCatalog.GetSymbols()));
 
     private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
         => Broadcast(new ServerPushEvent("workflow.changed", new
@@ -1164,6 +1172,7 @@ public sealed class LocalWebBridge : IDisposable
         _registry.CatalogChanged -= OnCatalogChanged;
         _repository.Changed -= OnRepositoryChanged;
         _settings.SettingsChanged -= OnSettingsChanged;
+        _expressionCatalog.CatalogChanged -= OnExpressionCatalogChanged;
         Stop();
     }
 }

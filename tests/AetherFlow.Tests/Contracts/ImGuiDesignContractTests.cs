@@ -204,6 +204,9 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("_settingsBridge.UpdateSettings(", src, StringComparison.Ordinal);
         Assert.Contains("_settingsBridge.ResetSettings()", src, StringComparison.Ordinal);
         Assert.Contains("DrawGameStateSection", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.InputTextWithHint(\"##gsFilter\"", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.CollapsingHeader(", src, StringComparison.Ordinal);
+        Assert.Contains("UiTheme.CategoryHeaderBg", src, StringComparison.Ordinal);
     }
 
     [Fact]

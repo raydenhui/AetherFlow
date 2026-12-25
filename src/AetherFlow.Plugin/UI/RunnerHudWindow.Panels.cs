@@ -192,81 +192,318 @@ public sealed partial class RunnerHudWindow
                 gs.IsLoggedIn ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
                 gs.IsLoggedIn ? "Character Logged In" : "Offline / Title Screen");
             ImGui.SameLine(0f, 16f);
-            ImGui.TextDisabled("Click any expression chip to copy it for node conditions.");
+            ImGui.TextDisabled("Click any expression chip to copy canonical syntax (legacy aliases in tooltips).");
             ImGui.Spacing();
 
-            if (ImGui.BeginTable("###gsMetrics", 3, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            var clearBtnWidth = string.IsNullOrEmpty(_gameStateFilter) ? 0f : 64f;
+            ImGui.SetNextItemWidth(Math.Max(180f, ImGui.GetContentRegionAvail().X - clearBtnWidth - (clearBtnWidth > 0f ? 8f : 0f)));
+            ImGui.InputTextWithHint("##gsFilter", "Filter metrics, namespaces, or legacy aliases...", ref _gameStateFilter, 128);
+            if (!string.IsNullOrEmpty(_gameStateFilter))
             {
-                ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, 170f);
-                ImGui.TableSetupColumn("Live Value", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Expression", ImGuiTableColumnFlags.WidthFixed, 190f);
-                ImGui.TableHeadersRow();
-
-                DrawGameStateRow("Territory ID", gs.TerritoryType.ToString(), "territoryId()");
-                DrawGameStateRow("Player Position", $"{gs.PlayerPosition.X:0.0}, {gs.PlayerPosition.Y:0.0}, {gs.PlayerPosition.Z:0.0}", "distanceTo(x, y, z)");
-                DrawGameStateRow("Target Name", string.IsNullOrEmpty(gs.TargetName) ? "(None)" : $"{gs.TargetName} ({gs.TargetDistance:0.1}y)", "targetName()");
-                DrawGameStateRow("Target DataId", gs.TargetDataId.ToString(), "targetDataId()");
-                DrawGameStateRow("Leve Allowances", gs.LeveAllowances.ToString(), "leveAllowances()");
-                DrawGameStateRow("Accepted Leves", gs.AcceptedLeveQuests.ToString(), "acceptedLeves()");
-                DrawGameStateRow("Gil", gs.Gil.ToString("N0"), "gil()");
-
-                ImGui.EndTable();
+                ImGui.SameLine();
+                if (ImGui.Button("Clear###gsFilterClear", new Vector2(58f, 0f)))
+                    _gameStateFilter = string.Empty;
             }
-        }, FontAwesomeIcon.Gamepad);
 
-        ImGui.Spacing();
-        UiTheme.DrawCard(IconFont, "gsFlagsCard", "Character Flags & Tracked UI", () =>
-        {
-            DrawFlagBadge("Logged In", gs.IsLoggedIn, UiTheme.ActiveGreenColor, "isLoggedIn()");
-            ImGui.SameLine();
-            DrawFlagBadge("Occupied", gs.IsOccupied, UiTheme.WarningColor, "isOccupied()");
-            ImGui.SameLine();
-            DrawFlagBadge("Combat", gs.IsInCombat, UiTheme.ErrorColor, "isInCombat()");
-            ImGui.SameLine();
-            DrawFlagBadge("Mounted", gs.IsMounted, UiTheme.WarningColor, "isMounted()");
-            ImGui.SameLine();
-            DrawFlagBadge("Dead", gs.IsDead, UiTheme.ErrorColor, "isDead()");
-            ImGui.SameLine();
-            DrawFlagBadge("Zoning", gs.IsBetweenAreas, UiTheme.WarningColor, "isBetweenAreas()");
+            var filter = _gameStateFilter.Trim();
+            var hasFilter = filter.Length > 0;
+            var anyGroupVisible = false;
 
             ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
 
-            ImGui.TextColored(UiTheme.SectionColor, $"Visible Addons ({gs.VisibleAddons.Count})");
-            if (gs.VisibleAddons.Count == 0)
+            // 1. Character
+            var charTitleMatch = MatchesGameStateFilter(filter, "Character", "character");
+            var showGil = charTitleMatch || MatchesGameStateFilter(filter, "Gil", "character.gil", "gil()");
+            var showPosX = charTitleMatch || MatchesGameStateFilter(filter, "Position X", "character.pos.x");
+            var showPosY = charTitleMatch || MatchesGameStateFilter(filter, "Position Y", "character.pos.y");
+            var showPosZ = charTitleMatch || MatchesGameStateFilter(filter, "Position Z", "character.pos.z");
+            var showLoggedIn = charTitleMatch || MatchesGameStateFilter(filter, "Logged In", "character.isLoggedIn", "isLoggedIn()");
+            var showOccupied = charTitleMatch || MatchesGameStateFilter(filter, "Occupied", "character.isOccupied", "isOccupied()");
+            var showCombat = charTitleMatch || MatchesGameStateFilter(filter, "Combat", "character.isInCombat", "isInCombat()");
+            var showMounted = charTitleMatch || MatchesGameStateFilter(filter, "Mounted", "character.isMounted", "isMounted()");
+            var showDead = charTitleMatch || MatchesGameStateFilter(filter, "Dead", "character.isDead", "isDead()");
+            var matchedConds = gs.ActiveConditions
+                .Where(c => !hasFilter || charTitleMatch || MatchesGameStateFilter(filter, "Conditions", "character.hasCondition", "hasCondition", c))
+                .OrderBy(static c => c, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var showConds = !hasFilter || charTitleMatch || matchedConds.Count > 0 || MatchesGameStateFilter(filter, "Conditions", "character.hasCondition", "hasCondition");
+
+            if (!hasFilter || showGil || showPosX || showPosY || showPosZ || showLoggedIn || showOccupied || showCombat || showMounted || showDead || showConds)
             {
-                ImGui.TextDisabled("No tracked UI addons open.");
-            }
-            else
-            {
-                var first = true;
-                foreach (var addon in gs.VisibleAddons.OrderBy(static a => a, StringComparer.OrdinalIgnoreCase))
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader($"Character ({gs.ActiveConditions.Count} conditions)###gsGrpChar", defaultOpen: true, forceOpen: hasFilter))
                 {
-                    if (!first) ImGui.SameLine();
-                    first = false;
-                    if (ImGui.SmallButton($"{addon}##addonChip_{addon}"))
+                    if (showGil || showPosX || showPosY || showPosZ)
                     {
-                        ImGui.SetClipboardText($"addonVisible(\"{addon}\")");
-                        SetFeedback($"Copied addonVisible(\"{addon}\") to clipboard.", isError: false);
+                        if (BeginGameStateTable("###gsCharTable"))
+                        {
+                            if (showGil) DrawGameStateRow("Gil", gs.Gil.ToString("N0"), "character.gil", "gil()");
+                            if (showPosX) DrawGameStateRow("Position X", gs.PlayerPosition.X.ToString("0.00"), "character.pos.x");
+                            if (showPosY) DrawGameStateRow("Position Y", gs.PlayerPosition.Y.ToString("0.00"), "character.pos.y");
+                            if (showPosZ) DrawGameStateRow("Position Z", gs.PlayerPosition.Z.ToString("0.00"), "character.pos.z");
+                            ImGui.EndTable();
+                        }
                     }
+
+                    if (showLoggedIn || showOccupied || showCombat || showMounted || showDead)
+                    {
+                        ImGui.Spacing();
+                        var placed = false;
+                        if (showLoggedIn) { DrawFlagBadge("Logged In", gs.IsLoggedIn, UiTheme.ActiveGreenColor, "character.isLoggedIn", "isLoggedIn()"); placed = true; }
+                        if (showOccupied) { if (placed) ImGui.SameLine(); DrawFlagBadge("Occupied", gs.IsOccupied, UiTheme.WarningColor, "character.isOccupied", "isOccupied()"); placed = true; }
+                        if (showCombat) { if (placed) ImGui.SameLine(); DrawFlagBadge("Combat", gs.IsInCombat, UiTheme.ErrorColor, "character.isInCombat", "isInCombat()"); placed = true; }
+                        if (showMounted) { if (placed) ImGui.SameLine(); DrawFlagBadge("Mounted", gs.IsMounted, UiTheme.WarningColor, "character.isMounted", "isMounted()"); placed = true; }
+                        if (showDead) { if (placed) ImGui.SameLine(); DrawFlagBadge("Dead", gs.IsDead, UiTheme.ErrorColor, "character.isDead", "isDead()"); }
+                    }
+
+                    if (showConds)
+                    {
+                        ImGui.Spacing();
+                        ImGui.TextColored(UiTheme.SectionColor, $"Active Conditions ({gs.ActiveConditions.Count})");
+                        if (matchedConds.Count == 0)
+                        {
+                            ImGui.TextDisabled("None");
+                        }
+                        else
+                        {
+                            var first = true;
+                            foreach (var cond in matchedConds)
+                            {
+                                if (!first) ImGui.SameLine();
+                                first = false;
+                                if (ImGui.SmallButton($"{cond}##condChip_{cond}"))
+                                {
+                                    var expr = $"character.hasCondition(\"{cond}\")";
+                                    ImGui.SetClipboardText(expr);
+                                    SetFeedback($"Copied {expr} to clipboard.", isError: false);
+                                }
+                                if (ImGui.IsItemHovered())
+                                    UiTheme.DrawWrappedTooltip($"Click to copy character.hasCondition(\"{cond}\")\nLegacy alias: hasCondition(\"{cond}\")");
+                            }
+                        }
+                    }
+                    ImGui.Spacing();
                 }
             }
 
-            ImGui.Spacing();
-            ImGui.TextColored(UiTheme.SectionColor, $"Active Conditions ({gs.ActiveConditions.Count})");
-            if (gs.ActiveConditions.Count == 0)
+            // 2. World
+            var worldTitleMatch = MatchesGameStateFilter(filter, "World", "world");
+            var showTerritory = worldTitleMatch || MatchesGameStateFilter(filter, "Territory ID", "world.territoryId", "territoryId()");
+            var showPosDist = worldTitleMatch || MatchesGameStateFilter(filter, "Player Position", "world.distanceTo", "distanceTo(x, y, z)");
+            var showZoning = worldTitleMatch || MatchesGameStateFilter(filter, "Zoning", "world.isBetweenAreas", "isBetweenAreas()");
+            if (!hasFilter || showTerritory || showPosDist || showZoning)
             {
-                ImGui.TextDisabled("None");
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader("World###gsGrpWorld", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    if (showTerritory || showPosDist)
+                    {
+                        if (BeginGameStateTable("###gsWorldTable"))
+                        {
+                            if (showTerritory) DrawGameStateRow("Territory ID", gs.TerritoryType.ToString(), "world.territoryId", "territoryId()");
+                            if (showPosDist) DrawGameStateRow("Player Position", $"{gs.PlayerPosition.X:0.0}, {gs.PlayerPosition.Y:0.0}, {gs.PlayerPosition.Z:0.0}", "world.distanceTo(x, y, z)", "distanceTo(x, y, z)", wrapTemplate: false);
+                            ImGui.EndTable();
+                        }
+                    }
+                    if (showZoning)
+                    {
+                        ImGui.Spacing();
+                        DrawFlagBadge("Zoning", gs.IsBetweenAreas, UiTheme.WarningColor, "world.isBetweenAreas", "isBetweenAreas()");
+                    }
+                    ImGui.Spacing();
+                }
             }
-            else
+
+            // 3. Target
+            var targetTitleMatch = MatchesGameStateFilter(filter, "Target", "target");
+            var showTargetName = targetTitleMatch || MatchesGameStateFilter(filter, "Target Name", "target.name", "targetName()");
+            var showTargetId = targetTitleMatch || MatchesGameStateFilter(filter, "Target DataId", "target.dataId", "targetDataId()");
+            var showTargetDist = targetTitleMatch || MatchesGameStateFilter(filter, "Target Distance", "target.distance");
+            if (!hasFilter || showTargetName || showTargetId || showTargetDist)
             {
-                ImGui.TextWrapped(string.Join(", ", gs.ActiveConditions.OrderBy(static c => c, StringComparer.OrdinalIgnoreCase)));
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader("Target###gsGrpTarget", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    if (BeginGameStateTable("###gsTargetTable"))
+                    {
+                        if (showTargetName) DrawGameStateRow("Target Name", string.IsNullOrEmpty(gs.TargetName) ? "(None)" : gs.TargetName, "target.name", "targetName()");
+                        if (showTargetId) DrawGameStateRow("Target DataId", gs.TargetDataId.ToString(), "target.dataId", "targetDataId()");
+                        if (showTargetDist) DrawGameStateRow("Target Distance", $"{gs.TargetDistance:0.1}y", "target.distance");
+                        ImGui.EndTable();
+                    }
+                    ImGui.Spacing();
+                }
             }
-        }, FontAwesomeIcon.Eye);
+
+            // 4. Inventory
+            var invTitleMatch = MatchesGameStateFilter(filter, "Inventory", "inventory");
+            var showInvCount = invTitleMatch || MatchesGameStateFilter(filter, "Total / HQ Count", "inventory.count", "itemCount");
+            var showInvNq = invTitleMatch || MatchesGameStateFilter(filter, "NQ Count", "inventory.nq");
+            var showInvHq = invTitleMatch || MatchesGameStateFilter(filter, "HQ Count", "inventory.hq");
+            var showInvHas = invTitleMatch || MatchesGameStateFilter(filter, "Has Quantity", "inventory.has");
+            if (!hasFilter || showInvCount || showInvNq || showInvHq || showInvHas)
+            {
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader("Inventory###gsGrpInventory", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    if (BeginGameStateTable("###gsInvTable"))
+                    {
+                        if (showInvCount) DrawGameStateRow("Total / HQ Count", "Micro-Dispatched", "inventory.count(itemId, true)", "itemCount(itemId, true)", wrapTemplate: false);
+                        if (showInvNq) DrawGameStateRow("NQ Count", "Micro-Dispatched", "inventory.nq(itemId)", wrapTemplate: false);
+                        if (showInvHq) DrawGameStateRow("HQ Count", "Micro-Dispatched", "inventory.hq(itemId)", wrapTemplate: false);
+                        if (showInvHas) DrawGameStateRow("Has Quantity", "Micro-Dispatched", "inventory.has(itemId, 1, false)", wrapTemplate: false);
+                        ImGui.EndTable();
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            // 5. Leves
+            var levesTitleMatch = MatchesGameStateFilter(filter, "Leves", "leves");
+            var showLeveAllow = levesTitleMatch || MatchesGameStateFilter(filter, "Leve Allowances", "leves.allowances", "leveAllowances()");
+            var showLeveAcc = levesTitleMatch || MatchesGameStateFilter(filter, "Accepted Leves", "leves.accepted", "acceptedLeves()");
+            if (!hasFilter || showLeveAllow || showLeveAcc)
+            {
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader("Leves###gsGrpLeves", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    if (BeginGameStateTable("###gsLevesTable"))
+                    {
+                        if (showLeveAllow) DrawGameStateRow("Leve Allowances", gs.LeveAllowances.ToString(), "leves.allowances", "leveAllowances()");
+                        if (showLeveAcc) DrawGameStateRow("Accepted Leves", gs.AcceptedLeveQuests.ToString(), "leves.accepted", "acceptedLeves()");
+                        ImGui.EndTable();
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            // 6. UI & Addons
+            var uiTitleMatch = MatchesGameStateFilter(filter, "UI & Addons", "ui.addonVisible", "addonVisible");
+            var matchedAddons = gs.VisibleAddons
+                .Where(a => !hasFilter || uiTitleMatch || MatchesGameStateFilter(filter, a))
+                .OrderBy(static a => a, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (!hasFilter || uiTitleMatch || matchedAddons.Count > 0)
+            {
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader($"UI & Addons ({gs.VisibleAddons.Count})###gsGrpUi", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    if (matchedAddons.Count == 0)
+                    {
+                        ImGui.TextDisabled("No tracked UI addons open.");
+                    }
+                    else
+                    {
+                        var first = true;
+                        foreach (var addon in matchedAddons)
+                        {
+                            if (!first) ImGui.SameLine();
+                            first = false;
+                            if (ImGui.SmallButton($"{addon}##addonChip_{addon}"))
+                            {
+                                var expr = $"ui.addonVisible(\"{addon}\")";
+                                ImGui.SetClipboardText(expr);
+                                SetFeedback($"Copied {expr} to clipboard.", isError: false);
+                            }
+                            if (ImGui.IsItemHovered())
+                                UiTheme.DrawWrappedTooltip($"Click to copy ui.addonVisible(\"{addon}\")\nLegacy alias: addonVisible(\"{addon}\")");
+                        }
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            // 7. Crafting
+            var craftTitleMatch = MatchesGameStateFilter(filter, "Crafting", "crafting.isCrafting");
+            if (!hasFilter || craftTitleMatch)
+            {
+                anyGroupVisible = true;
+                var isCrafting = gs.ActiveConditions.Contains("Crafting");
+                if (DrawGameStateGroupHeader("Crafting###gsGrpCrafting", defaultOpen: true, forceOpen: hasFilter))
+                {
+                    DrawFlagBadge("Crafting", isCrafting, UiTheme.WarningColor, "crafting.isCrafting", "hasCondition(\"Crafting\")");
+                    ImGui.Spacing();
+                }
+            }
+
+            // 8. Extensions
+            var extTitleMatch = MatchesGameStateFilter(filter, "Extensions", "ext.");
+            var extCount = gs.ExtensionValues?.Sum(static kv => kv.Value.Count) ?? 0;
+            if (!hasFilter || extTitleMatch || extCount > 0)
+            {
+                anyGroupVisible = true;
+                if (DrawGameStateGroupHeader($"Extensions ({extCount})###gsGrpExtensions", defaultOpen: extCount > 0, forceOpen: hasFilter))
+                {
+                    if (gs.ExtensionValues is null || extCount == 0)
+                    {
+                        ImGui.TextDisabled("No extension state providers registered yet.");
+                    }
+                    else if (BeginGameStateTable("###gsExtTable"))
+                    {
+                        foreach (var (extNs, fields) in gs.ExtensionValues.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+                        {
+                            foreach (var (field, val) in fields.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+                            {
+                                var expr = $"ext.{extNs}.{field}";
+                                if (!hasFilter || extTitleMatch || MatchesGameStateFilter(filter, expr, val.AsString()))
+                                    DrawGameStateRow($"{extNs}.{field}", val.AsString(), expr);
+                            }
+                        }
+                        ImGui.EndTable();
+                    }
+                    ImGui.Spacing();
+                }
+            }
+
+            if (hasFilter && !anyGroupVisible)
+                ImGui.TextDisabled($"No game state metrics match \"{filter}\".");
+        }, FontAwesomeIcon.Gamepad);
     }
 
-    private void DrawGameStateRow(string label, string value, string expr)
+    private static bool MatchesGameStateFilter(string filter, params string?[] fields)
+    {
+        if (string.IsNullOrEmpty(filter))
+            return true;
+
+        foreach (var field in fields)
+        {
+            if (!string.IsNullOrEmpty(field) && field.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool DrawGameStateGroupHeader(string label, bool defaultOpen, bool forceOpen)
+    {
+        var flags = defaultOpen ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None;
+        if (forceOpen)
+            ImGui.SetNextItemOpen(true, ImGuiCond.Always);
+
+        ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.CategoryHeaderBg);
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, UiTheme.CardHeaderBg);
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, UiTheme.SidebarNavActiveBg);
+        try
+        {
+            return ImGui.CollapsingHeader(label, flags);
+        }
+        finally
+        {
+            ImGui.PopStyleColor(3);
+        }
+    }
+
+    private static bool BeginGameStateTable(string id)
+    {
+        if (!ImGui.BeginTable(id, 3, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            return false;
+
+        ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, 170f);
+        ImGui.TableSetupColumn("Live Value", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Expression", ImGuiTableColumnFlags.WidthFixed, 230f);
+        return true;
+    }
+
+    private void DrawGameStateRow(string label, string value, string expr, string? legacyAlias = null, bool wrapTemplate = true)
     {
         ImGui.TableNextRow();
         ImGui.TableNextColumn();
@@ -278,14 +515,22 @@ public sealed partial class RunnerHudWindow
         ImGui.TextColored(UiTheme.InfoAccentColor, value);
 
         ImGui.TableNextColumn();
-        if (ImGui.SmallButton($"{{{{ {expr} }}}}##gs_{expr}"))
+        var copyText = wrapTemplate ? $"{{{{ {expr} }}}}" : expr;
+        if (ImGui.SmallButton($"{expr}##gs_{expr}"))
         {
-            ImGui.SetClipboardText($"{{{{ {expr} }}}}");
-            SetFeedback($"Copied {{{{ {expr} }}}} to clipboard.", isError: false);
+            ImGui.SetClipboardText(copyText);
+            SetFeedback($"Copied {copyText} to clipboard.", isError: false);
+        }
+        if (ImGui.IsItemHovered())
+        {
+            var tip = legacyAlias is not null
+                ? $"Click to copy {copyText}\nLegacy alias: {legacyAlias}"
+                : $"Click to copy {copyText}";
+            UiTheme.DrawWrappedTooltip(tip);
         }
     }
 
-    private void DrawFlagBadge(string label, bool active, Vector4 activeColor, string expr)
+    private void DrawFlagBadge(string label, bool active, Vector4 activeColor, string expr, string? legacyAlias = null)
     {
         var color = active ? activeColor : UiTheme.MutedTextColor;
         ImGui.PushStyleColor(ImGuiCol.Text, color);
@@ -295,6 +540,13 @@ public sealed partial class RunnerHudWindow
             SetFeedback($"Copied {expr} to clipboard.", isError: false);
         }
         ImGui.PopStyleColor();
+        if (ImGui.IsItemHovered())
+        {
+            var tip = legacyAlias is not null
+                ? $"Click to copy {expr}\nLegacy alias: {legacyAlias}"
+                : $"Click to copy {expr}";
+            UiTheme.DrawWrappedTooltip(tip);
+        }
     }
 
     private void DrawHistorySection()

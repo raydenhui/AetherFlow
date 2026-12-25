@@ -57,6 +57,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private NavSection _selectedSection = NavSection.Runner;
     private string _logLevelFilter = "ALL";
+    private string _gameStateFilter = string.Empty;
 
     private int _refreshRunning;
     private int _refreshPending;

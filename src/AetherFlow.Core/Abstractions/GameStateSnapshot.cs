@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using AetherFlow.Core.Model;
+
 namespace AetherFlow.Core.Abstractions;
 
 public readonly record struct Vec3(float X, float Y, float Z)
@@ -36,6 +39,13 @@ public sealed record GameStateSnapshot
     public float TargetDistance { get; init; }
     public IReadOnlySet<string> VisibleAddons { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     public IReadOnlySet<string> ActiveConditions { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Optional extension-provided state keyed by extension namespace and field name (backing ext.&lt;plugin&gt;.&lt;field&gt;).
+    /// Omitted from JSON when null so 2 Hz ticks pay zero overhead until extensions register state.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? ExtensionValues { get; init; }
 }
 
 public sealed record CapturedNpcInfo(uint DataId, string Name, float Distance, Vec3 Position);
