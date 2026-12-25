@@ -66,7 +66,13 @@ public sealed class WebUiContractTests
             "quick-picker-title",
             "quick-picker-search",
             "quick-picker-list",
-            "quick-picker-footer"
+            "quick-picker-footer",
+            "act-backups",
+            "btn-shortcuts",
+            "dialog-secondary",
+            "shortcuts-backdrop",
+            "shortcuts-body",
+            "btn-shortcuts-close"
         ];
 
         foreach (var id in requiredIds)
@@ -148,6 +154,8 @@ public sealed class WebUiContractTests
             "workflow.import",
             "workflow.export",
             "workflow.validate",
+            "workflow.listBackups",
+            "workflow.restoreBackup",
             "run.start",
             "run.pause",
             "run.resume",
@@ -339,6 +347,43 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsUnsavedGuardrailsShortcutsSheetAndBackups()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains("export const KEYBOARD_SHORTCUTS", storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "beforeunload",
+            "openUnsavedChangesModal(",
+            "openShortcutsModal(",
+            "toggleShortcutsModal(",
+            "openVersionBackupsModal(",
+            "workflow.listBackups",
+            "workflow.restoreBackup"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotMatch(@"\b(?:window\.)?(?:prompt|confirm)\s*\(", appJs);
+
+        foreach (var selector in new[]
+        {
+            ".shortcuts-modal",
+            ".shortcut-kbd",
+            ".backup-list",
+            ".backup-row"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
     {
         var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
@@ -356,6 +401,8 @@ public sealed class WebUiContractTests
         Assert.Contains("computeInsertNodePlacement", md, StringComparison.Ordinal);
         Assert.Contains("getConnectableTargets", md, StringComparison.Ordinal);
         Assert.Contains("addAndConnectNode", md, StringComparison.Ordinal);
+        Assert.Contains("KEYBOARD_SHORTCUTS", md, StringComparison.Ordinal);
+        Assert.Contains("workflow.restoreBackup", md, StringComparison.Ordinal);
     }
 
     [Fact]
