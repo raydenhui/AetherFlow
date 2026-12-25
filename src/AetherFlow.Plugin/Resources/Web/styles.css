@@ -1029,6 +1029,9 @@ textarea.input {
 @keyframes edge-flow { to { stroke-dashoffset: -14; } }
 
 .edge-label-g { cursor: pointer; pointer-events: auto; }
+.edge-label-inner { transition: transform 0.14s ease; }
+.edge-group:hover .edge-label-inner,
+.edge-group.is-selected .edge-label-inner { transform: translateY(-8px); }
 .edge-label-bg {
   fill: var(--surface-solid);
   stroke: var(--edge-color, var(--border-strong));
@@ -1046,40 +1049,232 @@ textarea.input {
   pointer-events: none;
 }
 
+/* Unified [ + | x ] Edge Action Pill */
+.edge-action-pill {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.edge-group:hover .edge-action-pill,
+.edge-group.is-selected .edge-action-pill,
+.edge-group.is-picker-target .edge-action-pill {
+  opacity: 1;
+  pointer-events: auto;
+}
+.edge-pill-bridge {
+  fill: transparent;
+  pointer-events: all;
+}
+.edge-insert-g { cursor: pointer; pointer-events: auto; }
+.edge-insert-circle {
+  fill: var(--surface-solid);
+  stroke: var(--accent);
+  stroke-width: 1.7;
+  transition: fill 0.12s ease, stroke-width 0.12s ease;
+}
+.edge-insert-g:hover .edge-insert-circle {
+  fill: var(--accent);
+  stroke-width: 2;
+}
+.edge-insert-plus {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.edge-insert-g:hover .edge-insert-plus { stroke: #ffffff; }
+
+.edge-del-g { cursor: pointer; pointer-events: auto; }
+.edge-del-circle {
+  fill: var(--surface-solid);
+  stroke: var(--danger);
+  stroke-width: 1.6;
+  transition: fill 0.12s ease;
+}
+.edge-del-g:hover .edge-del-circle { fill: var(--danger); }
+.edge-del-cross {
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.edge-del-g:hover .edge-del-cross { stroke: #ffffff; }
+
+/* Explicit Bend-Edit Diamond Handle (shown when Bend mode is toggled on) */
 .edge-bend-handle {
   cursor: grab;
   pointer-events: auto;
   opacity: 0;
   transition: opacity 0.14s ease;
 }
-.edge-group:hover .edge-bend-handle,
-.edge-group.is-selected .edge-bend-handle { opacity: 1; }
+.edge-group.is-bend-edit .edge-bend-handle { opacity: 1; }
 .edge-bend-handle:active { cursor: grabbing; }
-.edge-bend-outer {
+.edge-bend-diamond {
   fill: var(--surface-solid);
   stroke: var(--accent);
-  stroke-width: 2.2;
+  stroke-width: 2.1;
 }
 .edge-bend-inner { fill: var(--accent); }
 
-.edge-del-g {
-  opacity: 0;
+#btn-edge-bend.has-bend {
+  position: relative;
+  padding-right: 16px;
+}
+#btn-edge-bend.has-bend::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateY(-50%);
+}
+#btn-edge-bend.btn-primary.has-bend::after {
+  background: #ffffff;
+}
+
+/* Shared Quick Node Picker Popover */
+.quick-picker {
+  position: fixed;
+  z-index: 165;
+  width: 320px;
+  max-width: calc(100vw - 20px);
+  max-height: min(440px, calc(100vh - 24px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 58px rgba(0, 0, 0, 0.56);
+  overflow: hidden;
+  animation: ctx-in 0.11s ease;
+}
+.quick-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px 7px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface-elevated);
+}
+.quick-picker-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-picker-search-wrap {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--divider);
+}
+.quick-picker-search {
+  width: 100%;
+  height: 30px;
+  font-size: 12px;
+}
+.quick-picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quick-picker-cat {
+  padding: 6px 8px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.quick-picker-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
   cursor: pointer;
-  transition: opacity 0.14s ease;
-  pointer-events: auto;
+  transition: background 0.1s ease, border-color 0.1s ease;
 }
-.edge-group:hover .edge-del-g,
-.edge-group.is-selected .edge-del-g { opacity: 1; }
-.edge-del-circle { fill: var(--surface-solid); stroke: var(--danger); stroke-width: 1.5; }
-.edge-del-g:hover .edge-del-circle { fill: var(--danger); }
-.edge-del-cross {
-  fill: none;
-  stroke: var(--danger);
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  pointer-events: none;
+.quick-picker-row:hover,
+.quick-picker-row.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
-.edge-del-g:hover .edge-del-cross { stroke: #ffffff; }
+.quick-picker-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+.quick-picker-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quick-picker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.quick-picker-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-picker-desc {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-picker-ports {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.quick-picker-port-pill {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+.quick-picker-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
 
 /* Floating Edge Customizer Bar & Multi-Selection Action Bar */
 .edge-customizer,
