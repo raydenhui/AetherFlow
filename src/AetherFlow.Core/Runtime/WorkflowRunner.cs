@@ -299,8 +299,8 @@ public sealed class WorkflowRunner : IDisposable
 
         if (next is not null)
         {
-            NotifySnapshotChanged(next);
             AppendLog(logLevel, activeNodeId, reason, runId);
+            NotifySnapshotChanged(next);
         }
     }
 
