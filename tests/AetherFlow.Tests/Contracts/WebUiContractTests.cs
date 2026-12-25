@@ -371,4 +371,38 @@ public sealed class WebUiContractTests
             Assert.Contains(token, js, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void WebStudio_ExposesExtraSafetyFailsafesWatchdogAndMiniHudSettings()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        foreach (var token in new[]
+        {
+            "export function normalizeStuckWatchdogThreshold(",
+            "pauseOnCutscene",
+            "pauseOnDutyPop",
+            "pauseOnTell",
+            "pauseOnGmChat",
+            "stuckWatchdogThreshold",
+            "showMiniHudWhenRunning"
+        })
+        {
+            Assert.Contains(token, storeJs, StringComparison.Ordinal);
+        }
+
+        foreach (var id in new[]
+        {
+            "set-cutscene",
+            "set-dutypop",
+            "set-tell",
+            "set-gmchat",
+            "set-watchdog",
+            "set-minihud"
+        })
+        {
+            Assert.Contains($"id=\"{id}\"", appJs, StringComparison.Ordinal);
+        }
+    }
 }

@@ -231,4 +231,25 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ImGui.GetIO().KeyCtrl", src, StringComparison.Ordinal);
         Assert.Contains("Hold Ctrl to Delete###delConfirm", src, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void MiniHudWindow_IsPinnableIgnoresEscapeAndPerformsZeroDiskIoInDraw()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "MiniHudWindow.cs");
+        Assert.True(File.Exists(path), "Missing MiniHudWindow.cs");
+        var src = File.ReadAllText(path);
+
+        Assert.Contains("AllowPinning = true;", src, StringComparison.Ordinal);
+        Assert.Contains("RespectCloseHotkey = false;", src, StringComparison.Ordinal);
+        Assert.Contains("ImGuiWindowFlags.AlwaysAutoResize", src, StringComparison.Ordinal);
+        Assert.Contains("UiTheme.DrawStatusDot(", src, StringComparison.Ordinal);
+        Assert.Contains("UiTheme.DrawDangerButton(", src, StringComparison.Ordinal);
+        Assert.Contains("Full HUD###miniFullHud", src, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("_repository.", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("_config.Save(", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("File.Read", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("File.Write", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("Directory.", src, StringComparison.Ordinal);
+    }
 }

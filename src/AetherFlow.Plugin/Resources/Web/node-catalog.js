@@ -653,12 +653,14 @@ export const EXPRESSION_CATALOG_DEFAULTS = [
   { id: 'character.isInCombat', group: 'Character', kind: 'property', signature: 'character.isInCombat', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while in combat.', example: '!character.isInCombat', legacyAlias: 'isInCombat', snapshotKey: 'isInCombat' },
   { id: 'character.isMounted', group: 'Character', kind: 'property', signature: 'character.isMounted', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while mounted.', example: '!character.isMounted', legacyAlias: 'isMounted', snapshotKey: 'isMounted' },
   { id: 'character.isOccupied', group: 'Character', kind: 'property', signature: 'character.isOccupied', returnType: 'bool', threadingMode: 'Snapshot', description: 'True during NPC events or cutscenes.', example: '!character.isOccupied', legacyAlias: 'isOccupied', snapshotKey: 'isOccupied' },
+  { id: 'character.isInCutscene', group: 'Character', kind: 'property', signature: 'character.isInCutscene', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while watching or occupied in a cutscene.', example: '!character.isInCutscene', legacyAlias: null, snapshotKey: 'isInCutscene' },
   { id: 'character.pos.x', group: 'Character', kind: 'property', signature: 'character.pos.x', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world X coordinate.', example: 'character.pos.x > 0', legacyAlias: null, snapshotKey: 'playerPosition.x' },
   { id: 'character.pos.y', group: 'Character', kind: 'property', signature: 'character.pos.y', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world Y (elevation) coordinate.', example: 'character.pos.y > -20', legacyAlias: null, snapshotKey: 'playerPosition.y' },
   { id: 'character.pos.z', group: 'Character', kind: 'property', signature: 'character.pos.z', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world Z coordinate.', example: 'character.pos.z < 100', legacyAlias: null, snapshotKey: 'playerPosition.z' },
   { id: 'character.hasCondition', group: 'Character', kind: 'function', signature: 'character.hasCondition(flagName)', returnType: 'bool', threadingMode: 'Snapshot', description: 'True if ConditionFlag is active.', example: 'character.hasCondition("OccupiedInQuestEvent")', legacyAlias: 'hasCondition', snapshotKey: null },
   { id: 'world.territoryId', group: 'World', kind: 'property', signature: 'world.territoryId', returnType: 'int', threadingMode: 'Snapshot', description: 'Current zone TerritoryType ID.', example: 'world.territoryId == 962', legacyAlias: 'territoryId', snapshotKey: 'territoryType' },
   { id: 'world.isBetweenAreas', group: 'World', kind: 'property', signature: 'world.isBetweenAreas', returnType: 'bool', threadingMode: 'Snapshot', description: 'True during loading screens.', example: '!world.isBetweenAreas', legacyAlias: 'isBetweenAreas', snapshotKey: 'isBetweenAreas' },
+  { id: 'world.isBoundByDuty', group: 'World', kind: 'property', signature: 'world.isBoundByDuty', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while inside an instanced duty.', example: '!world.isBoundByDuty', legacyAlias: null, snapshotKey: 'isBoundByDuty' },
   { id: 'world.distanceTo', group: 'World', kind: 'function', signature: 'world.distanceTo(x, y, z)', returnType: 'double', threadingMode: 'Snapshot', description: '3D distance in yalms from player to (x, y, z).', example: 'world.distanceTo(62.4, -14.0, -108.2) < 5.0', legacyAlias: 'distanceTo', snapshotKey: null },
   { id: 'target.dataId', group: 'Target', kind: 'property', signature: 'target.dataId', returnType: 'int', threadingMode: 'Snapshot', description: 'Current target BaseId (0 if none).', example: 'target.dataId == vars.npcDataId', legacyAlias: 'targetDataId', snapshotKey: 'targetDataId' },
   { id: 'target.name', group: 'Target', kind: 'property', signature: 'target.name', returnType: 'string', threadingMode: 'Snapshot', description: 'Current target display name.', example: 'contains(target.name, "Grigge")', legacyAlias: 'targetName', snapshotKey: 'targetName' },
@@ -670,6 +672,7 @@ export const EXPRESSION_CATALOG_DEFAULTS = [
   { id: 'leves.allowances', group: 'Leves', kind: 'property', signature: 'leves.allowances', returnType: 'int', threadingMode: 'Snapshot', description: 'Remaining levequest allowances.', example: 'leves.allowances >= 1', legacyAlias: 'leveAllowances', snapshotKey: 'leveAllowances' },
   { id: 'leves.accepted', group: 'Leves', kind: 'property', signature: 'leves.accepted', returnType: 'int', threadingMode: 'Snapshot', description: 'Currently accepted levequests.', example: 'leves.accepted < 16', legacyAlias: 'acceptedLeves', snapshotKey: 'acceptedLeveQuests' },
   { id: 'ui.addonVisible', group: 'UI', kind: 'function', signature: 'ui.addonVisible(name)', returnType: 'bool', threadingMode: 'Snapshot', description: 'True if tracked UI addon is open.', example: 'ui.addonVisible("SelectString")', legacyAlias: 'addonVisible', snapshotKey: null },
+  { id: 'ui.isDutyPopped', group: 'UI', kind: 'property', signature: 'ui.isDutyPopped', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while the Duty Finder confirmation popup (ContentsFinderConfirm) is open.', example: '!ui.isDutyPopped', legacyAlias: null, snapshotKey: 'isDutyPopped' },
   { id: 'crafting.isCrafting', group: 'Crafting', kind: 'property', signature: 'crafting.isCrafting', returnType: 'bool', threadingMode: 'Snapshot', description: 'True when the Crafting condition flag is active.', example: '!crafting.isCrafting', legacyAlias: null, snapshotKey: 'isCrafting' },
   { id: 'len', group: 'Utilities', kind: 'function', signature: 'len(value)', returnType: 'int', threadingMode: 'Pure', description: 'Length of string, JSON array, or JSON object.', example: 'len(vars.lastErrorCode) > 0', legacyAlias: null, snapshotKey: null },
   { id: 'contains', group: 'Utilities', kind: 'function', signature: 'contains(haystack, needle)', returnType: 'bool', threadingMode: 'Pure', description: 'Case-insensitive substring check.', example: 'contains(nodes.n_menu.matchedText, "Leve")', legacyAlias: null, snapshotKey: null },
@@ -765,6 +768,7 @@ export const GAME_STATE_GROUPS = [
     flags: [
       { key: 'isLoggedIn', label: 'Logged In', expr: 'character.isLoggedIn', alias: 'isLoggedIn()', tone: '' },
       { key: 'isOccupied', label: 'Occupied', expr: 'character.isOccupied', alias: 'isOccupied()', tone: 'is-warn' },
+      { key: 'isInCutscene', label: 'In Cutscene', expr: 'character.isInCutscene', alias: null, tone: 'is-warn' },
       { key: 'isInCombat', label: 'In Combat', expr: 'character.isInCombat', alias: 'isInCombat()', tone: 'is-danger' },
       { key: 'isMounted', label: 'Mounted', expr: 'character.isMounted', alias: 'isMounted()', tone: 'is-warn' },
       { key: 'isDead', label: 'Dead', expr: 'character.isDead', alias: 'isDead()', tone: 'is-danger' }
@@ -779,7 +783,8 @@ export const GAME_STATE_GROUPS = [
       { key: 'playerPosition', label: 'Player Position', expr: 'world.distanceTo(x, y, z)', alias: 'distanceTo(x, y, z)', copyTemplate: false }
     ],
     flags: [
-      { key: 'isBetweenAreas', label: 'Zoning', expr: 'world.isBetweenAreas', alias: 'isBetweenAreas()', tone: 'is-warn' }
+      { key: 'isBetweenAreas', label: 'Zoning', expr: 'world.isBetweenAreas', alias: 'isBetweenAreas()', tone: 'is-warn' },
+      { key: 'isBoundByDuty', label: 'Bound by Duty', expr: 'world.isBoundByDuty', alias: null, tone: 'is-warn' }
     ]
   },
   {
@@ -817,7 +822,9 @@ export const GAME_STATE_GROUPS = [
     id: 'ui',
     title: 'UI & Addons',
     metrics: [],
-    flags: [],
+    flags: [
+      { key: 'isDutyPopped', label: 'Duty Popped', expr: 'ui.isDutyPopped', alias: null, tone: 'is-warn' }
+    ],
     hasAddons: true
   },
   {

@@ -5031,6 +5031,32 @@ function renderSettingsModal() {
         <label class="switch-row"><span class="field-label">Pause Workflow on Unexpected Zone Change</span><span class="switch"><input id="set-zone" type="checkbox" ${d.pauseOnZoneChange ? 'checked' : ''} /><span class="switch-track"></span></span></label>
         <div class="field-help">Halts execution when TerritoryType changes unexpectedly (<code>PauseOnZoneChange</code>).</div>
       </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Pause Workflow on Cutscene</span><span class="switch"><input id="set-cutscene" type="checkbox" ${d.pauseOnCutscene ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Pauses execution when entering an FFXIV cutscene (<code>PauseOnCutscene</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Pause Workflow on Duty Finder Pop</span><span class="switch"><input id="set-dutypop" type="checkbox" ${d.pauseOnDutyPop ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Pauses execution when <code>ContentsFinderConfirm</code> opens (<code>PauseOnDutyPop</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Pause Workflow on Incoming Tell (Opt-In)</span><span class="switch"><input id="set-tell" type="checkbox" ${d.pauseOnTell ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Pauses execution when a new incoming Tell arrives after run start (<code>PauseOnTell</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Abort Workflow Immediately on GM Chat</span><span class="switch"><input id="set-gmchat" type="checkbox" ${d.pauseOnGmChat ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Immediately stops execution if any GM chat message arrives (<code>PauseOnGmChat</code>).</div>
+      </div>
+      <div class="section-label">Stuck Loop Watchdog &amp; Compact Mini-HUD</div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Stuck Loop Watchdog Threshold</label><span class="mono" style="font-size:10.5px;color:var(--muted);">0 = off, or 5 – 100</span></div>
+        <input id="set-watchdog" class="input tabular" type="number" min="0" max="100" step="1" value="${d.stuckWatchdogThreshold}" />
+        <div class="field-help">Pauses if the same <code>game.*</code> action node repeats N consecutive times without changing Territory, Gil, Leves, or visible UI addons (<code>StuckWatchdogThreshold</code>).</div>
+      </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Auto-Show Compact Pinned Mini-HUD While Running</span><span class="switch"><input id="set-minihud" type="checkbox" ${d.showMiniHudWhenRunning ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Automatically shows the compact in-game Mini-HUD overlay (<code>/af mini</code>) while a workflow is running or paused (<code>ShowMiniHudWhenRunning</code>).</div>
+      </div>
       <div class="section-label">Execution Defaults</div>
       <div class="field-group">
         <div class="resilience-grid" style="grid-template-columns:1fr 1fr 1fr;">
@@ -5043,6 +5069,15 @@ function renderSettingsModal() {
     c.querySelector('#set-logout').addEventListener('change', (e) => { d.abortOnLogout = e.target.checked; });
     c.querySelector('#set-death').addEventListener('change', (e) => { d.pauseOnDeath = e.target.checked; });
     c.querySelector('#set-zone').addEventListener('change', (e) => { d.pauseOnZoneChange = e.target.checked; });
+    c.querySelector('#set-cutscene').addEventListener('change', (e) => { d.pauseOnCutscene = e.target.checked; });
+    c.querySelector('#set-dutypop').addEventListener('change', (e) => { d.pauseOnDutyPop = e.target.checked; });
+    c.querySelector('#set-tell').addEventListener('change', (e) => { d.pauseOnTell = e.target.checked; });
+    c.querySelector('#set-gmchat').addEventListener('change', (e) => { d.pauseOnGmChat = e.target.checked; });
+    c.querySelector('#set-watchdog').addEventListener('input', (e) => {
+      const parsed = parseInt(e.target.value, 10);
+      d.stuckWatchdogThreshold = Number.isFinite(parsed) && parsed > 0 ? Math.min(100, Math.max(5, parsed)) : 0;
+    });
+    c.querySelector('#set-minihud').addEventListener('change', (e) => { d.showMiniHudWhenRunning = e.target.checked; });
     c.querySelector('#set-timeout').addEventListener('input', (e) => { d.defaultNodeTimeoutMs = Math.max(0, parseInt(e.target.value, 10) || 0); });
     c.querySelector('#set-retries').addEventListener('input', (e) => { d.defaultMaxRetries = Math.max(0, parseInt(e.target.value, 10) || 0); });
   } else if (state.settingsTab === 'server') {

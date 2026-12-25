@@ -58,6 +58,8 @@ const MAX_FIT_ZOOM = 1.0;
 
 export const MAX_WATCHED_ITEMS = 64;
 export const HQ_ITEM_ID_OFFSET = 1000000;
+export const MIN_STUCK_WATCHDOG_THRESHOLD = 5;
+export const MAX_STUCK_WATCHDOG_THRESHOLD = 100;
 
 export const DEFAULT_STUDIO_SETTINGS = {
   webServerPort: 38412,
@@ -65,6 +67,12 @@ export const DEFAULT_STUDIO_SETTINGS = {
   abortOnLogout: true,
   pauseOnDeath: true,
   pauseOnZoneChange: true,
+  pauseOnCutscene: true,
+  pauseOnDutyPop: true,
+  pauseOnTell: false,
+  pauseOnGmChat: true,
+  stuckWatchdogThreshold: 0,
+  showMiniHudWhenRunning: false,
   emergencyStopHotkey: 'Ctrl+Shift+Backspace',
   defaultNodeTimeoutMs: 10000,
   defaultMaxRetries: 0,
@@ -320,6 +328,14 @@ export function togglePinnedItemId(currentIds, rawItemId, shouldPin, maxCount = 
   return list.filter((x) => x !== id);
 }
 
+export function normalizeStuckWatchdogThreshold(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const truncated = Math.trunc(n);
+  if (truncated <= 0) return 0;
+  return Math.min(MAX_STUCK_WATCHDOG_THRESHOLD, Math.max(MIN_STUCK_WATCHDOG_THRESHOLD, truncated));
+}
+
 /**
  * Normalize plugin & studio settings received from server or user drafts.
  */
@@ -334,6 +350,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
   const retries = Number.isFinite(Number(merged.defaultMaxRetries))
     ? Math.min(20, Math.max(0, Math.trunc(Number(merged.defaultMaxRetries))))
     : base.defaultMaxRetries;
+  const stuckWatchdogThreshold = normalizeStuckWatchdogThreshold(merged.stuckWatchdogThreshold);
   const theme = String(merged.theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
   const rawStyle = String(merged.defaultEdgeStyle || '').toLowerCase();
   const defaultEdgeStyle = VALID_ROUTINGS.has(rawStyle) ? rawStyle : 'bezier';
@@ -357,6 +374,12 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     abortOnLogout: Boolean(merged.abortOnLogout),
     pauseOnDeath: Boolean(merged.pauseOnDeath),
     pauseOnZoneChange: Boolean(merged.pauseOnZoneChange),
+    pauseOnCutscene: Boolean(merged.pauseOnCutscene),
+    pauseOnDutyPop: Boolean(merged.pauseOnDutyPop),
+    pauseOnTell: Boolean(merged.pauseOnTell),
+    pauseOnGmChat: Boolean(merged.pauseOnGmChat),
+    stuckWatchdogThreshold,
+    showMiniHudWhenRunning: Boolean(merged.showMiniHudWhenRunning),
     emergencyStopHotkey: String(merged.emergencyStopHotkey || 'Ctrl+Shift+Backspace'),
     defaultNodeTimeoutMs: timeout,
     defaultMaxRetries: retries,
