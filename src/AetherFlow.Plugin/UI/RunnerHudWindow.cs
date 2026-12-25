@@ -160,6 +160,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
         ImGui.TextColored(UiTheme.SectionColor, "AetherFlow");
         UiTheme.DrawStatusPill(StatusColor(snap.Status), snap.Status.ToString());
+        if (snap.IsDryRun)
+            UiTheme.DrawStatusPill(UiTheme.WarningColor, "DRY RUN");
         UiTheme.DrawStatusPill(
             _webBridge.IsRunning ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
             _webBridge.IsRunning ? $"Bridge :{_webBridge.BoundPort}" : "Bridge Stopped");

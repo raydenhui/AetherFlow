@@ -58,7 +58,9 @@ public sealed class ExecutionFrame
         int depth,
         long startedTimestamp,
         string? callingNodeId = null,
-        IReadOnlyDictionary<string, string>? outputBindings = null)
+        IReadOnlyDictionary<string, string>? outputBindings = null,
+        string? startFromNodeId = null,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededNodeOutputs = null)
     {
         var variables = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
         foreach (var (k, v) in graph.Variables)
@@ -74,9 +76,18 @@ public sealed class ExecutionFrame
             .GroupBy(static e => (e.FromNode, e.FromPort))
             .ToDictionary(static g => g.Key, static g => g.First());
 
-        var startNode = graph.Nodes.FirstOrDefault(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
+        WorkflowNode? startNode;
+        if (!string.IsNullOrWhiteSpace(startFromNodeId))
+        {
+            if (!nodesById.TryGetValue(startFromNodeId, out startNode))
+                throw new InvalidOperationException($"Start node '{startFromNodeId}' was not found in workflow '{graph.Id}'.");
+        }
+        else
+        {
+            startNode = graph.Nodes.FirstOrDefault(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
+        }
 
-        return new ExecutionFrame(
+        var frame = new ExecutionFrame(
             graph,
             variables,
             nodesById,
@@ -86,5 +97,17 @@ public sealed class ExecutionFrame
             startedTimestamp,
             callingNodeId,
             outputBindings);
+
+        if (seededNodeOutputs is not null)
+        {
+            foreach (var (nodeId, outputs) in seededNodeOutputs)
+            {
+                if (string.IsNullOrWhiteSpace(nodeId) || outputs is null)
+                    continue;
+                frame.NodeOutputs[nodeId] = new Dictionary<string, WorkflowValue>(outputs, StringComparer.Ordinal);
+            }
+        }
+
+        return frame;
     }
 }

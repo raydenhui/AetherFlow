@@ -454,4 +454,37 @@ public sealed class WebUiContractTests
             Assert.Contains($"id=\"{id}\"", appJs, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void WebStudio_ExposesNodeMuteRunFromHereAndDryRunControls()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains("id=\"btn-dry-run\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"run-dry-pill\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"btn-sel-mute\"", html, StringComparison.Ordinal);
+
+        Assert.Contains("setNodesDisabled(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function computeToggleMuteTarget(", storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "toggleMuteSelectedNodes(",
+            "startFromNodeId",
+            "seededNodeOutputs",
+            "dryRun",
+            "Run From Here",
+            "Dry Run From Here",
+            "Disable (Bypass)"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(".node-card.is-muted", css, StringComparison.Ordinal);
+        Assert.Contains(".dry-run-pill", css, StringComparison.Ordinal);
+    }
 }

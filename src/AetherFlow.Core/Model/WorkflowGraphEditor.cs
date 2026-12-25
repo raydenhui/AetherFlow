@@ -195,6 +195,15 @@ public static partial class WorkflowGraphEditor
         return ReplaceNode(graph, nodeId, n => n with { Label = label });
     }
 
+    public static WorkflowGraph SetNodeDisabled(WorkflowGraph graph, string nodeId, bool disabled)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        return ReplaceNode(graph, nodeId, n =>
+            string.Equals(n.Type, "core.start", StringComparison.Ordinal)
+                ? n
+                : n with { Disabled = disabled });
+    }
+
     public static WorkflowGraph UpdateNodePosition(WorkflowGraph graph, string nodeId, double x, double y)
     {
         ArgumentNullException.ThrowIfNull(graph);

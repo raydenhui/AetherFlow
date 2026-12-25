@@ -1421,6 +1421,9 @@ textarea.input {
 .node-card.state-completed { border-color: rgba(16, 185, 129, 0.65); }
 .node-card.state-paused { border-color: var(--warning); box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.28), var(--node-shadow-hover); }
 .node-card.state-faulted { border-color: var(--danger); box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.28), var(--node-shadow-hover); }
+.node-card.state-skipped { border-style: dashed; border-color: var(--border-strong); opacity: 0.72; }
+.node-card.is-muted { opacity: 0.58; filter: saturate(0.45); border-style: dashed; }
+.node-card.is-muted:hover, .node-card.is-muted.selected { opacity: 0.85; }
 .node-card.focus-pulse { animation: card-focus 0.9s ease; }
 @keyframes card-focus {
   0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.8); }
@@ -1456,6 +1459,17 @@ textarea.input {
   text-overflow: ellipsis;
 }
 .node-meta-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.node-muted-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
 .bp-indicator {
   font-size: 10px;
   font-weight: 700;
@@ -1481,6 +1495,29 @@ textarea.input {
 .node-run-badge.completed { color: var(--success); background: var(--success-soft); border-color: var(--success-border); }
 .node-run-badge.paused { color: var(--warning-text); background: var(--warning-soft); border-color: var(--warning-border); }
 .node-run-badge.faulted { color: var(--danger-text); background: var(--danger-soft); border-color: var(--danger-border); }
+.node-run-badge.skipped { color: var(--muted); background: var(--surface-elevated); border-color: var(--border-strong); border-style: dashed; }
+.btn-dry-run {
+  color: var(--warning-text);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  font-weight: 600;
+}
+.btn-dry-run:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--warning);
+}
+.dry-run-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--warning-text);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+}
 
 .node-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .node-title {

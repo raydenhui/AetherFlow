@@ -139,6 +139,14 @@ public static class WorkflowValidator
             else if (string.Equals(node.Type, "core.start", StringComparison.Ordinal))
             {
                 startNodes.Add(node);
+                if (node.Disabled)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "START_NODE_DISABLED",
+                        "The 'core.start' entry node cannot be disabled.",
+                        NodeId: node.Id));
+                }
             }
 
             ValidateNodeResilience(node, issues);
@@ -164,6 +172,7 @@ public static class WorkflowValidator
         var edgeIds = new HashSet<string>(StringComparer.Ordinal);
         var outgoingPorts = new HashSet<(string FromNode, string FromPort)>();
         var adjacency = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var normalOutgoingCounts = new Dictionary<string, int>(StringComparer.Ordinal);
 
         foreach (var edge in graph.Edges)
         {
@@ -235,6 +244,10 @@ public static class WorkflowValidator
                         NodeId: edge.FromNode,
                         EdgeId: edge.Id));
                 }
+                else if (!string.Equals(edge.FromPort, "exec.error", StringComparison.Ordinal))
+                {
+                    normalOutgoingCounts[edge.FromNode] = normalOutgoingCounts.TryGetValue(edge.FromNode, out var cnt) ? cnt + 1 : 1;
+                }
             }
 
             if (registry is not null)
@@ -274,6 +287,23 @@ public static class WorkflowValidator
                     adjacency[edge.FromNode] = targets;
                 }
                 targets.Add(edge.ToNode);
+            }
+        }
+
+        // Warn when a disabled node has more than one normal outgoing branch.
+        foreach (var node in graph.Nodes)
+        {
+            if (node.Disabled &&
+                !string.Equals(node.Type, "core.start", StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(node.Id) &&
+                normalOutgoingCounts.TryGetValue(node.Id, out var outCount) &&
+                outCount > 1)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DISABLED_BRANCH_NODE",
+                    $"Disabled node '{node.Id}' has {outCount} outgoing branches; execution will bypass along its primary output port.",
+                    NodeId: node.Id));
             }
         }
 
