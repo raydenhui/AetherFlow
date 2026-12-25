@@ -1465,6 +1465,342 @@ export function computeInsertNodePlacement(workflow, edgeId, anchorPoint, measur
   return { position: { x: nx, y: ny }, nudges };
 }
 
+function lookupSchema(schemaMap, typeId) {
+  if (!schemaMap || typeof typeId !== 'string' || typeId.length === 0) return null;
+  if (schemaMap instanceof Map) return schemaMap.get(typeId) || null;
+  if (typeof schemaMap === 'object' && Object.prototype.hasOwnProperty.call(schemaMap, typeId)) {
+    return schemaMap[typeId] || null;
+  }
+  return null;
+}
+
+function normalizePortList(rawPorts) {
+  if (!Array.isArray(rawPorts)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const p of rawPorts) {
+    const id = extractPortId(p);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = p && typeof p === 'object' && typeof p.label === 'string' && p.label.trim() !== ''
+      ? p.label.trim()
+      : formatPortLabel(id);
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function resolveNodePortsForTargets(node, edges, schemaMap) {
+  const schema = lookupSchema(schemaMap, node.type);
+  if (schema) {
+    return {
+      execInputs: normalizePortList(schema.execInputs),
+      execOutputs: normalizePortList(schema.execOutputs),
+      displayName: typeof schema.displayName === 'string' && schema.displayName.length > 0 ? schema.displayName : node.type
+    };
+  }
+  const inferred = inferGhostPorts(node, edges);
+  return {
+    execInputs: normalizePortList(inferred.execInputs),
+    execOutputs: normalizePortList(inferred.execOutputs),
+    displayName: node.type
+  };
+}
+
+/**
+ * BFS over outgoing edges to determine whether `targetNodeId` is reachable from
+ * `startNodeId`. Adding an edge `A -> B` closes a directed cycle iff
+ * `canReachNode(workflow, B, A)` is true.
+ */
+export function canReachNode(workflow, startNodeId, targetNodeId) {
+  if (
+    !workflow ||
+    !Array.isArray(workflow.nodes) ||
+    !Array.isArray(workflow.edges) ||
+    typeof startNodeId !== 'string' ||
+    startNodeId.length === 0 ||
+    typeof targetNodeId !== 'string' ||
+    targetNodeId.length === 0
+  ) {
+    return false;
+  }
+
+  const nodeIds = new Set(workflow.nodes.filter(n => n && typeof n.id === 'string').map(n => n.id));
+  if (!nodeIds.has(startNodeId) || !nodeIds.has(targetNodeId)) return false;
+  if (startNodeId === targetNodeId) return true;
+
+  const adj = new Map();
+  for (const e of workflow.edges) {
+    if (!e || !nodeIds.has(e.fromNode) || !nodeIds.has(e.toNode)) continue;
+    if (!adj.has(e.fromNode)) adj.set(e.fromNode, []);
+    adj.get(e.fromNode).push(e.toNode);
+  }
+
+  const visited = new Set([startNodeId]);
+  const queue = [startNodeId];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const next of adj.get(cur) || []) {
+      if (next === targetNodeId) return true;
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Enumerate, annotate, and group connectable target nodes/ports for a clicked
+ * node port (`{ nodeId, portId, dir: 'in' | 'out' }`).
+ */
+export function getConnectableTargets(workflow, source, schemaMap = null) {
+  const empty = { groups: [], items: [], existingOutEdge: null, existingOutTargetLabel: null };
+  if (
+    !workflow ||
+    !Array.isArray(workflow.nodes) ||
+    !Array.isArray(workflow.edges) ||
+    !source ||
+    typeof source !== 'object'
+  ) {
+    return empty;
+  }
+
+  const { nodeId, portId, dir } = source;
+  if (
+    typeof nodeId !== 'string' || nodeId.length === 0 ||
+    typeof portId !== 'string' || portId.length === 0 ||
+    (dir !== 'in' && dir !== 'out')
+  ) {
+    return empty;
+  }
+
+  const nodeMap = new Map(workflow.nodes.filter(n => n && typeof n.id === 'string').map(n => [n.id, n]));
+  const srcNode = nodeMap.get(nodeId);
+  if (!srcNode) return empty;
+  const srcPos = srcNode.position && typeof srcNode.position === 'object' ? srcNode.position : { x: 0, y: 0 };
+
+  const getNodeLabel = (id) => {
+    const n = nodeMap.get(id);
+    if (!n) return id;
+    if (typeof n.label === 'string' && n.label.trim() !== '') return n.label.trim();
+    const s = lookupSchema(schemaMap, n.type);
+    return (s && typeof s.displayName === 'string' && s.displayName.length > 0) ? s.displayName : n.type;
+  };
+
+  if (dir === 'out') {
+    const existingOutEdge = workflow.edges.find(e => e && e.fromNode === nodeId && e.fromPort === portId) || null;
+    const existingOutTargetLabel = existingOutEdge ? getNodeLabel(existingOutEdge.toNode) : null;
+
+    const suggested = [];
+    const loopBack = [];
+    const alreadyConnected = [];
+
+    for (const node of workflow.nodes) {
+      if (!node || typeof node.id !== 'string' || node.id === nodeId) continue;
+      const ports = resolveNodePortsForTargets(node, workflow.edges, schemaMap);
+      if (ports.execInputs.length === 0) continue;
+
+      const nodePos = node.position && typeof node.position === 'object' ? node.position : { x: 0, y: 0 };
+      const dx = (Number.isFinite(nodePos.x) ? nodePos.x : 0) - (Number.isFinite(srcPos.x) ? srcPos.x : 0);
+      const dy = (Number.isFinite(nodePos.y) ? nodePos.y : 0) - (Number.isFinite(srcPos.y) ? srcPos.y : 0);
+      const distanceSq = dx * dx + dy * dy;
+      const nodeLabel = getNodeLabel(node.id);
+      const wouldCreateCycle = canReachNode(workflow, node.id, nodeId);
+
+      for (const inPort of ports.execInputs) {
+        const isCurrentTarget = Boolean(
+          existingOutEdge &&
+          existingOutEdge.toNode === node.id &&
+          existingOutEdge.toPort === inPort.id
+        );
+        const willReplaceExistingOutEdge = Boolean(existingOutEdge && !isCurrentTarget);
+        const group = isCurrentTarget
+          ? 'alreadyConnected'
+          : (wouldCreateCycle ? 'loopBack' : 'suggested');
+
+        const entry = {
+          nodeId: node.id,
+          nodeLabel,
+          nodeType: node.type,
+          portId: inPort.id,
+          portLabel: inPort.label,
+          isCurrentTarget,
+          wouldCreateCycle,
+          willReplaceExistingOutEdge,
+          distanceSq,
+          group
+        };
+
+        if (group === 'alreadyConnected') alreadyConnected.push(entry);
+        else if (group === 'loopBack') loopBack.push(entry);
+        else suggested.push(entry);
+      }
+    }
+
+    suggested.sort((a, b) => (a.distanceSq - b.distanceSq) || a.nodeLabel.localeCompare(b.nodeLabel) || a.nodeId.localeCompare(b.nodeId));
+    loopBack.sort((a, b) => {
+      const aLoop = (a.nodeType === 'core.while' || a.nodeType === 'core.for') ? 0 : 1;
+      const bLoop = (b.nodeType === 'core.while' || b.nodeType === 'core.for') ? 0 : 1;
+      return (aLoop - bLoop) || (a.distanceSq - b.distanceSq) || a.nodeLabel.localeCompare(b.nodeLabel);
+    });
+    alreadyConnected.sort((a, b) => a.nodeLabel.localeCompare(b.nodeLabel));
+
+    const groups = [];
+    if (suggested.length > 0) groups.push({ id: 'suggested', title: 'Suggested / Downstream', items: suggested });
+    if (loopBack.length > 0) groups.push({ id: 'loopBack', title: 'Loop Back (Cycle)', items: loopBack });
+    if (alreadyConnected.length > 0) groups.push({ id: 'alreadyConnected', title: 'Already Connected', items: alreadyConnected });
+
+    return {
+      groups,
+      items: groups.flatMap(g => g.items),
+      existingOutEdge,
+      existingOutTargetLabel
+    };
+  }
+
+  // dir === 'in': enumerate candidate (node, outputPort) pairs from all other nodes
+  const occupiedOut = new Map();
+  for (const e of workflow.edges) {
+    if (e && typeof e.fromNode === 'string' && typeof e.fromPort === 'string') {
+      occupiedOut.set(`${e.fromNode}::${e.fromPort}`, e);
+    }
+  }
+
+  const free = [];
+  const wired = [];
+  const loopBack = [];
+
+  for (const node of workflow.nodes) {
+    if (!node || typeof node.id !== 'string' || node.id === nodeId) continue;
+    const ports = resolveNodePortsForTargets(node, workflow.edges, schemaMap);
+    if (ports.execOutputs.length === 0) continue;
+
+    const nodePos = node.position && typeof node.position === 'object' ? node.position : { x: 0, y: 0 };
+    const dx = (Number.isFinite(nodePos.x) ? nodePos.x : 0) - (Number.isFinite(srcPos.x) ? srcPos.x : 0);
+    const dy = (Number.isFinite(nodePos.y) ? nodePos.y : 0) - (Number.isFinite(srcPos.y) ? srcPos.y : 0);
+    const distanceSq = dx * dx + dy * dy;
+    const nodeLabel = getNodeLabel(node.id);
+    const wouldCreateCycle = canReachNode(workflow, nodeId, node.id);
+
+    for (const outPort of ports.execOutputs) {
+      const existing = occupiedOut.get(`${node.id}::${outPort.id}`) || null;
+      if (existing && existing.toNode === nodeId && existing.toPort === portId) continue;
+
+      const existingTargetNodeId = existing ? existing.toNode : null;
+      const existingTargetLabel = existingTargetNodeId ? getNodeLabel(existingTargetNodeId) : null;
+      const group = wouldCreateCycle ? 'loopBack' : (existing ? 'wired' : 'free');
+
+      const entry = {
+        nodeId: node.id,
+        nodeLabel,
+        nodeType: node.type,
+        portId: outPort.id,
+        portLabel: outPort.label,
+        isCurrentTarget: false,
+        wouldCreateCycle,
+        willReplaceExistingOutEdge: Boolean(existing),
+        existingTargetNodeId,
+        existingTargetLabel,
+        distanceSq,
+        group
+      };
+
+      if (group === 'loopBack') loopBack.push(entry);
+      else if (group === 'wired') wired.push(entry);
+      else free.push(entry);
+    }
+  }
+
+  const sortInEntries = (a, b) => {
+    const rankA = Object.prototype.hasOwnProperty.call(PORT_RANK, a.portId) ? PORT_RANK[a.portId] : 9;
+    const rankB = Object.prototype.hasOwnProperty.call(PORT_RANK, b.portId) ? PORT_RANK[b.portId] : 9;
+    return (a.distanceSq - b.distanceSq) || (rankA - rankB) || a.nodeLabel.localeCompare(b.nodeLabel) || a.portLabel.localeCompare(b.portLabel);
+  };
+  free.sort(sortInEntries);
+  wired.sort(sortInEntries);
+  loopBack.sort(sortInEntries);
+
+  const groups = [];
+  if (free.length > 0) groups.push({ id: 'free', title: 'Free Output Ports', items: free });
+  if (wired.length > 0) groups.push({ id: 'wired', title: 'Wired Output Ports (Will Rewire)', items: wired });
+  if (loopBack.length > 0) groups.push({ id: 'loopBack', title: 'Loop Back (Cycle)', items: loopBack });
+
+  return {
+    groups,
+    items: groups.flatMap(g => g.items),
+    existingOutEdge: null,
+    existingOutTargetLabel: null
+  };
+}
+
+/**
+ * Compute a collision-free canvas position for a newly spawned node wired to
+ * `source` (`{ nodeId, portId, dir: 'in' | 'out' }`).
+ */
+export function computeConnectedNodePosition(workflow, source, newSchema = null, measureFn = defaultMeasureNode, { snapToGrid = false } = {}) {
+  if (!workflow || !Array.isArray(workflow.nodes) || !source || typeof source !== 'object') {
+    return { x: 200, y: 160 };
+  }
+  const srcNode = workflow.nodes.find(n => n && n.id === source.nodeId);
+  if (!srcNode) return { x: 200, y: 160 };
+
+  const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+  const srcPos = srcNode.position && typeof srcNode.position === 'object' ? srcNode.position : { x: 0, y: 0 };
+  const srcX = Number.isFinite(srcPos.x) ? srcPos.x : 0;
+  const srcY = Number.isFinite(srcPos.y) ? srcPos.y : 0;
+  const srcDims = measure(srcNode) || defaultMeasureNode(srcNode);
+  const srcW = Number.isFinite(srcDims.w) && srcDims.w > 0 ? srcDims.w : DEFAULT_NODE_WIDTH;
+
+  const isStartSchema = newSchema && (newSchema.typeId === 'core.start' || newSchema.type === 'core.start');
+  const newW = isStartSchema ? DEFAULT_START_WIDTH : DEFAULT_NODE_WIDTH;
+  const newH = isStartSchema ? DEFAULT_START_HEIGHT : DEFAULT_NODE_HEIGHT;
+
+  let x;
+  let y;
+  if (source.dir === 'in') {
+    x = Math.round(srcX - newW - 104);
+    y = Math.round(srcY);
+  } else {
+    const rank = Object.prototype.hasOwnProperty.call(PORT_RANK, source.portId) ? PORT_RANK[source.portId] : 0;
+    const verticalOffset = rank === 0 ? 0 : (rank === 1 ? 140 : 240);
+    x = Math.round(srcX + srcW + 104);
+    y = Math.round(srcY + verticalOffset);
+  }
+
+  if (snapToGrid) {
+    x = Math.round(x / 24) * 24;
+    y = Math.round(y / 24) * 24;
+  }
+
+  const existingBoxes = workflow.nodes
+    .filter(n => n && n.position)
+    .map(n => {
+      const dims = measure(n) || defaultMeasureNode(n);
+      return {
+        x: Number.isFinite(n.position.x) ? n.position.x : 0,
+        y: Number.isFinite(n.position.y) ? n.position.y : 0,
+        w: Number.isFinite(dims.w) && dims.w > 0 ? dims.w : DEFAULT_NODE_WIDTH,
+        h: Number.isFinite(dims.h) && dims.h > 0 ? dims.h : DEFAULT_NODE_HEIGHT
+      };
+    });
+
+  const pad = 16;
+  const maxSteps = existingBoxes.length + 12;
+  for (let step = 0; step < maxSteps; step++) {
+    const candidate = { x, y, w: newW, h: newH };
+    const collides = existingBoxes.some(box => boxesOverlapWithPadding(candidate, box, pad));
+    if (!collides) break;
+    y = snapToGrid
+      ? Math.ceil((y + newH + 40) / 24) * 24
+      : Math.round(y + newH + 40);
+  }
+
+  return { x, y };
+}
+
 /**
  * Evaluate optional `ParameterDefinition.visibleWhen` metadata so inspectors and
  * node cards automatically hide parameters that do not apply to the active mode.
@@ -2332,6 +2668,129 @@ export class GraphStore {
     this._pushUndo(before);
     this._notify();
     return newNode;
+  }
+
+  /**
+   * Create a new node at a collision-free position relative to `source`
+   * (`{ nodeId, portId, dir: 'in' | 'out' }`) and connect it in 1 atomic undo step.
+   */
+  addAndConnectNode(source, schema, options = {}) {
+    if (!this._workflow || !source || typeof source !== 'object' || !schema || typeof schema !== 'object') {
+      return null;
+    }
+
+    const { nodeId, portId, dir } = source;
+    if (
+      typeof nodeId !== 'string' || nodeId.length === 0 ||
+      typeof portId !== 'string' || portId.length === 0 ||
+      (dir !== 'in' && dir !== 'out')
+    ) {
+      return null;
+    }
+
+    if (!this.getNode(nodeId)) return null;
+
+    const typeId = typeof schema.typeId === 'string' && schema.typeId.trim() !== ''
+      ? schema.typeId.trim()
+      : (typeof schema.type === 'string' ? schema.type.trim() : '');
+    if (!typeId || typeId === 'core.start') return null;
+
+    const rawInputs = Array.isArray(schema.execInputs) ? schema.execInputs : [];
+    const rawOutputs = Array.isArray(schema.execOutputs) ? schema.execOutputs : [];
+
+    let newInPort = '';
+    let newOutPort = '';
+    if (dir === 'out') {
+      newInPort = rawInputs.map(extractPortId).find(id => id.length > 0) || '';
+      if (!newInPort) return null;
+    } else {
+      newOutPort = rawOutputs.map(extractPortId).find(id => id.length > 0 && id !== 'exec.error') || '';
+      if (!newOutPort) return null;
+    }
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+
+    const opts = options && typeof options === 'object' ? options : {};
+    const pos = computeConnectedNodePosition(this._workflow, source, schema, opts.measureFn, {
+      snapToGrid: Boolean(opts.snapToGrid)
+    });
+
+    const existingNodeIds = new Set(this._workflow.nodes.map(n => n.id));
+    const existingEdgeIds = new Set(this._workflow.edges.map(e => e.id));
+    const config = {};
+    for (const p of Array.isArray(schema.parameters) ? schema.parameters : []) {
+      if (p && typeof p.key === 'string') {
+        config[p.key] = p.defaultValue !== undefined ? deepClone(p.defaultValue) : '';
+      }
+    }
+
+    const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 10000;
+    const maxRetries = Number.isFinite(opts.maxRetries) ? opts.maxRetries : 0;
+
+    const newNode = {
+      id: this._nextUniqueId('n', existingNodeIds),
+      type: typeId,
+      label: typeof schema.displayName === 'string' && schema.displayName.length > 0 ? schema.displayName : typeId,
+      position: { x: pos.x, y: pos.y },
+      config,
+      resilience: { timeoutMs, maxRetries, retryDelayMs: 500 }
+    };
+
+    const fromNode = dir === 'out' ? nodeId : newNode.id;
+    const fromPort = dir === 'out' ? portId : newOutPort;
+    const toNode = dir === 'out' ? newNode.id : nodeId;
+    const toPort = dir === 'out' ? newInPort : portId;
+
+    this._workflow.nodes.push(newNode);
+    if (dir === 'out') {
+      this._workflow.edges = this._workflow.edges.filter(
+        e => !(e.fromNode === fromNode && e.fromPort === fromPort)
+      );
+    }
+
+    const edge = {
+      id: this._nextUniqueId('e', existingEdgeIds),
+      fromNode,
+      fromPort,
+      toNode,
+      toPort
+    };
+    this._workflow.edges.push(edge);
+
+    this._pushUndo(before);
+    this._notify();
+    return { node: newNode, edge };
+  }
+
+  /**
+   * Disconnect all edges attached to a specific node port in 1 atomic undo step.
+   */
+  disconnectPort(nodeId, portId, dir) {
+    if (
+      !this._workflow ||
+      typeof nodeId !== 'string' || nodeId.length === 0 ||
+      typeof portId !== 'string' || portId.length === 0 ||
+      (dir !== 'in' && dir !== 'out')
+    ) {
+      return 0;
+    }
+
+    const matches = (e) => (
+      dir === 'out'
+        ? (e.fromNode === nodeId && e.fromPort === portId)
+        : (e.toNode === nodeId && e.toPort === portId)
+    );
+
+    const removeCount = this._workflow.edges.reduce((acc, e) => acc + (matches(e) ? 1 : 0), 0);
+    if (removeCount === 0) return 0;
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    this._workflow.edges = this._workflow.edges.filter(e => !matches(e));
+    this._pushUndo(before);
+    this._notify();
+    return removeCount;
   }
 
   applyAutoLayout(positionsMap, clearBends = true) {

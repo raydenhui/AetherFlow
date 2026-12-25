@@ -65,7 +65,8 @@ public sealed class WebUiContractTests
             "quick-node-picker",
             "quick-picker-title",
             "quick-picker-search",
-            "quick-picker-list"
+            "quick-picker-list",
+            "quick-picker-footer"
         ];
 
         foreach (var id in requiredIds)
@@ -292,6 +293,49 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsPortContextMenuAndTargetPicker()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        foreach (var symbol in new[]
+        {
+            "export function canReachNode(",
+            "export function getConnectableTargets(",
+            "export function computeConnectedNodePosition(",
+            "addAndConnectNode(",
+            "disconnectPort("
+        })
+        {
+            Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
+        }
+
+        foreach (var token in new[]
+        {
+            "openPortContextMenu(",
+            "openPortConnectTargetPicker(",
+            "openPortAddNodePicker(",
+            "is-ctx-target",
+            "Loop back"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        foreach (var selector in new[]
+        {
+            ".port-dot::before",
+            ".port-dot.is-ctx-target",
+            ".quick-picker-footer",
+            ".quick-picker-badge.is-loop"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
     {
         var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
@@ -307,6 +351,8 @@ public sealed class WebUiContractTests
         Assert.Contains("canvasWheelMode", md, StringComparison.Ordinal);
         Assert.Contains("quick-node-picker", md, StringComparison.Ordinal);
         Assert.Contains("computeInsertNodePlacement", md, StringComparison.Ordinal);
+        Assert.Contains("getConnectableTargets", md, StringComparison.Ordinal);
+        Assert.Contains("addAndConnectNode", md, StringComparison.Ordinal);
     }
 
     [Fact]
