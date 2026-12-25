@@ -55,6 +55,15 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Preferred engine log verbosity ("DEBUG", "INFO", or "WARN").</summary>
     public string LogLevel { get; set; } = "INFO";
 
+    /// <summary>Persist structured workflow execution history to disk across restarts.</summary>
+    public bool PersistExecutionHistory { get; set; } = true;
+
+    /// <summary>Maximum persisted execution history records retained on disk (10-1000).</summary>
+    public int MaxExecutionHistoryRecords { get; set; } = 200;
+
+    /// <summary>Maximum scoped log lines persisted per execution record (50-2000).</summary>
+    public int MaxLogsPerRunRecord { get; set; } = 500;
+
     /// <summary>Last selected workflow Id in the Runner HUD.</summary>
     public string? SelectedWorkflowId { get; set; }
 

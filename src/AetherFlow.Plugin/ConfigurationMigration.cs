@@ -110,6 +110,24 @@ public static class ConfigurationMigration
             changed = true;
         }
 
+        var normalizedMaxHistory = config.MaxExecutionHistoryRecords <= 0
+            ? 200
+            : Math.Clamp(config.MaxExecutionHistoryRecords, 10, 1000);
+        if (config.MaxExecutionHistoryRecords != normalizedMaxHistory)
+        {
+            config.MaxExecutionHistoryRecords = normalizedMaxHistory;
+            changed = true;
+        }
+
+        var normalizedMaxLogs = config.MaxLogsPerRunRecord <= 0
+            ? 500
+            : Math.Clamp(config.MaxLogsPerRunRecord, 50, 2000);
+        if (config.MaxLogsPerRunRecord != normalizedMaxLogs)
+        {
+            config.MaxLogsPerRunRecord = normalizedMaxLogs;
+            changed = true;
+        }
+
         return changed;
     }
 }

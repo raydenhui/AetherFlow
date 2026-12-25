@@ -43,6 +43,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly LocalWebBridge _webBridge;
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly ItemMetadataCache _itemMetadataCache;
+    private readonly IExecutionHistoryStore _historyStore;
     private readonly IUiBuilder _uiBuilder;
     private readonly FileDialogManager _fileDialog = new();
 
@@ -64,6 +65,12 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private string _lastInventorySearchQuery = string.Empty;
     private bool _lastInventorySearchCatalogReady;
     private IReadOnlyList<ItemSearchEntry> _cachedInventorySearchMatches = [];
+    private string _historySearchFilter = string.Empty;
+    private string _historyStatusFilter = "ALL";
+    private string? _selectedHistoryRunId;
+    private RunHistoryDetail? _loadedHistoryDetail;
+    private bool _loadingHistoryDetail;
+    private string? _historyDetailError;
 
     private int _refreshRunning;
     private int _refreshPending;
@@ -84,6 +91,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         LocalWebBridge webBridge,
         PluginSettingsBridge settingsBridge,
         ItemMetadataCache itemMetadataCache,
+        IExecutionHistoryStore historyStore,
         IUiBuilder uiBuilder)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
@@ -95,6 +103,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _webBridge = webBridge;
         _settingsBridge = settingsBridge;
         _itemMetadataCache = itemMetadataCache;
+        _historyStore = historyStore;
         _uiBuilder = uiBuilder;
 
         Size = new Vector2(960f, 680f);
@@ -141,6 +150,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
         var snap = _runner.LatestSnapshot;
         var workflows = Volatile.Read(ref _cachedWorkflows);
+        var historyCount = _historyStore.GetSummaries().Count;
 
         ImGui.TextColored(UiTheme.SectionColor, "AetherFlow");
         UiTheme.DrawStatusPill(StatusColor(snap.Status), snap.Status.ToString());
@@ -155,7 +165,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         DrawSidebarItem(NavSection.Runner, FontAwesomeIcon.Play, "Runner");
         DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, "Workflows", badge: workflows.Count.ToString());
         DrawSidebarItem(NavSection.GameState, FontAwesomeIcon.Gamepad, "Game State");
-        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, "History", badge: _runner.RecentRuns.Count > 0 ? _runner.RecentRuns.Count.ToString() : null);
+        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, "History", badge: historyCount > 0 ? historyCount.ToString() : null);
         DrawSidebarItem(NavSection.Logs, FontAwesomeIcon.FileAlt, "Logs");
         DrawSidebarItem(NavSection.Settings, FontAwesomeIcon.SlidersH, "Settings");
 

@@ -153,7 +153,10 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         CanvasWheelMode = _config.CanvasWheelMode,
         LogLevel = _config.LogLevel,
         SessionLogPath = _sessionLogPath,
-        WatchedItemIds = _config.WatchedItemIds ?? []
+        WatchedItemIds = _config.WatchedItemIds ?? [],
+        PersistExecutionHistory = _config.PersistExecutionHistory,
+        MaxExecutionHistoryRecords = _config.MaxExecutionHistoryRecords,
+        MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord
     });
 
     private void ApplyLocked(PluginSettingsSnapshot snap)
@@ -174,6 +177,9 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.CanvasWheelMode = snap.CanvasWheelMode;
         _config.LogLevel = snap.LogLevel;
         _config.WatchedItemIds = [.. snap.WatchedItemIds];
+        _config.PersistExecutionHistory = snap.PersistExecutionHistory;
+        _config.MaxExecutionHistoryRecords = snap.MaxExecutionHistoryRecords;
+        _config.MaxLogsPerRunRecord = snap.MaxLogsPerRunRecord;
     }
 
     private void RaiseChanged(PluginSettingsSnapshot snapshot)
