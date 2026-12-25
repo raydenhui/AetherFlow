@@ -761,7 +761,7 @@ public sealed class WorkflowRunner : IDisposable
     {
         var exprCtx = ctx.CreateExpressionContext(beforeBaseline);
 
-        var target = comp.PresetTarget;
+        var target = NodeCompletionPresets.RequiresPresetTarget(comp.Preset) ? comp.PresetTarget : null;
         if (!string.IsNullOrWhiteSpace(target) && target.Contains("{{", StringComparison.Ordinal))
         {
             target = await _expressions.RenderTemplateAsync(target, exprCtx, outerLinkedCt).ConfigureAwait(false);

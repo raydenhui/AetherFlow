@@ -909,4 +909,210 @@ public sealed class CompletionConditionTests
         var cleared = WorkflowGraphEditor.UpdateNodeCompletion(withComp, added.Id, clear: true);
         Assert.Null(cleared.Nodes.First(n => n.Id == added.Id).Completion);
     }
+
+    [Fact]
+    public async Task Runner_CompletionPresetTarget_ResolvesTemplateAndIgnoresStaleHiddenTarget()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway
+        {
+            LatestSnapshot = new GameStateSnapshot
+            {
+                IsLoggedIn = true,
+                IsOccupied = false,
+                VisibleAddons = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Request" }
+            }
+        };
+
+        var wf = new WorkflowGraph
+        {
+            Id = "comp-template-target",
+            Name = "Completion Template Target",
+            Variables = new(StringComparer.Ordinal)
+            {
+                ["targetAddon"] = new() { Type = "string", Default = WorkflowValue.FromString("Request") }
+            },
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_tmpl",
+                    Type = "game.interactNpc",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["dataId"] = WorkflowValue.FromInt(1037282),
+                        ["settleMs"] = WorkflowValue.FromInt(0)
+                    },
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "addonClosed",
+                        PresetTarget = "{{ vars.targetAddon }}",
+                        PollIntervalMs = 50,
+                        TimeoutMs = 1000,
+                        OnTimeout = "fault"
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_stale",
+                    Type = "game.interactNpc",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["dataId"] = WorkflowValue.FromInt(1037282),
+                        ["settleMs"] = WorkflowValue.FromInt(0)
+                    },
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "notOccupied",
+                        // Stale malformed target left behind from an earlier preset selection must be ignored
+                        PresetTarget = "{{ ((unclosed",
+                        Condition = "((also ignored",
+                        PollIntervalMs = 50,
+                        TimeoutMs = 1000,
+                        OnTimeout = "fault"
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "n_tmpl", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_tmpl", FromPort = "exec.out", ToNode = "n_stale", ToPort = "exec.in" }
+            ]
+        };
+
+        using var runner = new WorkflowRunner(_registry, gw, time: clock);
+        var runTask = runner.StartAsync(wf);
+
+        await clock.WaitForActiveTimersAsync(3);
+        gw.LatestSnapshot = gw.LatestSnapshot with { VisibleAddons = new HashSet<string>(StringComparer.OrdinalIgnoreCase) };
+        clock.AdvanceMilliseconds(50);
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.Equal("completed", runner.LatestSnapshot.NodePins["n_tmpl"].Status);
+        Assert.Equal(2L, runner.LatestSnapshot.NodePins["n_tmpl"].Outputs["_completionPolls"].AsInt());
+        Assert.Equal("completed", runner.LatestSnapshot.NodePins["n_stale"].Status);
+        Assert.Equal(1L, runner.LatestSnapshot.NodePins["n_stale"].Outputs["_completionPolls"].AsInt());
+    }
+
+    [Fact]
+    public void Validator_CompletionConfig_IgnoresHiddenFieldsWhenDisabledOrOtherPreset_AndRejectsUnknownPreset()
+    {
+        var graph = new WorkflowGraph
+        {
+            Id = "val-hidden",
+            Name = "Validate Hidden Fields",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_disabled",
+                    Type = "game.interactNpc",
+                    Resilience = new NodeResilienceConfig { TimeoutMs = 1000 },
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = false,
+                        Preset = "custom",
+                        Condition = "((1 + ",
+                        PresetTarget = "{{ ((unclosed",
+                        TimeoutMs = 5000 // ignored while disabled
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_hidden_by_preset",
+                    Type = "game.interactNpc",
+                    Resilience = new NodeResilienceConfig { TimeoutMs = 10000 },
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "notOccupied",
+                        Condition = "((1 + ",
+                        PresetTarget = "{{ ((unclosed",
+                        TimeoutMs = 3000
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_bad_tmpl",
+                    Type = "game.handOverItem",
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "addonClosed",
+                        PresetTarget = "{{ ((bad }}"
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_bad_preset",
+                    Type = "game.interactNpc",
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "notARealPreset"
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "n_disabled", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_disabled", FromPort = "exec.out", ToNode = "n_hidden_by_preset", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e3", FromNode = "n_hidden_by_preset", FromPort = "exec.out", ToNode = "n_bad_tmpl", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e4", FromNode = "n_bad_tmpl", FromPort = "exec.out", ToNode = "n_bad_preset", ToPort = "exec.in" }
+            ]
+        };
+
+        var issues = WorkflowValidator.ValidateForRun(graph, _registry);
+
+        Assert.DoesNotContain(issues, i => i.NodeId == "n_disabled");
+        Assert.DoesNotContain(issues, i => i.NodeId == "n_hidden_by_preset");
+        Assert.Contains(issues, i => i.NodeId == "n_bad_tmpl" && i.Code == "INVALID_TEMPLATE" && i.Severity == ValidationSeverity.Error);
+        Assert.Contains(issues, i => i.NodeId == "n_bad_preset" && i.Code == "INVALID_COMPLETION_CONFIG" && i.Message.Contains("notARealPreset", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SelectYesNo_WaitForOpenMs_WithSkipIfClosedTrue_SkipsCleanlyAfterTimeout()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway { SelectYesNoResult = true };
+        var polls = 0;
+        gw.IsAddonReadyHandler = (_, _) =>
+        {
+            polls++;
+            return false;
+        };
+
+        var handler = new SelectYesNoNodeHandler();
+        var task = handler.ExecuteAsync(
+            CreateCtx(new WorkflowNode
+            {
+                Id = "yn_skip",
+                Type = "game.selectYesNo",
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["accept"] = WorkflowValue.FromBool(true),
+                    ["skipIfClosed"] = WorkflowValue.FromBool(true),
+                    ["waitForOpenMs"] = WorkflowValue.FromInt(160),
+                    ["settleMs"] = WorkflowValue.FromInt(0)
+                }
+            }, gw, clock),
+            CancellationToken.None);
+
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(80);
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(80);
+
+        var result = await task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(NodeOutcomeKind.Next, result.Kind);
+        Assert.Equal(3, polls);
+        Assert.Equal(1, gw.SelectYesNoCalls);
+        Assert.True(gw.LastYesNoArgs!.Value.SkipIfClosed);
+    }
 }

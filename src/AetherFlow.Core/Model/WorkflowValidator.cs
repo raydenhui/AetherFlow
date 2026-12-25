@@ -373,54 +373,57 @@ public static class WorkflowValidator
                 NodeId: node.Id));
         }
 
-        if (!string.IsNullOrWhiteSpace(comp.Condition))
-        {
-            var exprErr = ExpressionEvaluator.ValidateSyntax(comp.Condition);
-            if (exprErr is not null)
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_EXPRESSION",
-                    $"Node '{node.Id}' completion condition has invalid expression syntax: {exprErr}",
-                    NodeId: node.Id));
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(comp.PresetTarget) && comp.PresetTarget.Contains("{{", StringComparison.Ordinal))
-        {
-            var tmplErr = ExpressionEvaluator.ValidateTemplate(comp.PresetTarget);
-            if (tmplErr is not null)
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_TEMPLATE",
-                    $"Node '{node.Id}' completion presetTarget has invalid template syntax: {tmplErr}",
-                    NodeId: node.Id));
-            }
-        }
-
         if (!comp.Enabled)
             return;
 
         if (validPreset)
         {
             var normalizedPreset = NodeCompletionPresets.NormalizePreset(comp.Preset);
-            if (normalizedPreset == "custom" && string.IsNullOrWhiteSpace(comp.Condition))
+            if (normalizedPreset == "custom")
             {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_COMPLETION_CONFIG",
-                    $"Node '{node.Id}' has Wait for Completion enabled with preset 'custom' but an empty condition.",
-                    NodeId: node.Id));
+                if (string.IsNullOrWhiteSpace(comp.Condition))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_COMPLETION_CONFIG",
+                        $"Node '{node.Id}' has Wait for Completion enabled with preset 'custom' but an empty condition.",
+                        NodeId: node.Id));
+                }
+                else
+                {
+                    var exprErr = ExpressionEvaluator.ValidateSyntax(comp.Condition);
+                    if (exprErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_EXPRESSION",
+                            $"Node '{node.Id}' completion condition has invalid expression syntax: {exprErr}",
+                            NodeId: node.Id));
+                    }
+                }
             }
-            else if (NodeCompletionPresets.RequiresPresetTarget(normalizedPreset) &&
-                     string.IsNullOrWhiteSpace(comp.PresetTarget))
+            else if (NodeCompletionPresets.RequiresPresetTarget(normalizedPreset))
             {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_COMPLETION_CONFIG",
-                    $"Node '{node.Id}' completion preset '{normalizedPreset}' requires a non-empty addon target.",
-                    NodeId: node.Id));
+                if (string.IsNullOrWhiteSpace(comp.PresetTarget))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_COMPLETION_CONFIG",
+                        $"Node '{node.Id}' completion preset '{normalizedPreset}' requires a non-empty addon target.",
+                        NodeId: node.Id));
+                }
+                else if (comp.PresetTarget.Contains("{{", StringComparison.Ordinal))
+                {
+                    var tmplErr = ExpressionEvaluator.ValidateTemplate(comp.PresetTarget);
+                    if (tmplErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TEMPLATE",
+                            $"Node '{node.Id}' completion presetTarget has invalid template syntax: {tmplErr}",
+                            NodeId: node.Id));
+                    }
+                }
             }
         }
 
