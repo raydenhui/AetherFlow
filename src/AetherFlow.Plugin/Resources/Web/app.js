@@ -15,11 +15,14 @@ import {
   slugifyWorkflowId
 } from './graph-store.js';
 import {
+  EXPRESSION_CATALOG_DEFAULTS,
+  GAME_STATE_GROUPS,
   buildNodeCatalogItem,
   buildNodeExampleSnippet,
   buildSampleNodeId,
-  filterExpressionFunctions,
-  groupNodeCatalog
+  filterExpressionCatalog,
+  groupNodeCatalog,
+  matchesGameStateQuery
 } from './node-catalog.js';
 
 const token = new URLSearchParams(window.location.search).get('token') || '';
@@ -28,6 +31,27 @@ const wsUrl = `${wsProtocol}//${window.location.host}/ws?token=${encodeURICompon
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 8000;
+const GS_COLLAPSED_STORAGE_KEY = 'aetherflow.gameStateCollapsedGroups';
+
+function loadCollapsedGameStateGroups() {
+  try {
+    const raw = window.localStorage.getItem(GS_COLLAPSED_STORAGE_KEY);
+    if (!raw) return new Set(['extensions']);
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return new Set(parsed.map((id) => String(id)));
+  } catch {
+    // Ignore storage quota or restricted context errors.
+  }
+  return new Set(['extensions']);
+}
+
+function saveCollapsedGameStateGroups(set) {
+  try {
+    window.localStorage.setItem(GS_COLLAPSED_STORAGE_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // Ignore storage quota or restricted context errors.
+  }
+}
 
 const EDGE_COLOR_PALETTE = [
   { id: '', label: 'Auto', swatch: '#64748b' },
@@ -53,6 +77,7 @@ const state = {
   activeWorkflowId: null,
   schemas: [],
   schemaById: new Map(),
+  expressionCatalog: EXPRESSION_CATALOG_DEFAULTS.slice(),
   workflows: [],
   dashFilter: 'all',
   dashSort: 'updated',
@@ -67,6 +92,9 @@ const state = {
   detailNodeTypeId: null,
   detailTab: 'overview',
   exprRefSearch: '',
+  exprRefGroup: 'All',
+  gameStateSearch: '',
+  collapsedGameStateGroups: loadCollapsedGameStateGroups(),
   lastDrawerTriggerEl: null,
 
   settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
@@ -139,6 +167,7 @@ const els = {
   btnNdAddCanvas: $('btn-nd-add-canvas'),
   exprRefBackdrop: $('expr-ref-backdrop'),
   exprRefSearch: $('expr-ref-search'),
+  exprRefGroupPills: $('expr-ref-group-pills'),
   exprRefList: $('expr-ref-list'),
   btnCloseExprRef: $('btn-close-expr-ref'),
   dashBridgeStatus: $('dash-bridge-status'),
@@ -200,6 +229,7 @@ const els = {
   btnAddVar: $('btn-add-var'),
   gsStatusBanner: $('gs-status-banner'),
   gsStatusLabel: $('gs-status-label'),
+  gsSearch: $('gs-search'),
   gameStateList: $('game-state-list'),
   btnGsRefresh: $('btn-gs-refresh'),
 
@@ -438,6 +468,18 @@ function applyServerSettings(raw) {
   }
 }
 
+function applyExpressionCatalog(symbols) {
+  state.expressionCatalog = Array.isArray(symbols) && symbols.length > 0
+    ? symbols
+    : EXPRESSION_CATALOG_DEFAULTS.slice();
+  if (!els.exprRefBackdrop.classList.contains('hidden')) {
+    renderExprRefList();
+  }
+  if (!els.paneGame.classList.contains('hidden')) {
+    renderGameStatePanel();
+  }
+}
+
 function connect() {
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer);
@@ -452,13 +494,15 @@ function connect() {
     state.reconnectDelayMs = BACKOFF_MIN_MS;
     setBridgeStatus('online');
     try {
-      const [schemas, settings, logs, history] = await Promise.all([
+      const [schemas, exprCatalog, settings, logs, history] = await Promise.all([
         rpc('registry.getNodeSchemas'),
+        rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
         rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
         rpc('run.logs').catch(() => []),
         rpc('run.history').catch(() => [])
       ]);
       applyNodeSchemas(schemas);
+      applyExpressionCatalog(exprCatalog);
       applyServerSettings(settings);
 
       state.logs = [];
@@ -528,6 +572,9 @@ function connect() {
         scheduleValidation();
       }
       addLocalLog('INFO', `Node catalog updated (${state.schemas.length} nodes).`);
+    } else if (msg.event === 'expression.catalogChanged') {
+      applyExpressionCatalog(msg.payload);
+      addLocalLog('INFO', `Expression catalog updated (${state.expressionCatalog.length} symbols).`);
     } else if (msg.event === 'workflow.changed') {
       handleRemoteWorkflowChanged(msg.payload);
     } else if (msg.event === 'settings.changed') {
@@ -1471,32 +1518,65 @@ function closeExprRefDrawer({ restoreFocus = true } = {}) {
 }
 
 function renderExprRefList() {
-  const fns = filterExpressionFunctions(state.exprRefSearch);
+  const result = filterExpressionCatalog(state.expressionCatalog, {
+    group: state.exprRefGroup,
+    query: state.exprRefSearch
+  });
+
+  if (els.exprRefGroupPills) {
+    els.exprRefGroupPills.innerHTML = '';
+    for (const pill of result.groupPills) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = pill.id.toLowerCase() === String(state.exprRefGroup || 'All').toLowerCase();
+      btn.className = active ? 'cat-pill active' : 'cat-pill';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.textContent = `${pill.label} (${pill.count})`;
+      btn.addEventListener('click', () => {
+        state.exprRefGroup = pill.id;
+        renderExprRefList();
+      });
+      els.exprRefGroupPills.appendChild(btn);
+    }
+  }
+
   const host = els.exprRefList;
   host.innerHTML = '';
-  if (fns.length === 0) {
-    host.innerHTML = `<div class="empty-note" style="text-align:center;padding:20px;">No functions match "${escapeHtml(state.exprRefSearch)}".</div>`;
+  if (result.items.length === 0) {
+    const emptyMsg = state.exprRefSearch
+      ? `No expressions match "${escapeHtml(state.exprRefSearch)}" in ${escapeHtml(state.exprRefGroup)}.`
+      : `No expressions registered in ${escapeHtml(state.exprRefGroup)} yet.`;
+    host.innerHTML = `<div class="empty-note" style="text-align:center;padding:20px;">${emptyMsg}</div>`;
     return;
   }
 
-  for (const fn of fns) {
-    const modeClass = fn.mode === 'Micro-Dispatched' ? 'nd-pill-warn' : (fn.mode === 'Pure' ? 'nd-pill-expr' : 'nd-pill-ok');
+  for (const sym of result.items) {
+    const modeClass = sym.threadingMode === 'Micro-Dispatched'
+      ? 'nd-pill-warn'
+      : (sym.threadingMode === 'Pure' ? 'nd-pill-expr' : 'nd-pill-ok');
+    const aliasHtml = sym.legacyAlias
+      ? `<span class="nd-pill nd-pill-alias" title="Legacy alias still supported">Alias: ${escapeHtml(sym.legacyAlias)}()</span>`
+      : '';
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'nd-copy-btn';
-    card.title = `Click to copy ${fn.ex}`;
+    card.title = sym.legacyAlias
+      ? `Click to copy ${sym.example} (Legacy alias: ${sym.legacyAlias}())`
+      : `Click to copy ${sym.example}`;
     card.innerHTML = `
       <div class="nd-item-top" style="width:100%;">
-        <span class="nd-item-key">${escapeHtml(fn.sig)}</span>
+        <span class="nd-item-key">${escapeHtml(sym.signature)}</span>
         <span class="nd-item-badges">
-          <span class="nd-pill">${escapeHtml(fn.ret)}</span>
-          <span class="nd-pill ${modeClass}">${escapeHtml(fn.mode)}</span>
+          ${aliasHtml}
+          <span class="nd-pill">${escapeHtml(sym.returnType)}</span>
+          <span class="nd-pill ${modeClass}">${escapeHtml(sym.threadingMode)}</span>
         </span>
       </div>
-      <div class="nd-item-desc">${escapeHtml(fn.desc)}</div>
-      <span class="nd-copy-expr" style="margin-top:2px;">${escapeHtml(fn.ex)}</span>
+      <div class="nd-item-desc">${escapeHtml(sym.description)}</div>
+      <span class="nd-copy-expr" style="margin-top:2px;">${escapeHtml(sym.example)}</span>
     `;
-    card.addEventListener('click', () => copyText(fn.ex, `Copied ${fn.ex}`));
+    card.addEventListener('click', () => copyText(sym.example, `Copied ${sym.example}`));
     host.appendChild(card);
   }
 }
@@ -1582,97 +1662,179 @@ function renderVariables() {
   }
 }
 
-const GAME_STATE_METRICS = [
-  { section: 'Zone & Target (Click to copy)', key: 'territoryType', label: 'Territory ID', expr: 'territoryId()' },
-  { key: 'playerPosition', label: 'Player Position', expr: 'distanceTo(x, y, z)' },
-  { key: 'targetName', label: 'Target Name', expr: 'targetName()' },
-  { key: 'targetDataId', label: 'Target DataId', expr: 'targetDataId()' },
-  { section: 'Resources & Leves', key: 'leveAllowances', label: 'Leve Allowances', expr: 'leveAllowances()' },
-  { key: 'acceptedLeves', label: 'Accepted Leves', expr: 'acceptedLeves()' },
-  { key: 'gil', label: 'Gil', expr: 'gil()' }
-];
-
-const GAME_STATE_FLAGS = [
-  { key: 'isLoggedIn', label: 'Logged In', expr: 'isLoggedIn()', tone: '' },
-  { key: 'isOccupied', label: 'Occupied', expr: 'isOccupied()', tone: 'is-warn' },
-  { key: 'isInCombat', label: 'In Combat', expr: 'isInCombat()', tone: 'is-danger' },
-  { key: 'isMounted', label: 'Mounted', expr: 'isMounted()', tone: 'is-warn' },
-  { key: 'isDead', label: 'Dead', expr: 'isDead()', tone: 'is-danger' },
-  { key: 'isBetweenAreas', label: 'Zoning', expr: 'isBetweenAreas()', tone: 'is-warn' }
-];
-
 let gameStateDom = null;
+
+function formatExtensionValue(val) {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'object') {
+    if ('intValue' in val && val.kind === 'Int') return String(val.intValue);
+    if ('doubleValue' in val && val.kind === 'Double') return Number(val.doubleValue).toFixed(2);
+    if ('boolValue' in val && val.kind === 'Bool') return val.boolValue ? 'true' : 'false';
+    if ('stringValue' in val && val.stringValue !== null && val.stringValue !== undefined) return String(val.stringValue);
+    try { return JSON.stringify(val); } catch { return String(val); }
+  }
+  return String(val);
+}
 
 function ensureGameStateDom(list) {
   if (gameStateDom && gameStateDom.list === list) return gameStateDom;
 
   list.innerHTML = '';
 
-  const addSection = (title) => {
-    const h = document.createElement('div');
-    h.className = 'cat-heading';
-    h.textContent = title;
-    list.appendChild(h);
-    return h;
-  };
-
+  const groups = new Map();
   const metricVals = new Map();
-  for (const m of GAME_STATE_METRICS) {
-    if (m.section) addSection(m.section);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'gs-row';
-    btn.title = `Click to copy {{ ${m.expr} }}`;
-    btn.innerHTML = `
-      <span class="gs-row-left">
-        <span class="gs-row-label">${escapeHtml(m.label)}</span>
-        <span class="gs-row-expr">${escapeHtml(m.expr)}</span>
-      </span>
-      <span class="gs-row-val tabular"></span>
-    `;
-    const valEl = btn.querySelector('.gs-row-val');
-    btn.addEventListener('click', () => copyText(`{{ ${m.expr} }}`));
-    list.appendChild(btn);
-    metricVals.set(m.key, valEl);
-  }
-
-  addSection('Character Flags (Click to copy)');
-  const flagGrid = document.createElement('div');
-  flagGrid.className = 'gs-flags-grid';
+  const metricRows = new Map();
   const flagBtns = new Map();
-  for (const f of GAME_STATE_FLAGS) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = f.tone ? `gs-flag-btn ${f.tone}` : 'gs-flag-btn';
-    b.title = `Click to copy ${f.expr}`;
-    b.innerHTML = `<span>${escapeHtml(f.label)}</span><span class="gs-flag-dot"></span>`;
-    b.addEventListener('click', () => copyText(f.expr));
-    flagGrid.appendChild(b);
-    flagBtns.set(f.key, b);
+  let addonHeading = null;
+  let addonWrap = null;
+  let addonEmpty = null;
+  let condHeading = null;
+  let condWrap = null;
+  let condEmpty = null;
+  let extWrap = null;
+  let extEmpty = null;
+
+  for (const grpDef of GAME_STATE_GROUPS) {
+    const section = document.createElement('section');
+    section.className = 'gs-group';
+    section.dataset.gsGroup = grpDef.id;
+
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'gs-group-head';
+    head.setAttribute('aria-expanded', state.collapsedGameStateGroups.has(grpDef.id) ? 'false' : 'true');
+    head.innerHTML = `
+      <span class="gs-group-head-left">
+        <span class="gs-group-chevron" aria-hidden="true">▾</span>
+        <span>${escapeHtml(grpDef.title)}</span>
+      </span>
+      <span class="gs-group-count tabular">0</span>
+    `;
+    const countEl = head.querySelector('.gs-group-count');
+
+    const body = document.createElement('div');
+    body.className = 'gs-group-body';
+
+    head.addEventListener('click', () => {
+      if (state.collapsedGameStateGroups.has(grpDef.id)) {
+        state.collapsedGameStateGroups.delete(grpDef.id);
+      } else {
+        state.collapsedGameStateGroups.add(grpDef.id);
+      }
+      saveCollapsedGameStateGroups(state.collapsedGameStateGroups);
+      syncGameStateGroupCollapse(section, head, grpDef.id);
+    });
+
+    section.appendChild(head);
+    section.appendChild(body);
+    syncGameStateGroupCollapse(section, head, grpDef.id);
+
+    const groupMetricEntries = [];
+    for (const m of grpDef.metrics) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gs-row';
+      const copyPayload = m.copyTemplate ? `{{ ${m.expr} }}` : m.expr;
+      btn.title = m.alias
+        ? `Click to copy ${copyPayload} (Legacy alias: ${m.alias})`
+        : `Click to copy ${copyPayload}`;
+      btn.innerHTML = `
+        <span class="gs-row-left">
+          <span class="gs-row-label">${escapeHtml(m.label)}</span>
+          <span class="gs-row-expr">${escapeHtml(m.expr)}</span>
+        </span>
+        <span class="gs-row-val tabular">${m.staticVal ? escapeHtml(m.staticVal) : ''}</span>
+      `;
+      const valEl = btn.querySelector('.gs-row-val');
+      btn.addEventListener('click', () => copyText(copyPayload));
+      body.appendChild(btn);
+      metricVals.set(m.key, valEl);
+      metricRows.set(m.key, btn);
+      groupMetricEntries.push({ def: m, el: btn });
+    }
+
+    let flagGrid = null;
+    const groupFlagEntries = [];
+    if (grpDef.flags.length > 0) {
+      flagGrid = document.createElement('div');
+      flagGrid.className = 'gs-flags-grid';
+      for (const f of grpDef.flags) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = f.tone ? `gs-flag-btn ${f.tone}` : 'gs-flag-btn';
+        b.title = f.alias
+          ? `Click to copy ${f.expr} (Legacy alias: ${f.alias})`
+          : `Click to copy ${f.expr}`;
+        b.innerHTML = `<span>${escapeHtml(f.label)}</span><span class="gs-flag-dot"></span>`;
+        b.addEventListener('click', () => copyText(f.expr));
+        flagGrid.appendChild(b);
+        flagBtns.set(f.key, b);
+        groupFlagEntries.push({ def: f, el: b });
+      }
+      body.appendChild(flagGrid);
+    }
+
+    if (grpDef.hasConditions) {
+      condHeading = document.createElement('div');
+      condHeading.className = 'gs-sub-heading';
+      condHeading.textContent = 'Active Conditions (0)';
+      condWrap = document.createElement('div');
+      condWrap.className = 'gs-chip-wrap';
+      condEmpty = document.createElement('div');
+      condEmpty.className = 'empty-note';
+      condEmpty.textContent = 'None';
+      condWrap.appendChild(condEmpty);
+      body.appendChild(condHeading);
+      body.appendChild(condWrap);
+    }
+
+    if (grpDef.hasAddons) {
+      addonHeading = document.createElement('div');
+      addonHeading.className = 'gs-sub-heading';
+      addonHeading.textContent = 'Visible UI Addons (0)';
+      addonWrap = document.createElement('div');
+      addonWrap.className = 'gs-chip-wrap';
+      addonEmpty = document.createElement('div');
+      addonEmpty.className = 'empty-note';
+      addonEmpty.textContent = 'No tracked UI addons open.';
+      addonWrap.appendChild(addonEmpty);
+      body.appendChild(addonHeading);
+      body.appendChild(addonWrap);
+    }
+
+    if (grpDef.hasExtensions) {
+      extWrap = document.createElement('div');
+      extWrap.className = 'gs-chip-wrap';
+      extEmpty = document.createElement('div');
+      extEmpty.className = 'empty-note';
+      extEmpty.textContent = 'No extension state providers registered yet.';
+      extWrap.appendChild(extEmpty);
+      body.appendChild(extWrap);
+    }
+
+    list.appendChild(section);
+    groups.set(grpDef.id, {
+      def: grpDef,
+      section,
+      head,
+      countEl,
+      flagGrid,
+      metrics: groupMetricEntries,
+      flags: groupFlagEntries
+    });
   }
-  list.appendChild(flagGrid);
 
-  const addonHeading = addSection('Visible UI Addons (0)');
-  const addonWrap = document.createElement('div');
-  addonWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-  const addonEmpty = document.createElement('div');
-  addonEmpty.className = 'empty-note';
-  addonEmpty.textContent = 'No tracked UI addons open.';
-  addonWrap.appendChild(addonEmpty);
-  list.appendChild(addonWrap);
-
-  const condHeading = addSection('Active Conditions (0)');
-  const condWrap = document.createElement('div');
-  condWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-  const condEmpty = document.createElement('div');
-  condEmpty.className = 'empty-note';
-  condEmpty.textContent = 'None';
-  condWrap.appendChild(condEmpty);
-  list.appendChild(condWrap);
+  const noMatchEl = document.createElement('div');
+  noMatchEl.className = 'empty-note hidden';
+  noMatchEl.style.textAlign = 'center';
+  noMatchEl.textContent = 'No game state metrics match your filter.';
+  list.appendChild(noMatchEl);
 
   gameStateDom = {
     list,
+    groups,
     metricVals,
+    metricRows,
     flagBtns,
     addonHeading,
     addonWrap,
@@ -1681,12 +1843,23 @@ function ensureGameStateDom(list) {
     condHeading,
     condWrap,
     condEmpty,
-    condChips: new Map()
+    condChips: new Map(),
+    extWrap,
+    extEmpty,
+    extChips: new Map(),
+    noMatchEl
   };
   return gameStateDom;
 }
 
-function reconcileChipList(wrap, chipMap, emptyEl, items, makeTitle, makeCopyText) {
+function syncGameStateGroupCollapse(section, head, groupId) {
+  const forceOpen = Boolean(String(state.gameStateSearch || '').trim());
+  const collapsed = !forceOpen && state.collapsedGameStateGroups.has(groupId);
+  section.classList.toggle('is-collapsed', collapsed);
+  head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
+function reconcileChipList(wrap, chipMap, emptyEl, items, makeTitle, makeCopyText, makeLabel = null) {
   const uniqueItems = [];
   const seen = new Set();
   for (const raw of items) {
@@ -1718,11 +1891,12 @@ function reconcileChipList(wrap, chipMap, emptyEl, items, makeTitle, makeCopyTex
       chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'var-name-chip';
-      chip.textContent = key;
       chip.title = makeTitle(key);
       chip.addEventListener('click', () => copyText(makeCopyText(key)));
       chipMap.set(key, chip);
     }
+    const labelText = makeLabel ? makeLabel(key) : key;
+    if (chip.textContent !== labelText) chip.textContent = labelText;
     // Only move the node if its position actually changed so hovered chips never lose :hover.
     if (wrap.children[i] !== chip) {
       wrap.insertBefore(chip, wrap.children[i] || null);
@@ -1750,10 +1924,17 @@ function renderGameStatePanel() {
     return;
   }
 
-  // Patch existing Game State buttons in place so 2 Hz pushes never destroy hovered DOM nodes.
+  // Patch existing Game State controls in place so 2 Hz pushes never destroy hovered DOM nodes.
   const dom = ensureGameStateDom(list);
   const pos = gs.playerPosition || { x: 0, y: 0, z: 0 };
+  const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
+  const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
+  const isCrafting = activeConditions.some((c) => String(c).toLowerCase() === 'crafting');
 
+  setTextIfChanged(dom.metricVals.get('gil'), Number(gs.gil || 0).toLocaleString());
+  setTextIfChanged(dom.metricVals.get('posX'), Number(pos.x || 0).toFixed(2));
+  setTextIfChanged(dom.metricVals.get('posY'), Number(pos.y || 0).toFixed(2));
+  setTextIfChanged(dom.metricVals.get('posZ'), Number(pos.z || 0).toFixed(2));
   setTextIfChanged(dom.metricVals.get('territoryType'), String(gs.territoryType ?? 0));
   setTextIfChanged(
     dom.metricVals.get('playerPosition'),
@@ -1761,38 +1942,129 @@ function renderGameStatePanel() {
   );
   setTextIfChanged(
     dom.metricVals.get('targetName'),
-    gs.targetName ? `${gs.targetName} (${Number(gs.targetDistance || 0).toFixed(1)}y)` : 'None'
+    gs.targetName ? String(gs.targetName) : 'None'
   );
   setTextIfChanged(dom.metricVals.get('targetDataId'), String(gs.targetDataId ?? 0));
+  setTextIfChanged(dom.metricVals.get('targetDistance'), `${Number(gs.targetDistance || 0).toFixed(1)}y`);
   setTextIfChanged(dom.metricVals.get('leveAllowances'), String(gs.leveAllowances ?? 0));
   setTextIfChanged(dom.metricVals.get('acceptedLeves'), String(gs.acceptedLeveQuests ?? 0));
-  setTextIfChanged(dom.metricVals.get('gil'), Number(gs.gil || 0).toLocaleString());
 
-  for (const f of GAME_STATE_FLAGS) {
-    dom.flagBtns.get(f.key).classList.toggle('is-true', Boolean(gs[f.key]));
+  for (const [key, btn] of dom.flagBtns.entries()) {
+    const val = key === 'isCrafting' ? isCrafting : Boolean(gs[key]);
+    btn.classList.toggle('is-true', val);
   }
 
-  const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
+  const query = String(state.gameStateSearch || '').trim();
+  const filteredAddons = query
+    ? visibleAddons.filter((a) => matchesGameStateQuery(query, 'UI & Addons', 'ui.addonVisible', 'addonVisible', a))
+    : visibleAddons;
   setTextIfChanged(dom.addonHeading, `Visible UI Addons (${visibleAddons.length})`);
   reconcileChipList(
     dom.addonWrap,
     dom.addonChips,
     dom.addonEmpty,
-    visibleAddons,
-    (a) => `Copy addonVisible("${a}")`,
-    (a) => `addonVisible("${a}")`
+    filteredAddons,
+    (a) => `Copy ui.addonVisible("${a}") (Legacy alias: addonVisible("${a}"))`,
+    (a) => `ui.addonVisible("${a}")`
   );
 
-  const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
+  const filteredConditions = query
+    ? activeConditions.filter((c) => matchesGameStateQuery(query, 'Character', 'character.hasCondition', 'hasCondition', c))
+    : activeConditions;
   setTextIfChanged(dom.condHeading, `Active Conditions (${activeConditions.length})`);
   reconcileChipList(
     dom.condWrap,
     dom.condChips,
     dom.condEmpty,
-    activeConditions,
-    (c) => `Copy hasCondition("${c}")`,
-    (c) => `hasCondition("${c}")`
+    filteredConditions,
+    (c) => `Copy character.hasCondition("${c}") (Legacy alias: hasCondition("${c}"))`,
+    (c) => `character.hasCondition("${c}")`
   );
+
+  // Extension state symbols from live snapshot or catalog.
+  const extEntries = new Map();
+  if (gs.extensionValues && typeof gs.extensionValues === 'object') {
+    for (const [extNs, fields] of Object.entries(gs.extensionValues)) {
+      if (!fields || typeof fields !== 'object') continue;
+      for (const [field, val] of Object.entries(fields)) {
+        const expr = `ext.${extNs}.${field}`;
+        extEntries.set(expr, formatExtensionValue(val));
+      }
+    }
+  }
+  for (const sym of state.expressionCatalog) {
+    if (sym && sym.group === 'Extensions' && sym.id && !extEntries.has(sym.id)) {
+      extEntries.set(sym.id, sym.kind === 'function' ? 'Fn' : '—');
+    }
+  }
+  const extKeys = Array.from(extEntries.keys()).filter(
+    (k) => !query || matchesGameStateQuery(query, 'Extensions', k, extEntries.get(k))
+  );
+  reconcileChipList(
+    dom.extWrap,
+    dom.extChips,
+    dom.extEmpty,
+    extKeys,
+    (k) => `Copy ${k}`,
+    (k) => k,
+    (k) => `${k} = ${extEntries.get(k)}`
+  );
+
+  // Filter rows, flags, and sections in place without rebuilding DOM.
+  let visibleGroupCount = 0;
+  for (const [groupId, grp] of dom.groups.entries()) {
+    const titleMatches = query ? matchesGameStateQuery(query, grp.def.title, groupId) : false;
+    let shownItems = 0;
+
+    for (const m of grp.metrics) {
+      const hit = !query || titleMatches || matchesGameStateQuery(query, grp.def.title, m.def.label, m.def.expr, m.def.alias);
+      m.el.classList.toggle('hidden', !hit);
+      if (hit) shownItems++;
+    }
+
+    let shownFlags = 0;
+    for (const f of grp.flags) {
+      const hit = !query || titleMatches || matchesGameStateQuery(query, grp.def.title, f.def.label, f.def.expr, f.def.alias);
+      f.el.classList.toggle('hidden', !hit);
+      if (hit) {
+        shownFlags++;
+        shownItems++;
+      }
+    }
+    if (grp.flagGrid) {
+      grp.flagGrid.classList.toggle('hidden', shownFlags === 0);
+    }
+
+    if (grp.def.hasConditions) {
+      const showConds = !query || titleMatches || filteredConditions.length > 0 || matchesGameStateQuery(query, 'conditions', 'character.hasCondition', 'hasCondition');
+      dom.condHeading.classList.toggle('hidden', !showConds);
+      dom.condWrap.classList.toggle('hidden', !showConds);
+      if (showConds) shownItems += Math.max(filteredConditions.length, titleMatches ? 1 : 0);
+    }
+
+    if (grp.def.hasAddons) {
+      const showAddons = !query || titleMatches || filteredAddons.length > 0 || matchesGameStateQuery(query, 'addons', 'ui.addonVisible', 'addonVisible');
+      dom.addonHeading.classList.toggle('hidden', !showAddons);
+      dom.addonWrap.classList.toggle('hidden', !showAddons);
+      if (showAddons) shownItems += filteredAddons.length;
+    }
+
+    if (grp.def.hasExtensions) {
+      shownItems += extKeys.length;
+    }
+
+    const groupVisible = !query || titleMatches || shownItems > 0;
+    grp.section.classList.toggle('hidden', !groupVisible);
+    if (groupVisible) visibleGroupCount++;
+
+    const badgeCount = grp.def.hasAddons
+      ? visibleAddons.length
+      : (grp.def.hasExtensions ? extEntries.size : (grp.metrics.length + grp.flags.length + (grp.def.hasConditions ? activeConditions.length : 0)));
+    setTextIfChanged(grp.countEl, String(badgeCount));
+    syncGameStateGroupCollapse(grp.section, grp.head, groupId);
+  }
+
+  dom.noMatchEl.classList.toggle('hidden', visibleGroupCount > 0);
 }
 
 // =============================================================================
@@ -4014,6 +4286,12 @@ els.btnGsRefresh.addEventListener('click', async () => {
     showToast(err.message);
   }
 });
+if (els.gsSearch) {
+  els.gsSearch.addEventListener('input', (e) => {
+    state.gameStateSearch = e.target.value;
+    renderGameStatePanel();
+  });
+}
 
 // Console Drawer
 els.consolePill.addEventListener('click', toggleConsoleDrawer);

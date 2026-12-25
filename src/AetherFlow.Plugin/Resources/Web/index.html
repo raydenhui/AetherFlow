@@ -283,6 +283,7 @@
             <span style="display:inline-flex;align-items:center;gap:6px;"><span class="chip-dot"></span><span id="gs-status-label">Live Snapshot</span></span>
             <button id="btn-gs-refresh" class="btn btn-xs" type="button" title="Request fresh FFXIV snapshot">Refresh</button>
           </div>
+          <input id="gs-search" class="search-input" type="search" placeholder="Filter metrics, namespaces, or aliases..." />
           <div id="game-state-list" class="scroll-area"></div>
         </div>
       </aside>
@@ -511,11 +512,13 @@
       </div>
       <div class="expr-ref-toolbar">
         <div class="expr-syntax-strip">
+          <span class="expr-syntax-pill"><span class="mono">character.gil</span> Namespace</span>
           <span class="expr-syntax-pill"><span class="mono">{{ vars.name }}</span> Template</span>
           <span class="expr-syntax-pill"><span class="mono">nodes.id.key</span> Prior Output</span>
           <span class="expr-syntax-pill"><span class="mono">&amp;&amp; || !</span> Short-Circuit</span>
         </div>
-        <input id="expr-ref-search" class="input" type="search" placeholder="Filter 20 built-in functions..." />
+        <input id="expr-ref-search" class="input" type="search" placeholder="Filter namespaces, symbols, or legacy aliases..." />
+        <div id="expr-ref-group-pills" class="nodes-cat-pills expr-ref-pills" role="tablist" aria-label="Expression namespace groups"></div>
       </div>
       <div id="expr-ref-list" class="detail-drawer-body"></div>
     </aside>

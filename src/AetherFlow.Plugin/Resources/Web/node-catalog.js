@@ -619,6 +619,221 @@ export function filterExpressionFunctions(query = '') {
   );
 }
 
+export const EXPRESSION_GROUP_ORDER = [
+  'Character',
+  'World',
+  'Target',
+  'Inventory',
+  'Leves',
+  'UI',
+  'Crafting',
+  'Utilities',
+  'Extensions'
+];
+
+/**
+ * Fallback canonical namespaced expression catalog synced with C# ExpressionCatalog.BuiltInSymbols.
+ * Replaced live by `expression.getCatalog` / `expression.catalogChanged` when connected.
+ */
+export const EXPRESSION_CATALOG_DEFAULTS = [
+  { id: 'character.gil', group: 'Character', kind: 'property', signature: 'character.gil', returnType: 'int', threadingMode: 'Snapshot', description: 'Player Gil balance.', example: 'character.gil >= 10000', legacyAlias: 'gil', snapshotKey: 'gil' },
+  { id: 'character.isLoggedIn', group: 'Character', kind: 'property', signature: 'character.isLoggedIn', returnType: 'bool', threadingMode: 'Snapshot', description: 'True when logged into a character.', example: 'character.isLoggedIn', legacyAlias: 'isLoggedIn', snapshotKey: 'isLoggedIn' },
+  { id: 'character.isDead', group: 'Character', kind: 'property', signature: 'character.isDead', returnType: 'bool', threadingMode: 'Snapshot', description: "True while KO'd.", example: '!character.isDead', legacyAlias: 'isDead', snapshotKey: 'isDead' },
+  { id: 'character.isInCombat', group: 'Character', kind: 'property', signature: 'character.isInCombat', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while in combat.', example: '!character.isInCombat', legacyAlias: 'isInCombat', snapshotKey: 'isInCombat' },
+  { id: 'character.isMounted', group: 'Character', kind: 'property', signature: 'character.isMounted', returnType: 'bool', threadingMode: 'Snapshot', description: 'True while mounted.', example: '!character.isMounted', legacyAlias: 'isMounted', snapshotKey: 'isMounted' },
+  { id: 'character.isOccupied', group: 'Character', kind: 'property', signature: 'character.isOccupied', returnType: 'bool', threadingMode: 'Snapshot', description: 'True during NPC events or cutscenes.', example: '!character.isOccupied', legacyAlias: 'isOccupied', snapshotKey: 'isOccupied' },
+  { id: 'character.pos.x', group: 'Character', kind: 'property', signature: 'character.pos.x', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world X coordinate.', example: 'character.pos.x > 0', legacyAlias: null, snapshotKey: 'playerPosition.x' },
+  { id: 'character.pos.y', group: 'Character', kind: 'property', signature: 'character.pos.y', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world Y (elevation) coordinate.', example: 'character.pos.y > -20', legacyAlias: null, snapshotKey: 'playerPosition.y' },
+  { id: 'character.pos.z', group: 'Character', kind: 'property', signature: 'character.pos.z', returnType: 'double', threadingMode: 'Snapshot', description: 'Player world Z coordinate.', example: 'character.pos.z < 100', legacyAlias: null, snapshotKey: 'playerPosition.z' },
+  { id: 'character.hasCondition', group: 'Character', kind: 'function', signature: 'character.hasCondition(flagName)', returnType: 'bool', threadingMode: 'Snapshot', description: 'True if ConditionFlag is active.', example: 'character.hasCondition("OccupiedInQuestEvent")', legacyAlias: 'hasCondition', snapshotKey: null },
+  { id: 'world.territoryId', group: 'World', kind: 'property', signature: 'world.territoryId', returnType: 'int', threadingMode: 'Snapshot', description: 'Current zone TerritoryType ID.', example: 'world.territoryId == 962', legacyAlias: 'territoryId', snapshotKey: 'territoryType' },
+  { id: 'world.isBetweenAreas', group: 'World', kind: 'property', signature: 'world.isBetweenAreas', returnType: 'bool', threadingMode: 'Snapshot', description: 'True during loading screens.', example: '!world.isBetweenAreas', legacyAlias: 'isBetweenAreas', snapshotKey: 'isBetweenAreas' },
+  { id: 'world.distanceTo', group: 'World', kind: 'function', signature: 'world.distanceTo(x, y, z)', returnType: 'double', threadingMode: 'Snapshot', description: '3D distance in yalms from player to (x, y, z).', example: 'world.distanceTo(62.4, -14.0, -108.2) < 5.0', legacyAlias: 'distanceTo', snapshotKey: null },
+  { id: 'target.dataId', group: 'Target', kind: 'property', signature: 'target.dataId', returnType: 'int', threadingMode: 'Snapshot', description: 'Current target BaseId (0 if none).', example: 'target.dataId == vars.npcDataId', legacyAlias: 'targetDataId', snapshotKey: 'targetDataId' },
+  { id: 'target.name', group: 'Target', kind: 'property', signature: 'target.name', returnType: 'string', threadingMode: 'Snapshot', description: 'Current target display name.', example: 'contains(target.name, "Grigge")', legacyAlias: 'targetName', snapshotKey: 'targetName' },
+  { id: 'target.distance', group: 'Target', kind: 'property', signature: 'target.distance', returnType: 'double', threadingMode: 'Snapshot', description: '3D distance in yalms to current target.', example: 'target.distance <= 5.0', legacyAlias: null, snapshotKey: 'targetDistance' },
+  { id: 'inventory.count', group: 'Inventory', kind: 'function', signature: 'inventory.count(itemId[, hqOnly])', returnType: 'int', threadingMode: 'Micro-Dispatched', description: 'Total or HQ-only inventory count for an item ID.', example: 'inventory.count(36116, true) >= 3', legacyAlias: 'itemCount', snapshotKey: null },
+  { id: 'inventory.nq', group: 'Inventory', kind: 'function', signature: 'inventory.nq(itemId)', returnType: 'int', threadingMode: 'Micro-Dispatched', description: 'Normal-quality (NQ) inventory count for an item ID.', example: 'inventory.nq(36116) >= 3', legacyAlias: null, snapshotKey: null },
+  { id: 'inventory.hq', group: 'Inventory', kind: 'function', signature: 'inventory.hq(itemId)', returnType: 'int', threadingMode: 'Micro-Dispatched', description: 'High-quality (HQ) inventory count for an item ID.', example: 'inventory.hq(36116) >= 3', legacyAlias: null, snapshotKey: null },
+  { id: 'inventory.has', group: 'Inventory', kind: 'function', signature: 'inventory.has(itemId[, minQty[, hqOnly]])', returnType: 'bool', threadingMode: 'Micro-Dispatched', description: 'True if inventory holds at least minQty (default 1) of an item.', example: 'inventory.has(36116, 3, true)', legacyAlias: null, snapshotKey: null },
+  { id: 'leves.allowances', group: 'Leves', kind: 'property', signature: 'leves.allowances', returnType: 'int', threadingMode: 'Snapshot', description: 'Remaining levequest allowances.', example: 'leves.allowances >= 1', legacyAlias: 'leveAllowances', snapshotKey: 'leveAllowances' },
+  { id: 'leves.accepted', group: 'Leves', kind: 'property', signature: 'leves.accepted', returnType: 'int', threadingMode: 'Snapshot', description: 'Currently accepted levequests.', example: 'leves.accepted < 16', legacyAlias: 'acceptedLeves', snapshotKey: 'acceptedLeveQuests' },
+  { id: 'ui.addonVisible', group: 'UI', kind: 'function', signature: 'ui.addonVisible(name)', returnType: 'bool', threadingMode: 'Snapshot', description: 'True if tracked UI addon is open.', example: 'ui.addonVisible("SelectString")', legacyAlias: 'addonVisible', snapshotKey: null },
+  { id: 'crafting.isCrafting', group: 'Crafting', kind: 'property', signature: 'crafting.isCrafting', returnType: 'bool', threadingMode: 'Snapshot', description: 'True when the Crafting condition flag is active.', example: '!crafting.isCrafting', legacyAlias: null, snapshotKey: 'isCrafting' },
+  { id: 'len', group: 'Utilities', kind: 'function', signature: 'len(value)', returnType: 'int', threadingMode: 'Pure', description: 'Length of string, JSON array, or JSON object.', example: 'len(vars.lastErrorCode) > 0', legacyAlias: null, snapshotKey: null },
+  { id: 'contains', group: 'Utilities', kind: 'function', signature: 'contains(haystack, needle)', returnType: 'bool', threadingMode: 'Pure', description: 'Case-insensitive substring check.', example: 'contains(nodes.n_menu.matchedText, "Leve")', legacyAlias: null, snapshotKey: null },
+  { id: 'min', group: 'Utilities', kind: 'function', signature: 'min(a, b)', returnType: 'number', threadingMode: 'Pure', description: 'Smaller of two numbers.', example: 'min(leves.allowances, vars.maxLoops)', legacyAlias: null, snapshotKey: null },
+  { id: 'max', group: 'Utilities', kind: 'function', signature: 'max(a, b)', returnType: 'number', threadingMode: 'Pure', description: 'Larger of two numbers.', example: 'max(vars.retryDelay, 250)', legacyAlias: null, snapshotKey: null }
+];
+
+/**
+ * Filter and group canonical expression symbols (live from `expression.getCatalog`
+ * or fallback defaults) by namespace group and free-text query.
+ */
+export function filterExpressionCatalog(symbols, options = {}) {
+  const source = Array.isArray(symbols) && symbols.length > 0 ? symbols : EXPRESSION_CATALOG_DEFAULTS;
+  const query = String(options.query || '').trim().toLowerCase();
+  const selectedGroup = typeof options.group === 'string' && options.group.trim() !== ''
+    ? options.group.trim()
+    : 'All';
+
+  const normalized = [];
+  const seen = new Set();
+  for (const raw of source) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || raw.id.trim() === '') continue;
+    const id = raw.id.trim();
+    if (seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    normalized.push({
+      id,
+      group: typeof raw.group === 'string' && raw.group.trim() !== '' ? raw.group.trim() : 'Utilities',
+      kind: raw.kind === 'property' ? 'property' : 'function',
+      signature: String(raw.signature || id),
+      returnType: String(raw.returnType || 'any'),
+      threadingMode: String(raw.threadingMode || 'Snapshot'),
+      description: String(raw.description || ''),
+      example: String(raw.example || id),
+      legacyAlias: typeof raw.legacyAlias === 'string' && raw.legacyAlias.trim() !== '' ? raw.legacyAlias.trim() : null,
+      snapshotKey: typeof raw.snapshotKey === 'string' && raw.snapshotKey.trim() !== '' ? raw.snapshotKey.trim() : null
+    });
+  }
+
+  const groupCounts = new Map();
+  for (const sym of normalized) {
+    groupCounts.set(sym.group, (groupCounts.get(sym.group) || 0) + 1);
+  }
+
+  const orderedGroups = Array.from(new Set([...EXPRESSION_GROUP_ORDER, ...groupCounts.keys()])).filter(
+    (g) => EXPRESSION_GROUP_ORDER.includes(g) || (groupCounts.get(g) || 0) > 0
+  );
+
+  const groupPills = [
+    { id: 'All', label: 'All', count: normalized.length },
+    ...orderedGroups.map((g) => ({ id: g, label: g, count: groupCounts.get(g) || 0 }))
+  ];
+
+  const items = normalized.filter((sym) => {
+    if (selectedGroup !== 'All' && sym.group.toLowerCase() !== selectedGroup.toLowerCase()) return false;
+    if (!query) return true;
+    const hay = [
+      sym.id,
+      sym.group,
+      sym.kind,
+      sym.signature,
+      sym.returnType,
+      sym.threadingMode,
+      sym.description,
+      sym.example,
+      sym.legacyAlias ? `${sym.legacyAlias} ${sym.legacyAlias}()` : ''
+    ].join(' ').toLowerCase();
+    return hay.includes(query);
+  });
+
+  return {
+    items,
+    groupPills,
+    totalCount: normalized.length,
+    filteredCount: items.length
+  };
+}
+
+/**
+ * Pure declarative group definitions for the Game State dock.
+ * Keeps canonical namespaced expressions paired with legacy aliases for tooltips and filtering.
+ */
+export const GAME_STATE_GROUPS = [
+  {
+    id: 'character',
+    title: 'Character',
+    metrics: [
+      { key: 'gil', label: 'Gil', expr: 'character.gil', alias: 'gil()', copyTemplate: true },
+      { key: 'posX', label: 'Position X', expr: 'character.pos.x', alias: null, copyTemplate: true },
+      { key: 'posY', label: 'Position Y', expr: 'character.pos.y', alias: null, copyTemplate: true },
+      { key: 'posZ', label: 'Position Z', expr: 'character.pos.z', alias: null, copyTemplate: true }
+    ],
+    flags: [
+      { key: 'isLoggedIn', label: 'Logged In', expr: 'character.isLoggedIn', alias: 'isLoggedIn()', tone: '' },
+      { key: 'isOccupied', label: 'Occupied', expr: 'character.isOccupied', alias: 'isOccupied()', tone: 'is-warn' },
+      { key: 'isInCombat', label: 'In Combat', expr: 'character.isInCombat', alias: 'isInCombat()', tone: 'is-danger' },
+      { key: 'isMounted', label: 'Mounted', expr: 'character.isMounted', alias: 'isMounted()', tone: 'is-warn' },
+      { key: 'isDead', label: 'Dead', expr: 'character.isDead', alias: 'isDead()', tone: 'is-danger' }
+    ],
+    hasConditions: true
+  },
+  {
+    id: 'world',
+    title: 'World',
+    metrics: [
+      { key: 'territoryType', label: 'Territory ID', expr: 'world.territoryId', alias: 'territoryId()', copyTemplate: true },
+      { key: 'playerPosition', label: 'Player Position', expr: 'world.distanceTo(x, y, z)', alias: 'distanceTo(x, y, z)', copyTemplate: false }
+    ],
+    flags: [
+      { key: 'isBetweenAreas', label: 'Zoning', expr: 'world.isBetweenAreas', alias: 'isBetweenAreas()', tone: 'is-warn' }
+    ]
+  },
+  {
+    id: 'target',
+    title: 'Target',
+    metrics: [
+      { key: 'targetName', label: 'Target Name', expr: 'target.name', alias: 'targetName()', copyTemplate: true },
+      { key: 'targetDataId', label: 'Target DataId', expr: 'target.dataId', alias: 'targetDataId()', copyTemplate: true },
+      { key: 'targetDistance', label: 'Target Distance', expr: 'target.distance', alias: null, copyTemplate: true }
+    ],
+    flags: []
+  },
+  {
+    id: 'inventory',
+    title: 'Inventory',
+    metrics: [
+      { key: 'invCountHelper', label: 'Total / HQ Count', expr: 'inventory.count(itemId, true)', alias: 'itemCount(itemId, true)', copyTemplate: false, staticVal: 'Fn' },
+      { key: 'invNqHelper', label: 'NQ Count', expr: 'inventory.nq(itemId)', alias: null, copyTemplate: false, staticVal: 'Fn' },
+      { key: 'invHqHelper', label: 'HQ Count', expr: 'inventory.hq(itemId)', alias: null, copyTemplate: false, staticVal: 'Fn' },
+      { key: 'invHasHelper', label: 'Has Quantity', expr: 'inventory.has(itemId, 1, false)', alias: null, copyTemplate: false, staticVal: 'Fn' }
+    ],
+    flags: []
+  },
+  {
+    id: 'leves',
+    title: 'Leves',
+    metrics: [
+      { key: 'leveAllowances', label: 'Leve Allowances', expr: 'leves.allowances', alias: 'leveAllowances()', copyTemplate: true },
+      { key: 'acceptedLeves', label: 'Accepted Leves', expr: 'leves.accepted', alias: 'acceptedLeves()', copyTemplate: true }
+    ],
+    flags: []
+  },
+  {
+    id: 'ui',
+    title: 'UI & Addons',
+    metrics: [],
+    flags: [],
+    hasAddons: true
+  },
+  {
+    id: 'crafting',
+    title: 'Crafting',
+    metrics: [],
+    flags: [
+      { key: 'isCrafting', label: 'Crafting', expr: 'crafting.isCrafting', alias: 'hasCondition("Crafting")', tone: 'is-warn' }
+    ]
+  },
+  {
+    id: 'extensions',
+    title: 'Extensions',
+    metrics: [],
+    flags: [],
+    hasExtensions: true
+  }
+];
+
+/**
+ * Pure text filter matcher for Game State rows, flags, and group titles.
+ */
+export function matchesGameStateQuery(query, ...parts) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  return parts.filter(Boolean).join(' ').toLowerCase().includes(q);
+}
+
 /**
  * Build a sanitized, valid expression-safe sample node ID for any node typeId
  * (shared by the Detail Drawer's Outputs & Errors tab and JSON snippet tab).
