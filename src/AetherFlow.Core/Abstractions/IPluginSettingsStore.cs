@@ -1,3 +1,5 @@
+using AetherFlow.Core.Model;
+
 namespace AetherFlow.Core.Abstractions;
 
 /// <summary>
@@ -12,6 +14,7 @@ public sealed record PluginSettingsSnapshot
     public const int MinDefaultTimeoutMs = 0;
     public const int MaxDefaultTimeoutMs = 300_000;
     public const int MaxDefaultRetries = 20;
+    public const int MaxWatchedItems = WorkflowItemExtractor.MaxWatchedItems;
 
     public int WebServerPort { get; init; } = DefaultWebServerPort;
     public bool AutoStartWebServer { get; init; } = true;
@@ -30,6 +33,7 @@ public sealed record PluginSettingsSnapshot
     public string CanvasWheelMode { get; init; } = "zoom";
     public string LogLevel { get; init; } = "INFO";
     public string SessionLogPath { get; init; } = string.Empty;
+    public IReadOnlyList<uint> WatchedItemIds { get; init; } = [];
 
     public static PluginSettingsSnapshot Default { get; } = new();
 
@@ -73,6 +77,8 @@ public sealed record PluginSettingsSnapshot
             ? "Ctrl+Shift+Backspace"
             : raw.EmergencyStopHotkey.Trim();
 
+        var watchedItemIds = WorkflowItemExtractor.NormalizeItemIds(raw.WatchedItemIds, MaxWatchedItems);
+
         return raw with
         {
             WebServerPort = port,
@@ -83,7 +89,8 @@ public sealed record PluginSettingsSnapshot
             CanvasWheelMode = wheelMode,
             LogLevel = logLevel,
             EmergencyStopHotkey = hotkey,
-            SessionLogPath = raw.SessionLogPath ?? string.Empty
+            SessionLogPath = raw.SessionLogPath ?? string.Empty,
+            WatchedItemIds = watchedItemIds
         };
     }
 }
@@ -109,6 +116,7 @@ public sealed record PluginSettingsUpdate
     public bool? AutoFitOnOpen { get; init; }
     public string? CanvasWheelMode { get; init; }
     public string? LogLevel { get; init; }
+    public IReadOnlyList<uint>? WatchedItemIds { get; init; }
 
     public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
     {
@@ -130,7 +138,8 @@ public sealed record PluginSettingsUpdate
             SnapToGrid = SnapToGrid ?? current.SnapToGrid,
             AutoFitOnOpen = AutoFitOnOpen ?? current.AutoFitOnOpen,
             CanvasWheelMode = CanvasWheelMode ?? current.CanvasWheelMode,
-            LogLevel = LogLevel ?? current.LogLevel
+            LogLevel = LogLevel ?? current.LogLevel,
+            WatchedItemIds = WatchedItemIds ?? current.WatchedItemIds
         });
     }
 }

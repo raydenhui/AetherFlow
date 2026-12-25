@@ -33,4 +33,15 @@ public interface IGameGateway
     Task<CapturedNpcInfo?> CaptureTargetNpcAsync(CancellationToken ct);
 
     Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Updates the watched inventory item IDs (pinned take priority over auto-discovered, capped at 64).
+    /// Item names must be resolved off the game thread before publishing watch specs to IFramework.Update.
+    /// </summary>
+    void SetWatchedItemIds(IReadOnlyCollection<uint> pinnedIds, IReadOnlyCollection<uint> autoDiscoveredIds);
+
+    /// <summary>
+    /// Searches the cached item catalog off-thread (zero main-thread cost).
+    /// </summary>
+    Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct);
 }
