@@ -252,4 +252,38 @@ public sealed class ImGuiDesignContractTests
         Assert.DoesNotContain("File.Write", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Directory.", src, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowPickers_PairsAllPopupsAndSupportsLivePickers()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Pickers.cs");
+        Assert.True(File.Exists(path), "Missing RunnerHudWindow.Pickers.cs");
+        var src = File.ReadAllText(path);
+
+        var openMatches = Regex.Matches(src, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+        var beginMatches = Regex.Matches(src, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+        Assert.Equal(3, openMatches.Count);
+        Assert.Equal(openMatches.Count, beginMatches.Count);
+
+        var popupMethods = Regex.Matches(
+            src,
+            @"private\s+void\s+Draw[A-Za-z0-9_]*Popup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+
+        var matchedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match pm in popupMethods)
+        {
+            var body = pm.Groups["body"].Value;
+            var open = Regex.Match(body, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+            var begin = Regex.Match(body, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+            Assert.True(open.Success && begin.Success);
+            Assert.Equal(open.Groups["id"].Value, begin.Groups["id"].Value);
+            matchedIds.Add(open.Groups["id"].Value);
+        }
+
+        Assert.Equal(3, matchedIds.Count);
+        Assert.Contains("CaptureInventoryItemsAsync", src, StringComparison.Ordinal);
+        Assert.Contains("CaptureOpenMenuAsync", src, StringComparison.Ordinal);
+        Assert.Contains("CaptureOpenLevesAsync", src, StringComparison.Ordinal);
+    }
 }

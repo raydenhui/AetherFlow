@@ -7481,6 +7481,7 @@ function setSpacePanHeld(held) {
 function hasOpenModalOrMenu() {
   return (
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
@@ -7531,6 +7532,7 @@ window.addEventListener('keydown', (e) => {
     closeAlignMenu();
     els.wfMenu.classList.add('hidden');
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
+    if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
@@ -7554,6 +7556,7 @@ window.addEventListener('keydown', (e) => {
     isEditableElement(e.target) ||
     isEditableElement(document.activeElement) ||
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||

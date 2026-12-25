@@ -138,11 +138,11 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
 | **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles (default `450 ms`). |
 | | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip (default `400 ms`). |
-| | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by regex match or `fallbackIndex` (default `450 ms`). |
+| | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by `MenuPicker` regex match or `fallbackIndex` (default `450 ms`). |
 | | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard and `waitForOpenMs` poll; tolerates `YesAlready` (default `450 ms`). |
 | | `game.closeAddons` | `exec.out` | Closes all open NPC/UI windows (or specific comma-separated addons), catching nested parent menus like `GuildLeve` returning to `SelectString` (default `550 ms`). |
-| **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by ID or title (default `550 ms`). |
-| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items in `Request` addon via `AgentNpcTrade` and settles (default `600 ms`). |
+| **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by `LevePicker` ID or case-insensitive `titleContains` match (faults cleanly if unmatched; default `550 ms`). |
+| | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items (`ItemPicker`) in `Request` addon via `AgentNpcTrade` and settles (default `600 ms`). |
 | | `game.completeTurnIn` | `exec.out`, `exec.error` | Waits for `JournalResult` or `JournalAccept` and clicks Complete, Accept, or Decline (default `600 ms`). |
 
 ## Persisted Execution History (`ExecutionHistoryStore`)
