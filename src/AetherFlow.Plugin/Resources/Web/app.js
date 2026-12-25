@@ -15,6 +15,7 @@ import {
   filterAndSortWorkflows,
   formatDurationMs,
   formatRelativeTime,
+  getConnectableTargets,
   getLowSettleHint,
   hitTestMarquee,
   inferGhostPorts,
@@ -159,6 +160,7 @@ const state = {
   pendingEdgeHitDrag: null,
   bendEditEdgeId: null,
   quickPicker: null,
+  activeCtxPort: null,
   panning: null,
   marquee: null,
   connectingFrom: null,
@@ -358,6 +360,7 @@ const els = {
   quickPickerTitle: $('quick-picker-title'),
   quickPickerSearch: $('quick-picker-search'),
   quickPickerList: $('quick-picker-list'),
+  quickPickerFooter: $('quick-picker-footer'),
   studioBackdrop: $('studio-backdrop'),
   studioCatPill: $('studio-cat-pill'),
   studioTitle: $('studio-title'),
@@ -3268,13 +3271,15 @@ function renderCanvas() {
         <div class="port-col in">
           ${ports.execInputs.map((p) => {
             const conn = connectedIn.has(`${node.id}::${p.id}`) ? ' is-connected' : '';
-            return `<div class="port-row"><span class="port-dot${conn}" data-dir="in" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span><span class="port-label">${escapeHtml(p.label)}</span></div>`;
+            const ctxCls = isActiveCtxPort(node.id, p.id, 'in') ? ' is-ctx-target' : '';
+            return `<div class="port-row" data-dir="in" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"><span class="port-dot${conn}${ctxCls}" data-dir="in" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span><span class="port-label">${escapeHtml(p.label)}</span></div>`;
           }).join('')}
         </div>
         <div class="port-col out">
           ${ports.execOutputs.map((p) => {
             const conn = connectedOut.has(`${node.id}::${p.id}`) ? ' is-connected' : '';
-            return `<div class="port-row ${portClass(p.id)}"><span class="port-label">${escapeHtml(p.label)}</span><span class="port-dot${conn}" data-dir="out" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span></div>`;
+            const ctxCls = isActiveCtxPort(node.id, p.id, 'out') ? ' is-ctx-target' : '';
+            return `<div class="port-row ${portClass(p.id)}" data-dir="out" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"><span class="port-label">${escapeHtml(p.label)}</span><span class="port-dot${conn}${ctxCls}" data-dir="out" data-node="${escapeHtml(node.id)}" data-port="${escapeHtml(p.id)}"></span></div>`;
           }).join('')}
         </div>
       </div>
@@ -3323,6 +3328,17 @@ function renderCanvas() {
       }
       e.preventDefault();
       e.stopPropagation();
+
+      const portEl = targetEl && targetEl.closest ? targetEl.closest('.port-dot, .port-row') : null;
+      if (portEl && portEl.dataset.dir && portEl.dataset.node && portEl.dataset.port) {
+        openPortContextMenu(e.clientX, e.clientY, {
+          nodeId: portEl.dataset.node,
+          portId: portEl.dataset.port,
+          dir: portEl.dataset.dir
+        });
+        return;
+      }
+
       if (state.selectedNodeIds.has(node.id) && state.selectedNodeIds.size > 1) {
         openMultiSelectionContextMenu(e.clientX, e.clientY);
       } else {
@@ -3934,12 +3950,65 @@ function insertSchemaOnEdgeWithNudge(edgeId, schema, anchorPoint) {
   return inserted;
 }
 
-function closeQuickNodePicker() {
-  if (!state.quickPicker && els.quickNodePicker.classList.contains('hidden')) return;
+function isActiveCtxPort(nodeId, portId, dir) {
+  const p = state.activeCtxPort;
+  return Boolean(p && p.nodeId === nodeId && p.portId === portId && p.dir === dir);
+}
+
+function syncActiveCtxPortHighlight() {
+  els.nodeLayer.querySelectorAll('.port-dot.is-ctx-target').forEach((d) => d.classList.remove('is-ctx-target'));
+  const p = state.activeCtxPort;
+  if (!p) return;
+  const dot = els.nodeLayer.querySelector(
+    `.port-dot[data-node="${cssEscape(p.nodeId)}"][data-port="${cssEscape(p.portId)}"][data-dir="${cssEscape(p.dir)}"]`
+  );
+  if (dot) dot.classList.add('is-ctx-target');
+}
+
+function setActiveCtxPort(source) {
+  state.activeCtxPort = source ? { nodeId: source.nodeId, portId: source.portId, dir: source.dir } : null;
+  syncActiveCtxPortHighlight();
+}
+
+function clearActiveCtxPortIfIdle() {
+  const menuOpen = !els.contextMenu.classList.contains('hidden');
+  const pickerOpen = Boolean(state.quickPicker) && !els.quickNodePicker.classList.contains('hidden');
+  if (!menuOpen && !pickerOpen && state.activeCtxPort) {
+    setActiveCtxPort(null);
+  }
+}
+
+function formatPortLabelForUi(node, portId, dir) {
+  const schema = node && state.schemaById.get(node.type);
+  if (schema) {
+    const list = dir === 'in' ? (schema.execInputs || []) : (schema.execOutputs || []);
+    const found = list.find((p) => p && p.id === portId);
+    if (found && found.label) return found.label;
+  }
+  const map = {
+    'exec.in': 'In',
+    'exec.out': 'Out',
+    'exec.true': 'True',
+    'exec.false': 'False',
+    'exec.body': 'Body',
+    'exec.done': 'Done',
+    'exec.error': 'OnError'
+  };
+  return map[portId] || (portId.startsWith('exec.') ? portId.slice(5) : portId);
+}
+
+function closeQuickNodePicker({ preserveCtxPort = false } = {}) {
+  if (!state.quickPicker && els.quickNodePicker.classList.contains('hidden')) {
+    if (!preserveCtxPort) clearActiveCtxPortIfIdle();
+    return;
+  }
   const hadEdge = Boolean(state.quickPicker && state.quickPicker.edgeId);
   state.quickPicker = null;
   els.quickNodePicker.classList.add('hidden');
   els.quickPickerList.innerHTML = '';
+  els.quickPickerFooter.textContent = '';
+  els.quickPickerFooter.classList.add('hidden');
+  if (!preserveCtxPort) clearActiveCtxPortIfIdle();
   if (hadEdge && state.activeView === 'editor') renderEdges();
 }
 
@@ -3957,19 +4026,99 @@ function setQuickPickerActiveIndex(nextIndex) {
   });
 }
 
+function selectQuickPickerEntry(entry) {
+  const cb = state.quickPicker && state.quickPicker.onSelect;
+  closeQuickNodePicker();
+  if (!entry || !cb) return;
+  if (entry.kind === 'target') cb(entry.target);
+  else cb(entry.schema, entry.item);
+}
+
 function renderQuickNodePickerList() {
   const qp = state.quickPicker;
   if (!qp) return;
   const search = els.quickPickerSearch.value;
+  els.quickPickerList.innerHTML = '';
+  qp.flatItems = [];
+
+  if (qp.mode === 'targets') {
+    const q = String(search || '').trim().toLowerCase();
+    const groups = (qp.targetResult && qp.targetResult.groups) || [];
+    let rowIdx = 0;
+
+    for (const grp of groups) {
+      const matched = grp.items.filter((t) => {
+        if (!q) return true;
+        const hay = `${t.nodeLabel} ${t.nodeId} ${t.nodeType} ${t.portLabel} ${t.portId} ${grp.title}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (matched.length === 0) continue;
+
+      const catEl = document.createElement('div');
+      catEl.className = 'quick-picker-cat';
+      catEl.textContent = grp.title;
+      els.quickPickerList.appendChild(catEl);
+
+      for (const target of matched) {
+        const myIndex = rowIdx++;
+        const entry = { kind: 'target', target };
+        qp.flatItems.push(entry);
+
+        const schema = state.schemaById.get(target.nodeType);
+        const dotColor = schema ? (schema.accentColor || '#6366f1') : '#f59e0b';
+        const badges = [];
+        if (qp.portSource && qp.portSource.dir === 'in') {
+          badges.push(`<span class="quick-picker-port-pill">${escapeHtml(target.portLabel)}</span>`);
+        }
+        if (target.wouldCreateCycle) {
+          badges.push('<span class="quick-picker-badge is-loop">Loop back</span>');
+        }
+        if (target.isCurrentTarget) {
+          badges.push('<span class="quick-picker-badge is-current">Connected</span>');
+        } else if (qp.portSource && qp.portSource.dir === 'in' && target.existingTargetLabel) {
+          badges.push(`<span class="quick-picker-badge is-rewire">Rewires from ${escapeHtml(target.existingTargetLabel)}</span>`);
+        }
+
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = `quick-picker-row${myIndex === 0 ? ' is-active' : ''}`;
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(myIndex === 0));
+        row.dataset.pickerIdx = String(myIndex);
+        row.innerHTML = `
+          <span class="quick-picker-dot" style="background:${escapeHtml(dotColor)};"></span>
+          <span class="quick-picker-main">
+            <span class="quick-picker-top">
+              <span class="quick-picker-name">${escapeHtml(target.nodeLabel)}</span>
+              ${badges.length > 0 ? `<span class="quick-picker-badges">${badges.join('')}</span>` : ''}
+            </span>
+            <span class="quick-picker-desc mono">${escapeHtml(target.nodeId)} · ${escapeHtml(target.nodeType)}</span>
+          </span>
+        `;
+        row.addEventListener('mouseenter', () => {
+          if (state.quickPicker) setQuickPickerActiveIndex(myIndex);
+        });
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectQuickPickerEntry(entry);
+        });
+        els.quickPickerList.appendChild(row);
+      }
+    }
+
+    if (rowIdx === 0) {
+      els.quickPickerList.innerHTML = '<div class="quick-picker-empty">No connectable target nodes found.</div>';
+    }
+    qp.activeIndex = 0;
+    return;
+  }
+
   const catalog = groupNodeCatalog(state.schemas, {
     search,
     includeStart: false,
     inlineInsertOnly: Boolean(qp.inlineInsertOnly),
     filter: qp.filter || null
   });
-
-  els.quickPickerList.innerHTML = '';
-  qp.flatItems = [];
 
   if (catalog.groups.length === 0) {
     els.quickPickerList.innerHTML = '<div class="quick-picker-empty">No matching nodes available.</div>';
@@ -3988,7 +4137,8 @@ function renderQuickNodePickerList() {
       const schema = state.schemaById.get(item.typeId);
       if (!schema) continue;
       const myIndex = rowIdx++;
-      qp.flatItems.push({ item, schema });
+      const entry = { kind: 'catalog', item, schema };
+      qp.flatItems.push(entry);
 
       const normalOutputs = (item.execOutputs || []).filter((p) => p && p.id !== 'exec.error');
       const portsHtml = normalOutputs.length > 1
@@ -4016,9 +4166,7 @@ function renderQuickNodePickerList() {
       });
       row.addEventListener('click', (e) => {
         e.stopPropagation();
-        const cb = state.quickPicker && state.quickPicker.onSelect;
-        closeQuickNodePicker();
-        if (cb) cb(schema, item);
+        selectQuickPickerEntry(entry);
       });
       els.quickPickerList.appendChild(row);
     }
@@ -4027,23 +4175,51 @@ function renderQuickNodePickerList() {
   qp.activeIndex = 0;
 }
 
-function openQuickNodePicker({ clientX, clientY, title = 'Insert Node', inlineInsertOnly = false, filter = null, edgeId = null, onSelect }) {
-  closeContextMenu();
+function openQuickNodePicker({
+  clientX,
+  clientY,
+  title = 'Insert Node',
+  placeholder = 'Search nodes...',
+  mode = 'catalog',
+  inlineInsertOnly = false,
+  filter = null,
+  edgeId = null,
+  portSource = null,
+  targetResult = null,
+  footerText = '',
+  onSelect
+}) {
+  closeContextMenu({ preserveCtxPort: Boolean(portSource) });
   closeAlignMenu();
   els.wfMenu.classList.add('hidden');
 
+  if (portSource) setActiveCtxPort(portSource);
+  else setActiveCtxPort(null);
+
   state.quickPicker = {
+    mode,
     title,
     inlineInsertOnly,
     filter,
     edgeId,
+    portSource,
+    targetResult,
     onSelect,
     activeIndex: 0,
     flatItems: []
   };
 
   els.quickPickerTitle.textContent = title;
+  els.quickPickerSearch.placeholder = placeholder;
   els.quickPickerSearch.value = '';
+  if (footerText) {
+    els.quickPickerFooter.textContent = footerText;
+    els.quickPickerFooter.classList.remove('hidden');
+  } else {
+    els.quickPickerFooter.textContent = '';
+    els.quickPickerFooter.classList.add('hidden');
+  }
+
   renderQuickNodePickerList();
   els.quickNodePicker.classList.remove('hidden');
 
@@ -4072,19 +4248,112 @@ function openWireInsertPicker(edgeId, clientX, clientY, anchorPoint) {
   });
 }
 
+function openPortConnectTargetPicker(source, clientX, clientY) {
+  if (!store.workflow) return;
+  const srcNode = store.getNode(source.nodeId);
+  if (!srcNode) return;
+  const srcSchema = state.schemaById.get(srcNode.type);
+  const srcLabel = srcNode.label || (srcSchema ? srcSchema.displayName : srcNode.type);
+  const portLabel = formatPortLabelForUi(srcNode, source.portId, source.dir);
+  const targetResult = getConnectableTargets(store.workflow, source, state.schemaById);
+  const footerText = source.dir === 'out' && targetResult.existingOutEdge
+    ? `Replaces existing wire to ${targetResult.existingOutTargetLabel || targetResult.existingOutEdge.toNode}`
+    : '';
+
+  openQuickNodePicker({
+    clientX,
+    clientY,
+    mode: 'targets',
+    title: source.dir === 'out'
+      ? `Connect ${srcLabel} · ${portLabel} →`
+      : `Connect → ${srcLabel} · ${portLabel}`,
+    placeholder: 'Search target nodes or ports...',
+    portSource: source,
+    targetResult,
+    footerText,
+    onSelect: (target) => {
+      if (!target) return;
+      if (target.isCurrentTarget) {
+        showToast(`Already connected to "${target.nodeLabel}"`);
+        return;
+      }
+      const connected = source.dir === 'out'
+        ? store.connect(source.nodeId, source.portId, target.nodeId, target.portId)
+        : store.connect(target.nodeId, target.portId, source.nodeId, source.portId);
+      if (connected) {
+        renderCanvas();
+        showToast(
+          source.dir === 'out'
+            ? `Connected ${srcLabel} → ${target.nodeLabel}`
+            : `Connected ${target.nodeLabel} (${target.portLabel}) → ${srcLabel}`
+        );
+      }
+    }
+  });
+}
+
+function openPortAddNodePicker(source, clientX, clientY) {
+  if (!store.workflow) return;
+  const srcNode = store.getNode(source.nodeId);
+  if (!srcNode) return;
+  const srcSchema = state.schemaById.get(srcNode.type);
+  const srcLabel = srcNode.label || (srcSchema ? srcSchema.displayName : srcNode.type);
+  const portLabel = formatPortLabelForUi(srcNode, source.portId, source.dir);
+  const existingOutEdge = source.dir === 'out'
+    ? store.workflow.edges.find((e) => e.fromNode === source.nodeId && e.fromPort === source.portId)
+    : null;
+  const oldTargetNode = existingOutEdge && store.getNode(existingOutEdge.toNode);
+  const oldTargetLabel = oldTargetNode
+    ? (oldTargetNode.label || (state.schemaById.get(oldTargetNode.type)?.displayName) || oldTargetNode.type)
+    : (existingOutEdge ? existingOutEdge.toNode : '');
+
+  const filterFn = source.dir === 'out'
+    ? (item) => item.typeId !== 'core.start' && Array.isArray(item.execInputs) && item.execInputs.length > 0
+    : (item) => item.typeId !== 'core.start' && Array.isArray(item.execOutputs) && item.execOutputs.some((p) => p && p.id !== 'exec.error');
+
+  openQuickNodePicker({
+    clientX,
+    clientY,
+    mode: 'catalog',
+    title: source.dir === 'out'
+      ? `Add & connect from ${srcLabel} · ${portLabel}`
+      : `Add & connect into ${srcLabel} · ${portLabel}`,
+    placeholder: 'Search nodes to add...',
+    filter: filterFn,
+    portSource: source,
+    footerText: existingOutEdge ? `Replaces existing wire to ${oldTargetLabel}` : '',
+    onSelect: (schema) => {
+      const created = store.addAndConnectNode(source, schema, {
+        measureFn: getNodeDimensions,
+        snapToGrid: state.settings.snapToGrid,
+        timeoutMs: state.settings.defaultNodeTimeoutMs,
+        maxRetries: state.settings.defaultMaxRetries
+      });
+      if (created) {
+        selectEdge(null);
+        selectNode(created.node.id, true);
+        renderCanvas();
+        showToast(`Added & connected "${schema.displayName}"`);
+      }
+    }
+  });
+}
+
 // =============================================================================
 // 8. Custom Right-Click Context Menus
 // =============================================================================
 
-function closeContextMenu() {
+function closeContextMenu({ preserveCtxPort = false } = {}) {
   els.contextMenu.classList.add('hidden');
   els.contextMenu.innerHTML = '';
+  if (!preserveCtxPort) clearActiveCtxPortIfIdle();
 }
 
-function showContextMenuAt(clientX, clientY, buildFn) {
+function showContextMenuAt(clientX, clientY, buildFn, { preserveCtxPort = false } = {}) {
   els.wfMenu.classList.add('hidden');
   closeAlignMenu();
-  closeQuickNodePicker();
+  closeQuickNodePicker({ preserveCtxPort });
+  if (!preserveCtxPort) setActiveCtxPort(null);
   els.contextMenu.innerHTML = '';
   buildFn(els.contextMenu);
   els.contextMenu.classList.remove('hidden');
@@ -4096,6 +4365,93 @@ function showContextMenuAt(clientX, clientY, buildFn) {
   const top = Math.max(8, Math.min(clientY, vh - rect.height - 10));
   els.contextMenu.style.left = `${left}px`;
   els.contextMenu.style.top = `${top}px`;
+}
+
+function openPortContextMenu(clientX, clientY, source) {
+  const wf = store.workflow;
+  if (!wf || !source) return;
+  const node = store.getNode(source.nodeId);
+  if (!node) return;
+
+  const schema = state.schemaById.get(node.type);
+  const nodeLabel = node.label || (schema ? schema.displayName : node.type);
+  const portLabel = formatPortLabelForUi(node, source.portId, source.dir);
+  const badgeClass = source.dir === 'out' ? portClass(source.portId) : '';
+
+  setActiveCtxPort(source);
+
+  const getLabelForNode = (id) => {
+    const n = store.getNode(id);
+    if (!n) return id;
+    const s = state.schemaById.get(n.type);
+    return n.label || (s ? s.displayName : n.type);
+  };
+
+  showContextMenuAt(clientX, clientY, (menu) => {
+    const h = document.createElement('div');
+    h.className = 'ctx-header';
+    h.innerHTML = `<span>${escapeHtml(nodeLabel)}</span><span class="ctx-port-badge ${escapeHtml(badgeClass)}">${escapeHtml(portLabel)}</span>`;
+    menu.appendChild(h);
+
+    addCtxItem(menu, 'Connect to existing node…', () => {
+      openPortConnectTargetPicker(source, clientX, clientY);
+    });
+    addCtxItem(menu, 'Add & connect new node…', () => {
+      openPortAddNodePicker(source, clientX, clientY);
+    });
+
+    addCtxSep(menu);
+    if (source.dir === 'out') {
+      const outEdge = wf.edges.find((e) => e.fromNode === source.nodeId && e.fromPort === source.portId);
+      if (outEdge) {
+        const toLabel = getLabelForNode(outEdge.toNode);
+        addCtxItem(menu, `Jump to "${toLabel}"`, () => focusNode(outEdge.toNode));
+        addCtxItem(menu, `Disconnect wire to "${toLabel}"`, () => {
+          if (store.disconnectPort(source.nodeId, source.portId, 'out') > 0) {
+            if (state.selectedEdgeId === outEdge.id) selectEdge(null);
+            renderCanvas();
+            showToast(`Disconnected wire to "${toLabel}"`);
+          }
+        }, { danger: true });
+      } else {
+        addCtxItem(menu, 'No wires connected', null, { disabled: true });
+      }
+    } else {
+      const inEdges = wf.edges.filter((e) => e.toNode === source.nodeId && e.toPort === source.portId);
+      if (inEdges.length === 0) {
+        addCtxItem(menu, 'No wires connected', null, { disabled: true });
+      } else {
+        if (inEdges.length === 1) {
+          const fromLabel = getLabelForNode(inEdges[0].fromNode);
+          addCtxItem(menu, `Jump to "${fromLabel}"`, () => focusNode(inEdges[0].fromNode));
+        }
+        if (inEdges.length <= 4) {
+          for (const ed of inEdges) {
+            const fromNode = store.getNode(ed.fromNode);
+            const fromLabel = getLabelForNode(ed.fromNode);
+            const fromPortLabel = formatPortLabelForUi(fromNode, ed.fromPort, 'out');
+            addCtxItem(menu, `Disconnect from "${fromLabel}" (${fromPortLabel})`, () => {
+              if (store.deleteEdge(ed.id)) {
+                if (state.selectedEdgeId === ed.id) selectEdge(null);
+                renderCanvas();
+                showToast(`Disconnected wire from "${fromLabel}"`);
+              }
+            }, { danger: true });
+          }
+        }
+        if (inEdges.length > 1) {
+          addCtxItem(menu, `Disconnect all incoming (${inEdges.length})`, () => {
+            const removed = store.disconnectPort(source.nodeId, source.portId, 'in');
+            if (removed > 0) {
+              if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) selectEdge(null);
+              renderCanvas();
+              showToast(`Disconnected ${removed} incoming wires`);
+            }
+          }, { danger: true });
+        }
+      }
+    }
+  }, { preserveCtxPort: true });
 }
 
 function addCtxHeader(menu, text, sub = '') {
@@ -6182,9 +6538,7 @@ els.quickPickerSearch.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const active = state.quickPicker.flatItems[state.quickPicker.activeIndex];
-    const cb = state.quickPicker.onSelect;
-    closeQuickNodePicker();
-    if (active && cb) cb(active.schema, active.item);
+    selectQuickPickerEntry(active);
   } else if (e.key === 'Escape') {
     e.preventDefault();
     closeQuickNodePicker();
