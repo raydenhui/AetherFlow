@@ -120,6 +120,13 @@ public sealed class DocsSyncContractTests
         Assert.Contains("SafetyPolicy", supervisorSource, StringComparison.Ordinal);
         Assert.Contains("ChatMessage", supervisorSource, StringComparison.Ordinal);
         Assert.Contains("Interlocked.Increment", supervisorSource, StringComparison.Ordinal);
+
+        // Plugin.OnCommand must delegate to pure SlashCommandParser / SlashCommandExecutor
+        // and offload disk I/O + WebBridge socket startup via Task.Run.
+        var pluginSource = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+        Assert.Contains("SlashCommandParser.Parse(", pluginSource, StringComparison.Ordinal);
+        Assert.Contains("SlashCommandExecutor.ExecuteBackgroundCommand(", pluginSource, StringComparison.Ordinal);
+        Assert.Contains("SlashCommandParser.CommandHelpSummary", pluginSource, StringComparison.Ordinal);
     }
 
     [Fact]

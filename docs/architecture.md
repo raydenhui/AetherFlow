@@ -9,7 +9,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue` (with cached `JsonValuePayload`, `1 MiB` / depth `32` bounds), `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor` (including `"json"` variables), `WorkflowFlowSorter`, `WorkflowItemExtractor`, and JSON serialization. |
 | `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot` (including `WatchedItemSnapshot`, `CapturedMenuInfo`, `CapturedLeveEntry`, `CapturedInventoryItem`), `ItemSearchEntry`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
 | `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()`, `??`, ternary `?:`, 3-tier root precedence with `$node`/`$json`/`$prev`/`$item`/`$index`/`$before`, and cached ASTs), `ExpressionDataHelpers` (23 pure JSON/array/string/math/type helpers), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
-| `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, `ExecutionFrame` loop state & `$json`/`$prev` tracking, muted-node bypass, mid-graph Run From Here with `RunStartOptions`, safe `DryRunGameGateway` simulation, post-action completion polling, opt-in stuck-loop watchdog, single-node testing, and run history), `DryRunGameGateway`, `MainThreadMicroDispatcher`, `SafetyPolicy` (edge-latched logout, death, zone-change, cutscene, duty-pop, Tell, and GM-chat rules), `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
+| `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, `ExecutionFrame` loop state & `$json`/`$prev` tracking, muted-node bypass, mid-graph Run From Here with `RunStartOptions`, safe `DryRunGameGateway` simulation, post-action completion polling, opt-in stuck-loop watchdog, single-node testing, and run history), `DryRunGameGateway`, `MainThreadMicroDispatcher`, `SafetyPolicy` (edge-latched logout, death, zone-change, cutscene, duty-pop, Tell, and GM-chat rules), `SlashCommandParser`, `SlashCommandExecutor`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 20 standalone built-in nodes (including `core.transform`, `core.switch`, and `core.forEach`). |
 | `src/AetherFlow.Core/Diagnostics/` | `net10.0` | Bounded async `SessionLogFile` writer for dev diagnostics. |
 | `src/AetherFlow.Core/Storage/` | `net10.0` | Atomic `WorkflowRepository` (`IWorkflowResolver`, `Rename`, `Duplicate`, `ImportJson`, `ExportJson`, fail-open rolling 5-version backups under `.backups/<workflowId>/` with `ListBackups` / `RestoreBackup`, `Changed`), starter Levequest Turn-In template, and off-thread `ExecutionHistoryStore` (`ExecutionHistoryModels`, atomic `index.json` + `runs/<runId>.json`, retention/25 MiB cap pruning, corrupt-index recovery, zero-I/O `Volatile.Read` summaries). |
@@ -113,6 +113,22 @@ Server push events follow `{ "event": "<name>", "payload": ... }`:
 - `settings.changed` — Published whenever `IPluginSettingsStore.SettingsChanged` fires so plugin and browser settings stay live-synced.
 
 For details on the browser studio layout, wire rendering, and pure ES module split, see [docs/web-editor.md](web-editor.md).
+
+## In-Game Slash Command CLI (`/af` / `/aetherflow`)
+
+`/af` and `/aetherflow` commands parse deterministically through pure `SlashCommandParser` and dispatch off-thread via `SlashCommandExecutor` so neither workflow file I/O nor loopback socket binding ever blocks `ICommandManager` on the FFXIV main thread. Local feedback is queued to a lock-free `ConcurrentQueue` drained inside `FrameGuard` (`IChatGui.Print` / `IChatGui.PrintError`).
+
+| Command | Behavior |
+| :--- | :--- |
+| `/af` / `/af open` | Toggle or explicitly open the in-game Runner HUD. |
+| `/af run <id\|"name"> [k=v ...]` | Resolve workflow (exact ID, then exact Name), validate, coerce overrides, and start off-thread (`TriggerSource = "command"`). |
+| `/af toggle <id\|"name"> [k=v ...]` | Stop the workflow if it is currently active; start it if idle; refuse with active workflow name if a different workflow is running. |
+| `/af dryrun <id\|"name"> [k=v ...]` | Start workflow in safe Dry-Run simulation mode (`DryRun = true`, zero live UI clicks). |
+| `/af pause` / `/af resume` / `/af step` / `/af stop` | Direct non-blocking execution controls on `WorkflowRunner`. |
+| `/af mini` | Toggle the compact pinned Mini-HUD overlay. |
+| `/af list` | List saved workflow IDs, names, and node counts to local chat. |
+| `/af web` | Start `LocalWebBridge` off-thread (if stopped) and open Web Studio in the system browser. |
+| `/af help` | Print concise command summary to local chat. |
 
 ## Extensibility Roadmap (Post-MVP)
 
