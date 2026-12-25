@@ -1494,6 +1494,76 @@ textarea.input {
 .node-run-badge.running { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
 .node-run-badge.completed { color: var(--success); background: var(--success-soft); border-color: var(--success-border); }
 .node-run-badge.paused { color: var(--warning-text); background: var(--warning-soft); border-color: var(--warning-border); }
+
+/* Inline Canvas Validation Badges & Live Loop Progress */
+.node-card.has-val-error {
+  border-color: rgba(239, 68, 68, 0.72);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.22), var(--shadow-md);
+}
+.node-card.has-val-warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.18), var(--shadow-md);
+}
+.node-val-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.node-val-badge.is-error {
+  background: var(--danger-soft);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.45));
+  color: var(--danger-text);
+}
+.node-val-badge.is-error:hover {
+  filter: brightness(1.12);
+}
+.node-val-badge.is-warn {
+  background: var(--warning-soft);
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.45));
+  color: var(--warning-text);
+}
+.node-val-badge.is-warn:hover {
+  filter: brightness(1.12);
+}
+.node-loop-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2.5px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.18);
+  border: 1px solid rgba(139, 92, 246, 0.42);
+  color: #c4b5fd;
+  white-space: nowrap;
+}
+[data-theme="light"] .node-loop-badge {
+  background: rgba(124, 58, 237, 0.12);
+  border-color: rgba(124, 58, 237, 0.34);
+  color: #6d28d9;
+}
+.node-loop-progress {
+  height: 2px;
+  width: 100%;
+  background: rgba(139, 92, 246, 0.16);
+  overflow: hidden;
+}
+.node-loop-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #8b5cf6, #38bdf8);
+  transition: width 120ms ease-out;
+}
 .node-run-badge.faulted { color: var(--danger-text); background: var(--danger-soft); border-color: var(--danger-border); }
 .node-run-badge.skipped { color: var(--muted); background: var(--surface-elevated); border-color: var(--border-strong); border-style: dashed; }
 .btn-dry-run {

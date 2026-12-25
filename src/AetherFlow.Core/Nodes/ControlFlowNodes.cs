@@ -99,6 +99,7 @@ public sealed class WhileNodeHandler : INodeHandler
             return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
             {
                 ["iterations"] = WorkflowValue.FromInt(count),
+                ["maxIterations"] = WorkflowValue.FromInt(maxIter),
                 ["stoppedByCap"] = WorkflowValue.FromBool(true)
             });
         }
@@ -111,6 +112,7 @@ public sealed class WhileNodeHandler : INodeHandler
             return NodeResult.Next("exec.body", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
             {
                 ["iteration"] = WorkflowValue.FromInt(nextCount),
+                ["maxIterations"] = WorkflowValue.FromInt(maxIter),
                 ["passed"] = WorkflowValue.FromBool(true)
             });
         }
@@ -119,6 +121,7 @@ public sealed class WhileNodeHandler : INodeHandler
         return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
             ["iterations"] = WorkflowValue.FromInt(count),
+            ["maxIterations"] = WorkflowValue.FromInt(maxIter),
             ["stoppedByCap"] = WorkflowValue.FromBool(false)
         });
     }
@@ -159,6 +162,7 @@ public sealed class ForNodeHandler : INodeHandler
         if (step <= 0)
             return NodeResult.Fault("INVALID_STEP", "For loop 'step' must be greater than 0.");
 
+        var totalIterations = to > from ? ((to - from - 1) / step) + 1 : 0L;
         var iteration = ctx.GetLoopCount(ctx.Node.Id);
         var current = from + (iteration * step);
         if (current < to)
@@ -170,14 +174,16 @@ public sealed class ForNodeHandler : INodeHandler
             return NodeResult.Next("exec.body", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
             {
                 ["index"] = WorkflowValue.FromInt(current),
-                ["iteration"] = WorkflowValue.FromInt(iteration + 1)
+                ["iteration"] = WorkflowValue.FromInt(iteration + 1),
+                ["totalIterations"] = WorkflowValue.FromInt(totalIterations)
             });
         }
 
         ctx.ResetLoopCount(ctx.Node.Id);
         return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
-            ["iterations"] = WorkflowValue.FromInt(iteration)
+            ["iterations"] = WorkflowValue.FromInt(iteration),
+            ["totalIterations"] = WorkflowValue.FromInt(totalIterations)
         });
     }
 }

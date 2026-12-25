@@ -255,6 +255,29 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsInlineValidationBadgesAndLiveLoopProgress()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains("export function indexValidationIssuesByNode(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function formatLoopProgress(", storeJs, StringComparison.Ordinal);
+
+        Assert.Contains("patchCanvasValidationBadges(", appJs, StringComparison.Ordinal);
+        Assert.Contains("indexValidationIssuesByNode(", appJs, StringComparison.Ordinal);
+        Assert.Contains("formatLoopProgress(", appJs, StringComparison.Ordinal);
+        Assert.Contains("node-val-badge", appJs, StringComparison.Ordinal);
+        Assert.Contains("node-loop-badge", appJs, StringComparison.Ordinal);
+        Assert.Contains("node-loop-progress", appJs, StringComparison.Ordinal);
+
+        Assert.Contains(".node-val-badge.is-error", css, StringComparison.Ordinal);
+        Assert.Contains(".node-val-badge.is-warn", css, StringComparison.Ordinal);
+        Assert.Contains(".node-loop-badge", css, StringComparison.Ordinal);
+        Assert.Contains(".node-loop-progress", css, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WebStudio_SupportsInlineWireInsertPillAndQuickNodePicker()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));

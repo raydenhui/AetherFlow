@@ -180,6 +180,21 @@ public sealed partial class RunnerHudWindow
                 ImGui.TextWrapped($"Call Stack ({callStack.Count}): {chain}");
             }
 
+            if (TryFindActiveLoopProgress(snap, selected, out var loopLabel, out var loopCurrent, out var loopTotal))
+            {
+                ImGui.Spacing();
+                if (loopTotal > 0)
+                {
+                    var pct = Math.Clamp((float)loopCurrent / loopTotal, 0f, 1f);
+                    ImGui.TextColored(UiTheme.BranchPurpleColor, $"Loop: {loopLabel} — Iter {loopCurrent} / {loopTotal}");
+                    ImGui.ProgressBar(pct, new Vector2(-1f, 6f), string.Empty);
+                }
+                else
+                {
+                    ImGui.TextColored(UiTheme.BranchPurpleColor, $"Loop: {loopLabel} — Iter {loopCurrent}");
+                }
+            }
+
             if (!string.IsNullOrEmpty(snap.StatusReason))
                 ImGui.TextWrapped($"Detail: {snap.StatusReason}");
 
@@ -190,6 +205,88 @@ public sealed partial class RunnerHudWindow
                     ImGui.TextColored(UiTheme.ErrorColor, $"• {err}");
             }
         }, FontAwesomeIcon.InfoCircle);
+    }
+
+    private static bool TryFindActiveLoopProgress(
+        RunSnapshot snap,
+        WorkflowGraph? workflow,
+        out string label,
+        out int current,
+        out int total)
+    {
+        label = string.Empty;
+        current = 0;
+        total = 0;
+
+        if (snap.NodePins.Count == 0)
+            return false;
+
+        string? bestNodeId = null;
+        int bestCurrent = 0;
+        int bestTotal = 0;
+        var bestScore = -1;
+
+        foreach (var (nodeId, pin) in snap.NodePins)
+        {
+            if (pin.Outputs is null || pin.Outputs.Count == 0)
+                continue;
+
+            var hasIter = TryReadPinInt(pin.Outputs, "iteration", out var cur) && cur >= 0;
+            if (!hasIter)
+                hasIter = TryReadPinInt(pin.Outputs, "iterations", out cur) && cur >= 0;
+            if (!hasIter)
+                continue;
+
+            var hasTotal = TryReadPinInt(pin.Outputs, "totalIterations", out var tot);
+            if (!hasTotal)
+                hasTotal = TryReadPinInt(pin.Outputs, "maxIterations", out tot);
+            if (!hasTotal)
+                continue;
+
+            var score = 0;
+            if (string.Equals(nodeId, snap.ActiveNodeId, StringComparison.Ordinal))
+                score += 100;
+            if (string.Equals(pin.Status, "running", StringComparison.OrdinalIgnoreCase))
+                score += 50;
+            else if (pin.Outputs.ContainsKey("iteration"))
+                score += 20;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestNodeId = nodeId;
+                bestCurrent = cur;
+                bestTotal = tot > 0 ? tot : 0;
+            }
+        }
+
+        if (bestNodeId is null)
+            return false;
+
+        var node = workflow?.Nodes.FirstOrDefault(n => string.Equals(n.Id, bestNodeId, StringComparison.Ordinal));
+        label = !string.IsNullOrWhiteSpace(node?.Label) ? node.Label : bestNodeId;
+        current = bestCurrent;
+        total = bestTotal;
+        return true;
+    }
+
+    private static bool TryReadPinInt(IReadOnlyDictionary<string, WorkflowValue> outputs, string key, out int value)
+    {
+        value = 0;
+        if (!outputs.TryGetValue(key, out var raw))
+            return false;
+
+        if (raw.Kind == WorkflowValueKind.Int)
+        {
+            value = (int)Math.Clamp(raw.IntValue, int.MinValue, int.MaxValue);
+            return true;
+        }
+        if (raw.Kind == WorkflowValueKind.Double && !double.IsNaN(raw.DoubleValue) && !double.IsInfinity(raw.DoubleValue))
+        {
+            value = (int)Math.Clamp(raw.DoubleValue, int.MinValue, int.MaxValue);
+            return true;
+        }
+        return false;
     }
 
     private void DrawGameStateSection()

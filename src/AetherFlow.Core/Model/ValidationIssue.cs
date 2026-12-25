@@ -11,4 +11,5 @@ public sealed record ValidationIssue(
     string Code,
     string Message,
     string? NodeId = null,
-    string? EdgeId = null);
+    string? EdgeId = null,
+    string? ParamKey = null);
