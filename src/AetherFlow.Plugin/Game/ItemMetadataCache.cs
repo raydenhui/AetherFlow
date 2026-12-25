@@ -95,6 +95,28 @@ public sealed class ItemMetadataCache
     public string GetItemName(uint rawItemId) => ResolveItem(rawItemId).Name;
 
     /// <summary>
+    /// Lock-free cache-only lookup safe for ImGui Draw() (never touches Lumina Excel sheets).
+    /// Triggers background catalog warmup when not yet ready.
+    /// </summary>
+    public bool TryGetCachedItemName(uint rawItemId, out string name)
+    {
+        name = string.Empty;
+        var id = WorkflowItemExtractor.NormalizeItemId(rawItemId);
+        if (id == 0)
+            return false;
+
+        if (_byId.TryGetValue(id, out var entry))
+        {
+            name = entry.Name;
+            return true;
+        }
+
+        if (Volatile.Read(ref _catalog) is null)
+            WarmCatalogAsync();
+        return false;
+    }
+
+    /// <summary>
     /// Resolves localized title and class level for a Lumina Leve row ID off-thread.
     /// </summary>
     public LeveMetadata ResolveLeve(uint leveId)

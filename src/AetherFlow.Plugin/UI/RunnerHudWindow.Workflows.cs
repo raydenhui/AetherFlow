@@ -643,6 +643,7 @@ public sealed partial class RunnerHudWindow
         DrawAddNodePopup();
         DrawAddNextNodePopup();
         DrawExprHelperPopup();
+        DrawLivePickerPopups();
 
         var flowOrder = GetCachedFlowOrder(wf);
         var avail = ImGui.GetContentRegionAvail();
@@ -1464,6 +1465,10 @@ public sealed partial class RunnerHudWindow
                 if (UiTheme.DrawAccentButton("Capture Open Addons###pickAddons"))
                     CaptureOpenAddonsIntoNodeAsync(node.Id, p.Key);
             }
+            else
+            {
+                DrawLivePickerButtons(node, p);
+            }
 
             if (p.AllowExpression || p.FieldType == ParameterFieldType.Expression)
             {
@@ -1488,6 +1493,8 @@ public sealed partial class RunnerHudWindow
                 SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
                     _editingWorkflow!, node.Id, p.Key, WorkflowGraphEditor.ParseParameterInput(str, p.FieldType)));
             }
+
+            DrawLivePickerValueHint(p, str);
 
             if (p.AllowExpression && wf.Variables.Count > 0)
             {
