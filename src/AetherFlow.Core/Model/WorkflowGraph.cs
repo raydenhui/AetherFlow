@@ -22,6 +22,7 @@ public sealed record WorkflowNode
     public NodePosition Position { get; init; } = new(0, 0);
     public Dictionary<string, WorkflowValue> Config { get; init; } = new(StringComparer.Ordinal);
     public NodeResilienceConfig Resilience { get; init; } = new();
+    public NodeCompletionConfig? Completion { get; init; }
 }
 
 public sealed record WorkflowEdge
