@@ -344,6 +344,43 @@ public sealed class SlashCommandParserTests
 
             await toggleStart.RunTask!.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(RunStatus.Aborted, runner.LatestSnapshot.Status);
+
+            // 5. /af dryrun executes game.* nodes via DryRunGameGateway with zero live actuation
+            var wfDry = new WorkflowGraph
+            {
+                Id = "wf-dry-cli",
+                Name = "Dry CLI Routine",
+                Nodes =
+                [
+                    new WorkflowNode { Id = "n_start", Type = "core.start" },
+                    new WorkflowNode
+                    {
+                        Id = "n_interact",
+                        Type = "game.interactNpc",
+                        Config = new Dictionary<string, WorkflowValue>
+                        {
+                            ["dataId"] = WorkflowValue.FromInt(1037282),
+                            ["settleMs"] = WorkflowValue.FromInt(0)
+                        }
+                    }
+                ],
+                Edges =
+                [
+                    new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_interact", ToPort = "exec.in" }
+                ]
+            };
+            repo.Save(wfDry);
+
+            var dryRes = SlashCommandExecutor.ExecuteBackgroundCommand(
+                SlashCommandParser.Parse("dryrun \"Dry CLI Routine\""), runner, repo, registry);
+            Assert.True(dryRes.StartedWorkflow);
+            Assert.Contains(dryRes.Messages, static m => !m.IsError && m.Message.Contains("Dry-Run"));
+
+            await dryRes.RunTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+            Assert.True(runner.LatestSnapshot.IsDryRun);
+            Assert.Equal(0, gw.InteractCalls);
+            Assert.Equal("command", runner.RecentRuns.Last().TriggerSource);
         }
         finally
         {

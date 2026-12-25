@@ -157,10 +157,11 @@ public static class SlashCommandExecutor
         WorkflowGraph wf,
         IReadOnlyDictionary<string, WorkflowValue>? overrides,
         bool isDryRun)
-    {
-        if (isDryRun)
-            throw new InvalidOperationException("Dry-Run requires RunStartOptions support on WorkflowRunner.");
-
-        return runner.StartAsync(wf, overrides, startPaused: false, triggerSource: "command");
-    }
+        => runner.StartAsync(
+            wf,
+            new RunStartOptions(
+                StartPaused: false,
+                DryRun: isDryRun,
+                TriggerSource: "command"),
+            overrides);
 }
