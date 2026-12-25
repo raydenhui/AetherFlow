@@ -43,6 +43,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly MiniHudWindow _miniHudWindow;
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
+    private readonly ConcurrentQueue<SlashCommandFeedback> _pendingChatFeedback = new();
     private long _lastGameStatusPushTimestamp;
 
     public Plugin()
@@ -129,7 +130,7 @@ public sealed class Plugin : IDalamudPlugin
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af mini, /af stop, /af web, /af dryrun [id]"
+            HelpMessage = SlashCommandParser.CommandHelpSummary
         };
         CommandManager.AddHandler(PrimaryCommand, cmdInfo);
         CommandManager.AddHandler(AliasCommand, cmdInfo);
@@ -146,6 +147,10 @@ public sealed class Plugin : IDalamudPlugin
         // Strictly bounded (< 0.5ms): publishes lock-free GameStateSnapshot and drains <= 2 micro-ops.
         var snapshot = _gateway.TickMainThread();
         _supervisor.Check(snapshot);
+
+        // Drain local-only chat feedback queued by off-thread slash command handlers.
+        for (var i = 0; i < 8 && _pendingChatFeedback.TryDequeue(out var msg); i++)
+            PrintLocalChat(msg.IsError, msg.Message);
 
         // Push lightweight game status to any connected Web Editor at 2 Hz
         var now = Stopwatch.GetTimestamp();
@@ -169,56 +174,133 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnCommand(string command, string args)
     {
-        var raw = args.Trim();
-        var trimmed = raw.ToLowerInvariant();
-        if (trimmed == "stop")
+        var parsed = SlashCommandParser.Parse(args);
+        switch (parsed.Kind)
         {
-            _runner.Stop("Stopped via /af stop");
-            return;
-        }
+            case SlashCommandKind.ToggleHud:
+                ToggleHud();
+                return;
 
-        if (trimmed == "mini")
-        {
-            _miniHudWindow.ToggleManual();
-            return;
-        }
+            case SlashCommandKind.OpenHud:
+                OpenFullHud();
+                return;
 
-        if (trimmed == "dryrun" || trimmed.StartsWith("dryrun ", StringComparison.Ordinal))
-        {
-            var requestedId = raw.Length > 6 ? raw[6..].Trim() : _config.SelectedWorkflowId;
-            _ = Task.Run(() =>
-            {
-                try
+            case SlashCommandKind.ToggleMiniHud:
+                _miniHudWindow.ToggleManual();
+                return;
+
+            case SlashCommandKind.Pause:
+                if (_runner.LatestSnapshot.Status == RunStatus.Running)
                 {
-                    var wf = !string.IsNullOrWhiteSpace(requestedId)
-                        ? _repository.Get(requestedId)
-                        : _repository.ListAll().FirstOrDefault();
-                    if (wf is null)
+                    _runner.Pause("Paused via /af pause");
+                    PrintLocalChat(isError: false, "Paused active workflow.");
+                }
+                else
+                {
+                    PrintLocalChat(isError: false, "No running workflow to pause.");
+                }
+                return;
+
+            case SlashCommandKind.Resume:
+                if (_runner.LatestSnapshot.Status == RunStatus.Paused)
+                {
+                    _runner.Resume();
+                    PrintLocalChat(isError: false, "Resumed paused workflow.");
+                }
+                else
+                {
+                    PrintLocalChat(isError: false, "No paused workflow to resume.");
+                }
+                return;
+
+            case SlashCommandKind.Step:
+                if (_runner.LatestSnapshot.Status is RunStatus.Running or RunStatus.Paused)
+                {
+                    _runner.StepOver();
+                    PrintLocalChat(isError: false, "Stepping active workflow by one node.");
+                }
+                else
+                {
+                    PrintLocalChat(isError: false, "No active workflow to step.");
+                }
+                return;
+
+            case SlashCommandKind.Stop:
+                if (_runner.LatestSnapshot.Status is RunStatus.Running or RunStatus.Paused)
+                {
+                    _runner.Stop("Stopped via /af stop");
+                    PrintLocalChat(isError: false, "Stopping active workflow.");
+                }
+                else
+                {
+                    PrintLocalChat(isError: false, "No active workflow running.");
+                }
+                return;
+
+            case SlashCommandKind.Help:
+                foreach (var line in SlashCommandParser.HelpLines)
+                    PrintLocalChat(isError: false, line);
+                return;
+
+            case SlashCommandKind.Invalid:
+                PrintLocalChat(isError: true, parsed.ErrorMessage ?? "Invalid /af command. Use /af help.");
+                return;
+
+            case SlashCommandKind.OpenWebStudio:
+                var configuredPort = _config.WebServerPort;
+                _ = Task.Run(() =>
+                {
+                    try
                     {
-                        _log.Warning($"Dry-run workflow '{requestedId ?? "(none)"}' was not found.", "Command");
-                        return;
+                        if (!_webBridge.IsRunning)
+                            _webBridge.Start(configuredPort);
+
+                        var url = _webBridge.EditorUrl;
+                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        _pendingChatFeedback.Enqueue(new SlashCommandFeedback(false, $"Opened Web Studio at http://127.0.0.1:{_webBridge.BoundPort}."));
                     }
-                    _webBridge.WatchWorkflow(wf);
-                    _ = _runner.StartAsync(wf, new RunStartOptions(DryRun: true, TriggerSource: "dry-run"));
-                }
-                catch (Exception ex)
+                    catch (Exception ex)
+                    {
+                        _log.Warning(ex, "Could not launch Web Studio via /af web.", "Command");
+                        _pendingChatFeedback.Enqueue(new SlashCommandFeedback(true, $"Failed to open Web Studio: {ex.Message}"));
+                    }
+                });
+                return;
+
+            case SlashCommandKind.ListWorkflows:
+            case SlashCommandKind.Run:
+            case SlashCommandKind.Toggle:
+            case SlashCommandKind.DryRun:
+                _ = Task.Run(() =>
                 {
-                    _log.Warning(ex, "Failed to start dry-run workflow via /af dryrun.", "Command");
-                }
-            });
-            return;
-        }
+                    try
+                    {
+                        var result = SlashCommandExecutor.ExecuteBackgroundCommand(
+                            parsed,
+                            _runner,
+                            _repository,
+                            _registry,
+                            onWorkflowWatched: wf => _ = _webBridge.WatchWorkflow(wf));
 
-        if (trimmed == "web")
-        {
-            if (!_webBridge.IsRunning)
-                _webBridge.Start(_config.WebServerPort);
-            try { Process.Start(new ProcessStartInfo(_webBridge.EditorUrl) { UseShellExecute = true }); }
-            catch (Exception ex) { _log.Warning(ex, "Could not launch browser.", "Command"); }
-            return;
+                        foreach (var msg in result.Messages)
+                            _pendingChatFeedback.Enqueue(msg);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.Warning(ex, $"Command '{parsed.Kind}' failed.", "Command");
+                        _pendingChatFeedback.Enqueue(new SlashCommandFeedback(true, $"Command failed: {ex.Message}"));
+                    }
+                });
+                return;
         }
+    }
 
-        ToggleHud();
+    private static void PrintLocalChat(bool isError, string message)
+    {
+        if (isError)
+            ChatGui.PrintError(message, "AetherFlow");
+        else
+            ChatGui.Print(message, "AetherFlow");
     }
 
     private (byte[] Bytes, string ContentType)? ResolveWebAsset(string path)
