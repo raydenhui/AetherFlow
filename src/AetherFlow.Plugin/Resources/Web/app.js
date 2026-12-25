@@ -6003,6 +6003,11 @@ function openImportDialog() {
 
 function openVariableDialog(existingKey = null) {
   const existing = existingKey && store.workflow ? store.workflow.variables[existingKey] : null;
+  const formattedDefault = existing
+    ? (existing.type === 'json' && typeof existing.default === 'object' && existing.default !== null
+      ? JSON.stringify(existing.default)
+      : String(existing.default ?? ''))
+    : '';
   openDialog({
     title: existing ? `Edit Variable "${existingKey}"` : 'Add Workflow Variable',
     confirmLabel: existing ? 'Save Variable' : 'Add Variable',
@@ -6014,18 +6019,31 @@ function openVariableDialog(existingKey = null) {
           <option value="int" ${(existing && existing.type === 'int') ? 'selected' : ''}>int</option>
           <option value="float" ${(existing && existing.type === 'float') ? 'selected' : ''}>float</option>
           <option value="bool" ${(existing && existing.type === 'bool') ? 'selected' : ''}>bool</option>
+          <option value="json" ${(existing && existing.type === 'json') ? 'selected' : ''}>json (object / array)</option>
         </select></div>
-      <div><label class="field-label" style="display:block;margin-bottom:5px;">Default Value</label><input id="d-vdef" class="input" value="${escapeHtml(existing ? String(existing.default ?? '') : '')}" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Default Value</label><input id="d-vdef" class="input mono" value="${escapeHtml(formattedDefault)}" placeholder="e.g. {} or [] for json" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">HUD Label</label><input id="d-vlabel" class="input" value="${escapeHtml(existing ? (existing.label || existingKey) : '')}" placeholder="Optional display label" /></div>
       <label class="switch-row"><span>Expose in Runner HUD</span><span class="switch"><input id="d-vexp" type="checkbox" ${(!existing || existing.exposed) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
     `,
     onSubmit: (root) => {
       const name = root.querySelector('#d-vname').value.trim();
       const type = root.querySelector('#d-vtype').value;
-      const defVal = root.querySelector('#d-vdef').value;
+      let defVal = root.querySelector('#d-vdef').value;
       const label = root.querySelector('#d-vlabel').value.trim();
       const exposed = root.querySelector('#d-vexp').checked;
       if (!name) throw new Error('Variable name is required.');
+      if (type === 'json') {
+        const trimmed = defVal.trim();
+        if (trimmed === '') {
+          defVal = {};
+        } else {
+          try {
+            defVal = JSON.parse(trimmed);
+          } catch (err) {
+            throw new Error(`Invalid JSON default: ${err.message}`);
+          }
+        }
+      }
       if (existing) {
         if (name !== existingKey && !store.renameVariable(existingKey, name)) throw new Error(`Variable "${name}" already exists.`);
         store.updateVariable(name, { type, default: defVal, exposed, label: label || name });

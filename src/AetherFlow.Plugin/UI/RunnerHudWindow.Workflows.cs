@@ -1686,7 +1686,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(84f);
             if (ImGui.BeginCombo("###nvType", _newVarType))
             {
-                foreach (var t in new[] { "string", "int", "float", "bool" })
+                foreach (var t in new[] { "string", "int", "float", "bool", "json" })
                 {
                     if (ImGui.Selectable(t, _newVarType == t)) _newVarType = t;
                 }
@@ -1756,7 +1756,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.SetNextItemWidth(-1f);
                 if (ImGui.BeginCombo("###vtype", def.Type))
                 {
-                    foreach (var t in new[] { "string", "int", "float", "bool" })
+                    foreach (var t in new[] { "string", "int", "float", "bool", "json" })
                     {
                         if (ImGui.Selectable(t, def.Type == t))
                         {

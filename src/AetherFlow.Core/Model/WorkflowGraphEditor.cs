@@ -40,12 +40,13 @@ public static partial class WorkflowGraphEditor
 {
     private static readonly HashSet<string> OutputOnlyPorts = new(StringComparer.Ordinal)
     {
-        "exec.out", "exec.true", "exec.false", "exec.body", "exec.done", "exec.error"
+        "exec.out", "exec.true", "exec.false", "exec.body", "exec.done", "exec.error",
+        "exec.case1", "exec.case2", "exec.case3", "exec.case4", "exec.default"
     };
 
     private static readonly HashSet<string> ValidVarTypes = new(StringComparer.Ordinal)
     {
-        "string", "int", "float", "bool"
+        "string", "int", "float", "bool", "json"
     };
 
     private static readonly HashSet<string> ValidRoutings = new(StringComparer.OrdinalIgnoreCase)
@@ -675,6 +676,11 @@ public static partial class WorkflowGraphEditor
                 : WorkflowValue.FromDouble(0),
             "bool" => WorkflowValue.FromBool(
                 string.Equals(text, "true", StringComparison.OrdinalIgnoreCase) || text == "1"),
+            "json" => string.IsNullOrWhiteSpace(text)
+                ? WorkflowValue.FromJson("{}")
+                : (WorkflowValue.TryParseJsonStrict(text, out var parsedJson, out _)
+                    ? parsedJson
+                    : WorkflowValue.FromJson(text)),
             _ => WorkflowValue.FromString(raw ?? string.Empty)
         };
     }

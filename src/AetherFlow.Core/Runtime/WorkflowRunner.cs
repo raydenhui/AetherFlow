@@ -443,6 +443,7 @@ public sealed class WorkflowRunner : IDisposable
                     }
 
                     parent.NodeOutputs[callNodeId] = callOutputs;
+                    parent.LastNodeOutputs = callOutputs;
                     var callElapsed = Math.Round(_time.GetElapsedTime(finishedFrame.StartedTimestamp).TotalMilliseconds, 1);
                     if (parent.Depth == 0)
                         nodePins[callNodeId] = new NodePinSnapshot(callNodeId, "completed", callElapsed, callOutputs);
@@ -521,7 +522,24 @@ public sealed class WorkflowRunner : IDisposable
                 var nodeStartTs = _time.GetTimestamp();
                 var result = await ExecuteWithResilienceAsync(
                     handler,
-                    new NodeExecutionContext(currentNode, _game, _expressions, _time, frame.Variables, frame.NodeOutputs, frame.LoopCounters, LogForRun),
+                    new NodeExecutionContext(
+                        currentNode,
+                        _game,
+                        _expressions,
+                        _time,
+                        frame.Variables,
+                        frame.NodeOutputs,
+                        frame.LoopCounters,
+                        LogForRun,
+                        frame.LoopState,
+                        frame.LastNodeOutputs,
+                        frame.CurrentItem,
+                        frame.CurrentIndex,
+                        (item, idx) =>
+                        {
+                            frame.CurrentItem = item;
+                            frame.CurrentIndex = idx;
+                        }),
                     currentNode.Resilience,
                     LogForRun,
                     ct).ConfigureAwait(false);
@@ -562,6 +580,7 @@ public sealed class WorkflowRunner : IDisposable
 
                 var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>();
                 frame.NodeOutputs[currentNode.Id] = outputs;
+                frame.LastNodeOutputs = outputs;
 
                 // Handle sub-workflow frame push
                 if (result.Kind == NodeOutcomeKind.Next && result.SubWorkflowCall is { } subCall)

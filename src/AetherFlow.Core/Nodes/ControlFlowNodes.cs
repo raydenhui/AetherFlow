@@ -1,3 +1,5 @@
+using System.Text.Json;
+using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 
@@ -253,5 +255,286 @@ public sealed class WaitUntilNodeHandler : INodeHandler
 
             await Task.Delay(TimeSpan.FromMilliseconds(pollMs), ctx.Time, ct).ConfigureAwait(false);
         }
+    }
+}
+
+public sealed class SwitchNodeHandler : INodeHandler
+{
+    public string TypeId => "core.switch";
+
+    public NodeDefinition Definition { get; } = new(
+        TypeId: "core.switch",
+        DisplayName: "Switch / Multi-Branch",
+        Category: "Control Flow",
+        Description: "Routes execution to one of up to 4 cases by matching a value or evaluating boolean rules.",
+        AccentColor: "#3b82f6",
+        ExecInputs: [new PortDefinition("exec.in", "In")],
+        ExecOutputs:
+        [
+            new PortDefinition("exec.case1", "Case 1"),
+            new PortDefinition("exec.case2", "Case 2"),
+            new PortDefinition("exec.case3", "Case 3"),
+            new PortDefinition("exec.case4", "Case 4"),
+            new PortDefinition("exec.default", "Default"),
+            new PortDefinition("exec.error", "OnError")
+        ],
+        Parameters:
+        [
+            new ParameterDefinition(
+                "mode",
+                "Match Mode",
+                ParameterFieldType.Select,
+                WorkflowValue.FromString("value"),
+                false,
+                "Match a single valueExpression against cases, or evaluate independent boolean rules.",
+                [
+                    new("value", "Match Value"),
+                    new("rules", "Boolean Rules")
+                ]),
+            new ParameterDefinition(
+                "valueExpression",
+                "Value Expression",
+                ParameterFieldType.Expression,
+                WorkflowValue.FromString("vars.state"),
+                true,
+                "Expression whose result is compared against Case 1..4.",
+                VisibleWhen: new ParameterCondition("mode", ["value"])),
+            new ParameterDefinition(
+                "caseCount",
+                "Active Cases",
+                ParameterFieldType.Select,
+                WorkflowValue.FromString("2"),
+                false,
+                "Number of active cases to evaluate (2–4).",
+                [
+                    new("2", "2 Cases"),
+                    new("3", "3 Cases"),
+                    new("4", "4 Cases")
+                ]),
+            new ParameterDefinition("case1", "Case 1", ParameterFieldType.Expression, WorkflowValue.FromString(string.Empty), true, "Expected value (value mode) or boolean expression (rules mode)."),
+            new ParameterDefinition("case2", "Case 2", ParameterFieldType.Expression, WorkflowValue.FromString(string.Empty), true, "Expected value (value mode) or boolean expression (rules mode)."),
+            new ParameterDefinition("case3", "Case 3", ParameterFieldType.Expression, WorkflowValue.FromString(string.Empty), true, "Expected value (value mode) or boolean expression (rules mode).",
+                VisibleWhen: new ParameterCondition("caseCount", ["3", "4"])),
+            new ParameterDefinition("case4", "Case 4", ParameterFieldType.Expression, WorkflowValue.FromString(string.Empty), true, "Expected value (value mode) or boolean expression (rules mode).",
+                VisibleWhen: new ParameterCondition("caseCount", ["4"]))
+        ]);
+
+    public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
+    {
+        var mode = (await ctx.GetStringParamAsync("mode", "value", ct).ConfigureAwait(false)).Trim();
+        var rawCount = await ctx.GetIntParamAsync("caseCount", 2, ct).ConfigureAwait(false);
+        var caseCount = (int)Math.Clamp(rawCount, 2, 4);
+        var exprCtx = ctx.CreateExpressionContext();
+
+        if (string.Equals(mode, "value", StringComparison.OrdinalIgnoreCase))
+        {
+            var valExpr = ctx.Node.Config.TryGetValue("valueExpression", out var rawValExpr) ? rawValExpr.AsString() : "null";
+            var targetVal = await ctx.Expressions.EvaluateAsync(valExpr, exprCtx, ct).ConfigureAwait(false);
+
+            for (var i = 1; i <= caseCount; i++)
+            {
+                var key = $"case{i}";
+                if (!ctx.Node.Config.TryGetValue(key, out var rawCase) || string.IsNullOrWhiteSpace(rawCase.AsString()))
+                    continue;
+
+                var caseVal = await EvaluateSwitchCaseAsync(ctx.Expressions, rawCase, exprCtx, ct).ConfigureAwait(false);
+                if (ExpressionDataHelpers.ValuesEqual(targetVal, caseVal))
+                {
+                    return NodeResult.Next($"exec.case{i}", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["matchedCase"] = WorkflowValue.FromInt(i),
+                        ["matchedValue"] = targetVal
+                    });
+                }
+            }
+
+            return NodeResult.Next("exec.default", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+            {
+                ["matchedCase"] = WorkflowValue.FromInt(0),
+                ["matchedValue"] = targetVal
+            });
+        }
+
+        if (string.Equals(mode, "rules", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var i = 1; i <= caseCount; i++)
+            {
+                var key = $"case{i}";
+                if (!ctx.Node.Config.TryGetValue(key, out var rawRule) || string.IsNullOrWhiteSpace(rawRule.AsString()))
+                    continue;
+
+                var ruleVal = await ctx.Expressions.EvaluateAsync(rawRule.AsString(), exprCtx, ct).ConfigureAwait(false);
+                if (ruleVal.AsBool())
+                {
+                    return NodeResult.Next($"exec.case{i}", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["matchedCase"] = WorkflowValue.FromInt(i),
+                        ["matchedValue"] = WorkflowValue.FromBool(true)
+                    });
+                }
+            }
+
+            return NodeResult.Next("exec.default", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+            {
+                ["matchedCase"] = WorkflowValue.FromInt(0),
+                ["matchedValue"] = WorkflowValue.FromBool(false)
+            });
+        }
+
+        return NodeResult.Fault("INVALID_SWITCH_MODE", $"Unsupported switch mode '{mode}'. Use 'value' or 'rules'.");
+    }
+
+    private static ValueTask<WorkflowValue> EvaluateSwitchCaseAsync(
+        ExpressionEvaluator evaluator,
+        WorkflowValue rawCase,
+        ExpressionContext exprCtx,
+        CancellationToken ct)
+    {
+        if (rawCase.Kind != WorkflowValueKind.String)
+            return ValueTask.FromResult(rawCase);
+
+        var text = rawCase.StringValue ?? string.Empty;
+        if (text.Contains("{{", StringComparison.Ordinal))
+            return evaluator.ResolveValueAsync(rawCase, exprCtx, ct);
+
+        return evaluator.EvaluateAsync(text, exprCtx, ct);
+    }
+}
+
+public sealed class ForEachNodeHandler : INodeHandler
+{
+    public const int DefaultMaxIterations = 200;
+    public const int HardMaxIterations = 10_000;
+
+    private sealed class ForEachLoopState(WorkflowValue[] items)
+    {
+        public WorkflowValue[] Items { get; } = items;
+        public int Iteration { get; set; }
+    }
+
+    public string TypeId => "core.forEach";
+
+    public NodeDefinition Definition { get; } = new(
+        TypeId: "core.forEach",
+        DisplayName: "For Each / Split In Batches",
+        Category: "Control Flow",
+        Description: "Iterates a snapshotted JSON array item-by-item or in fixed-size batches, setting item/index variables and $item/$index.",
+        AccentColor: "#8b5cf6",
+        ExecInputs: [new PortDefinition("exec.in", "In")],
+        ExecOutputs:
+        [
+            new PortDefinition("exec.body", "Body"),
+            new PortDefinition("exec.done", "Done"),
+            new PortDefinition("exec.error", "OnError")
+        ],
+        Parameters:
+        [
+            new ParameterDefinition("itemsExpression", "Items Expression", ParameterFieldType.Expression, WorkflowValue.FromString("vars.items"), true, "Expression evaluating to a JSON array (snapshotted on iteration 0)."),
+            new ParameterDefinition("batchSize", "Batch Size", ParameterFieldType.Int, WorkflowValue.FromInt(1), true, "Items per iteration (1–1000). Batch > 1 passes a JSON array slice."),
+            new ParameterDefinition("itemVar", "Item Variable", ParameterFieldType.String, WorkflowValue.FromString("item"), false, "Variable receiving the current item (or batch array)."),
+            new ParameterDefinition("indexVar", "Index Variable", ParameterFieldType.String, WorkflowValue.FromString("index"), false, "Variable receiving the 0-based iteration index."),
+            new ParameterDefinition("maxIterations", "Max Iterations", ParameterFieldType.Int, WorkflowValue.FromInt(DefaultMaxIterations), true, "Safety cap on loop iterations (1–10000).")
+        ]);
+
+    public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
+    {
+        var batchSize = (int)Math.Clamp(await ctx.GetIntParamAsync("batchSize", 1, ct).ConfigureAwait(false), 1, 1000);
+        var itemVar = (await ctx.GetStringParamAsync("itemVar", "item", ct).ConfigureAwait(false)).Trim();
+        var indexVar = (await ctx.GetStringParamAsync("indexVar", "index", ct).ConfigureAwait(false)).Trim();
+        var maxIterations = (int)Math.Clamp(await ctx.GetIntParamAsync("maxIterations", DefaultMaxIterations, ct).ConfigureAwait(false), 1, HardMaxIterations);
+
+        if (!ctx.TryGetLoopState<ForEachLoopState>(ctx.Node.Id, out var state) || state is null)
+        {
+            var itemsExpr = ctx.Node.Config.TryGetValue("itemsExpression", out var rawItems) ? rawItems.AsString() : "null";
+            var evaluated = await ctx.Expressions.EvaluateAsync(itemsExpr, ctx.CreateExpressionContext(), ct).ConfigureAwait(false);
+
+            if (evaluated.Kind == WorkflowValueKind.Null)
+            {
+                ctx.ClearCurrentItem();
+                return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                {
+                    ["iterations"] = WorkflowValue.FromInt(0),
+                    ["totalItems"] = WorkflowValue.FromInt(0)
+                });
+            }
+
+            if (!evaluated.TryGetJsonRoot(out var root) || root.ValueKind != JsonValueKind.Array)
+                return NodeResult.Fault("INVALID_ARRAY", "core.forEach 'itemsExpression' must evaluate to a JSON array or null.");
+
+            var len = root.GetArrayLength();
+            if (len == 0)
+            {
+                ctx.ClearCurrentItem();
+                return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                {
+                    ["iterations"] = WorkflowValue.FromInt(0),
+                    ["totalItems"] = WorkflowValue.FromInt(0)
+                });
+            }
+
+            var snapshot = new WorkflowValue[len];
+            for (var i = 0; i < len; i++)
+                snapshot[i] = WorkflowValue.FromJsonElement(root[i]);
+
+            state = new ForEachLoopState(snapshot);
+            ctx.SetLoopState(ctx.Node.Id, state);
+        }
+
+        var offset = state.Iteration * batchSize;
+        if (offset >= state.Items.Length)
+        {
+            var totalIterations = state.Iteration;
+            var totalItems = state.Items.Length;
+            ctx.ClearLoopState(ctx.Node.Id);
+            ctx.ClearCurrentItem();
+
+            return NodeResult.Next("exec.done", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+            {
+                ["iterations"] = WorkflowValue.FromInt(totalIterations),
+                ["totalItems"] = WorkflowValue.FromInt(totalItems)
+            });
+        }
+
+        if (state.Iteration >= maxIterations)
+        {
+            ctx.ClearLoopState(ctx.Node.Id);
+            ctx.ClearCurrentItem();
+            return NodeResult.Fault("MAX_ITERATIONS_EXCEEDED", $"core.forEach node '{ctx.Node.Id}' exceeded maxIterations ({maxIterations}).");
+        }
+
+        var currentIndex = state.Iteration;
+        WorkflowValue currentItem;
+        if (batchSize == 1)
+        {
+            currentItem = state.Items[offset];
+        }
+        else
+        {
+            var end = Math.Min(state.Items.Length, offset + batchSize);
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms))
+            {
+                writer.WriteStartArray();
+                for (var i = offset; i < end; i++)
+                    ExpressionDataHelpers.WriteWorkflowValue(writer, state.Items[i]);
+                writer.WriteEndArray();
+            }
+            currentItem = ExpressionDataHelpers.FromUtf8BufferStrict(ms);
+        }
+
+        state.Iteration++;
+
+        if (!string.IsNullOrWhiteSpace(itemVar))
+            ctx.SetVariable(itemVar, currentItem);
+        if (!string.IsNullOrWhiteSpace(indexVar))
+            ctx.SetVariable(indexVar, WorkflowValue.FromInt(currentIndex));
+        ctx.SetCurrentItem(currentItem, currentIndex);
+
+        return NodeResult.Next("exec.body", new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+        {
+            ["item"] = currentItem,
+            ["index"] = WorkflowValue.FromInt(currentIndex),
+            ["totalItems"] = WorkflowValue.FromInt(state.Items.Length)
+        });
     }
 }
