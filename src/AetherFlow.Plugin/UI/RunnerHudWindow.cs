@@ -3,6 +3,7 @@ using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
 using AetherFlow.Core.Web;
+using AetherFlow.Plugin.Game;
 using Action = System.Action;
 
 namespace AetherFlow.Plugin.UI;
@@ -41,6 +42,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly WorkflowRunner _runner;
     private readonly LocalWebBridge _webBridge;
     private readonly PluginSettingsBridge _settingsBridge;
+    private readonly ItemMetadataCache _itemMetadataCache;
     private readonly IUiBuilder _uiBuilder;
     private readonly FileDialogManager _fileDialog = new();
 
@@ -58,6 +60,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private NavSection _selectedSection = NavSection.Runner;
     private string _logLevelFilter = "ALL";
     private string _gameStateFilter = string.Empty;
+    private string _inventoryPinQuery = string.Empty;
 
     private int _refreshRunning;
     private int _refreshPending;
@@ -77,6 +80,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         WorkflowRunner runner,
         LocalWebBridge webBridge,
         PluginSettingsBridge settingsBridge,
+        ItemMetadataCache itemMetadataCache,
         IUiBuilder uiBuilder)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
@@ -87,6 +91,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _runner = runner;
         _webBridge = webBridge;
         _settingsBridge = settingsBridge;
+        _itemMetadataCache = itemMetadataCache;
         _uiBuilder = uiBuilder;
 
         Size = new Vector2(960f, 680f);
@@ -330,6 +335,15 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
                 Volatile.Write(ref _cachedWorkflows, result.Workflows);
                 Volatile.Write(ref _loadErrors, result.Errors);
 
+                // Seed auto-discovered watched inventory items from the selected workflow on initial load.
+                if (_loadedWorkflowId is null && result.Workflows.Count > 0)
+                {
+                    var selectedId = _config.SelectedWorkflowId;
+                    var initial = result.Workflows.FirstOrDefault(w => string.Equals(w.Id, selectedId, StringComparison.Ordinal))
+                                  ?? result.Workflows[0];
+                    _webBridge.WatchWorkflow(initial);
+                }
+
                 // Drain repo change events only after _cachedWorkflows is updated so the editor sees fresh state.
                 while (_pendingRepoEvents.TryDequeue(out var args))
                 {
@@ -354,12 +368,25 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         }
     }
 
+    private void WatchWorkflowAsync(WorkflowGraph? wf)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try { _webBridge.WatchWorkflow(wf); }
+            catch { /* Isolate background Lumina name resolution faults from UI. */ }
+        });
+    }
+
     private void SyncVariableInputs(WorkflowGraph wf)
     {
         _loadedWorkflowId = wf.Id;
         _variableInputs.Clear();
         foreach (var (k, v) in wf.Variables)
             _variableInputs[k] = v.Default.AsString();
+        WatchWorkflowAsync(wf);
     }
 
     private Dictionary<string, WorkflowValue> BuildVariableOverrides(WorkflowGraph wf)

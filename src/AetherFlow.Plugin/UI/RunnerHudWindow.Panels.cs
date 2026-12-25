@@ -336,24 +336,60 @@ public sealed partial class RunnerHudWindow
             }
 
             // 4. Inventory
-            var invTitleMatch = MatchesGameStateFilter(filter, "Inventory", "inventory");
+            var invTitleMatch = MatchesGameStateFilter(filter, "Inventory", "inventory", "watched");
             var showInvCount = invTitleMatch || MatchesGameStateFilter(filter, "Total / HQ Count", "inventory.count", "itemCount");
             var showInvNq = invTitleMatch || MatchesGameStateFilter(filter, "NQ Count", "inventory.nq");
             var showInvHq = invTitleMatch || MatchesGameStateFilter(filter, "HQ Count", "inventory.hq");
             var showInvHas = invTitleMatch || MatchesGameStateFilter(filter, "Has Quantity", "inventory.has");
-            if (!hasFilter || showInvCount || showInvNq || showInvHq || showInvHas)
+            var watchedItems = gs.WatchedItems;
+            var matchedWatched = watchedItems
+                .Where(item => !hasFilter || invTitleMatch || MatchesGameStateFilter(
+                    filter,
+                    item.Name,
+                    item.ItemId.ToString(),
+                    $"#{item.ItemId}",
+                    item.IsPinned ? "Pinned" : null,
+                    item.IsAutoDiscovered ? "Auto" : null))
+                .ToList();
+
+            if (!hasFilter || showInvCount || showInvNq || showInvHq || showInvHas || matchedWatched.Count > 0)
             {
                 anyGroupVisible = true;
-                if (DrawGameStateGroupHeader("Inventory###gsGrpInventory", defaultOpen: true, forceOpen: hasFilter))
+                var invHeader = watchedItems.Count > 0
+                    ? $"Inventory ({watchedItems.Count} watched)###gsGrpInventory"
+                    : "Inventory###gsGrpInventory";
+                if (DrawGameStateGroupHeader(invHeader, defaultOpen: true, forceOpen: hasFilter))
                 {
-                    if (BeginGameStateTable("###gsInvTable"))
+                    DrawWatchedInventoryPinBar(watchedItems);
+                    ImGui.Spacing();
+
+                    if (watchedItems.Count == 0)
                     {
-                        if (showInvCount) DrawGameStateRow("Total / HQ Count", "Micro-Dispatched", "inventory.count(itemId, true)", "itemCount(itemId, true)", wrapTemplate: false);
-                        if (showInvNq) DrawGameStateRow("NQ Count", "Micro-Dispatched", "inventory.nq(itemId)", wrapTemplate: false);
-                        if (showInvHq) DrawGameStateRow("HQ Count", "Micro-Dispatched", "inventory.hq(itemId)", wrapTemplate: false);
-                        if (showInvHas) DrawGameStateRow("Has Quantity", "Micro-Dispatched", "inventory.has(itemId, 1, false)", wrapTemplate: false);
-                        ImGui.EndTable();
+                        ImGui.TextDisabled("No watched items yet. Open or run a workflow, or pin an item above.");
                     }
+                    else if (matchedWatched.Count == 0)
+                    {
+                        ImGui.TextDisabled($"No watched items match \"{filter}\".");
+                    }
+                    else
+                    {
+                        DrawWatchedInventoryTable(matchedWatched);
+                    }
+
+                    if (showInvCount || showInvNq || showInvHq || showInvHas)
+                    {
+                        ImGui.Spacing();
+                        ImGui.TextColored(UiTheme.SectionColor, "Inventory Expression Helpers");
+                        if (BeginGameStateTable("###gsInvTable"))
+                        {
+                            if (showInvCount) DrawGameStateRow("Total / HQ Count", "Micro-Dispatched", "inventory.count(itemId, true)", "itemCount(itemId, true)", wrapTemplate: false);
+                            if (showInvNq) DrawGameStateRow("NQ Count", "Micro-Dispatched", "inventory.nq(itemId)", wrapTemplate: false);
+                            if (showInvHq) DrawGameStateRow("HQ Count", "Micro-Dispatched", "inventory.hq(itemId)", wrapTemplate: false);
+                            if (showInvHas) DrawGameStateRow("Has Quantity", "Micro-Dispatched", "inventory.has(itemId, 1, false)", wrapTemplate: false);
+                            ImGui.EndTable();
+                        }
+                    }
+
                     ImGui.Spacing();
                 }
             }
@@ -822,6 +858,8 @@ public sealed partial class RunnerHudWindow
         {
             if (!string.Equals(_loadedWorkflowId, selected.Id, StringComparison.Ordinal))
                 SyncVariableInputs(selected);
+            else
+                WatchWorkflowAsync(selected);
 
             var overrides = BuildVariableOverrides(selected);
             _ = _runner.StartAsync(selected, overrides);
@@ -830,5 +868,204 @@ public sealed partial class RunnerHudWindow
         {
             SetFeedback(ex.Message, isError: true);
         }
+    }
+
+    private void DrawWatchedInventoryPinBar(IReadOnlyList<WatchedItemSnapshot> watchedItems)
+    {
+        var pinnedSet = new HashSet<uint>(_settingsBridge.GetSettings().WatchedItemIds);
+        var clearWidth = string.IsNullOrEmpty(_inventoryPinQuery) ? 0f : 52f;
+        var pinBtnWidth = 76f;
+        var inputWidth = Math.Max(160f, ImGui.GetContentRegionAvail().X - pinBtnWidth - clearWidth - (clearWidth > 0f ? 16f : 8f));
+
+        ImGui.SetNextItemWidth(inputWidth);
+        var submitted = ImGui.InputTextWithHint(
+            "##gsInvPinSearch",
+            "Pin item by name or ID (e.g. 36116 or Tsai)...",
+            ref _inventoryPinQuery,
+            96,
+            ImGuiInputTextFlags.EnterReturnsTrue);
+
+        var trimmed = _inventoryPinQuery.Trim();
+        var hasExactId = uint.TryParse(trimmed, out var rawInputId) &&
+                         WorkflowItemExtractor.NormalizeItemId(rawInputId) != 0;
+
+        ImGui.SameLine();
+        var matches = trimmed.Length > 0 ? _itemMetadataCache.SearchCached(trimmed, 8) : [];
+        var canPinDirect = hasExactId || matches.Count > 0;
+        ImGui.BeginDisabled(!canPinDirect);
+        if ((ImGui.Button("+ Pin###gsInvPinBtn", new Vector2(pinBtnWidth, 0f)) || (submitted && canPinDirect)))
+        {
+            var targetId = hasExactId ? rawInputId : matches[0].ItemId;
+            PinWatchedItem(targetId);
+            _inventoryPinQuery = string.Empty;
+        }
+        ImGui.EndDisabled();
+
+        if (!string.IsNullOrEmpty(_inventoryPinQuery))
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Clear###gsInvPinClear", new Vector2(clearWidth, 0f)))
+                _inventoryPinQuery = string.Empty;
+        }
+
+        if (trimmed.Length == 0)
+            return;
+
+        if (matches.Count > 0)
+        {
+            var listHeight = Math.Min(156f, matches.Count * 24f + 12f);
+            if (ImGui.BeginChild("###gsInvSearchResults", new Vector2(0f, listHeight), true))
+            {
+                foreach (var entry in matches)
+                {
+                    var alreadyPinned = pinnedSet.Contains(entry.ItemId);
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextUnformatted($"{entry.Name} (#{entry.ItemId})");
+                    if (entry.CanBeHq)
+                    {
+                        ImGui.SameLine();
+                        ImGui.TextColored(UiTheme.WarningColor, "[HQ]");
+                    }
+                    ImGui.SameLine(Math.Max(220f, ImGui.GetContentRegionAvail().X - 58f));
+                    if (alreadyPinned)
+                    {
+                        ImGui.BeginDisabled(true);
+                        ImGui.SmallButton($"Pinned##gsPinDone_{entry.ItemId}");
+                        ImGui.EndDisabled();
+                    }
+                    else if (ImGui.SmallButton($"+ Pin##gsPinAdd_{entry.ItemId}"))
+                    {
+                        PinWatchedItem(entry.ItemId);
+                        _inventoryPinQuery = string.Empty;
+                    }
+                }
+            }
+            ImGui.EndChild();
+        }
+        else if (!_itemMetadataCache.IsCatalogReady)
+        {
+            ImGui.TextDisabled("Indexing Lumina item catalog in background... You can still pin by numeric Item ID.");
+        }
+        else if (hasExactId)
+        {
+            ImGui.TextDisabled($"Press '+ Pin' to track Item #{WorkflowItemExtractor.NormalizeItemId(rawInputId)}.");
+        }
+        else
+        {
+            ImGui.TextDisabled($"No items matched \"{trimmed}\".");
+        }
+    }
+
+    private void DrawWatchedInventoryTable(IReadOnlyList<WatchedItemSnapshot> items)
+    {
+        if (!ImGui.BeginTable("###gsWatchedInvTable", 5,
+                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+        {
+            return;
+        }
+
+        ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Total", ImGuiTableColumnFlags.WidthFixed, 54f);
+        ImGui.TableSetupColumn("HQ / NQ", ImGuiTableColumnFlags.WidthFixed, 102f);
+        ImGui.TableSetupColumn("Copy Expr", ImGuiTableColumnFlags.WidthFixed, 110f);
+        ImGui.TableSetupColumn("Pin", ImGuiTableColumnFlags.WidthFixed, 56f);
+        ImGui.TableHeadersRow();
+
+        foreach (var item in items)
+        {
+            ImGui.TableNextRow();
+
+            ImGui.TableNextColumn();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(item.Name);
+            ImGui.SameLine();
+            ImGui.TextDisabled($"#{item.ItemId}");
+            if (item.IsPinned)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(UiTheme.InfoAccentColor, "[Pinned]");
+            }
+            if (item.IsAutoDiscovered)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(UiTheme.ActiveGreenColor, "[Auto]");
+            }
+
+            ImGui.TableNextColumn();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(item.TotalCount > 0 ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor, item.TotalCount.ToString("N0"));
+
+            ImGui.TableNextColumn();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted($"HQ {item.HqCount} / NQ {item.NqCount}");
+
+            ImGui.TableNextColumn();
+            if (ImGui.SmallButton($"All##invCopyAll_{item.ItemId}"))
+            {
+                var expr = $"inventory.count({item.ItemId})";
+                ImGui.SetClipboardText(expr);
+                SetFeedback($"Copied {expr} to clipboard.", isError: false);
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip($"Click to copy inventory.count({item.ItemId})\nLegacy alias: itemCount({item.ItemId})");
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"HQ##invCopyHq_{item.ItemId}"))
+            {
+                var expr = $"inventory.count({item.ItemId}, true)";
+                ImGui.SetClipboardText(expr);
+                SetFeedback($"Copied {expr} to clipboard.", isError: false);
+            }
+            if (ImGui.IsItemHovered())
+                UiTheme.DrawWrappedTooltip($"Click to copy inventory.count({item.ItemId}, true)\nLegacy alias: itemCount({item.ItemId}, true)");
+
+            ImGui.TableNextColumn();
+            if (item.IsPinned)
+            {
+                if (ImGui.SmallButton($"Unpin##invUnpin_{item.ItemId}"))
+                    UnpinWatchedItem(item.ItemId);
+            }
+            else if (ImGui.SmallButton($"Pin##invPin_{item.ItemId}"))
+            {
+                PinWatchedItem(item.ItemId);
+            }
+        }
+
+        ImGui.EndTable();
+    }
+
+    private void PinWatchedItem(uint rawItemId)
+    {
+        var itemId = WorkflowItemExtractor.NormalizeItemId(rawItemId);
+        if (itemId == 0)
+            return;
+
+        var current = _settingsBridge.GetSettings().WatchedItemIds;
+        if (current.Contains(itemId))
+        {
+            SetFeedback($"Item #{itemId} is already pinned.", isError: false);
+            return;
+        }
+
+        if (current.Count >= PluginSettingsSnapshot.MaxWatchedItems)
+        {
+            SetFeedback($"Watch list cap ({PluginSettingsSnapshot.MaxWatchedItems}) reached. Unpin an item first.", isError: true);
+            return;
+        }
+
+        var next = new List<uint>(current.Count + 1);
+        next.AddRange(current);
+        next.Add(itemId);
+        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
+        SetFeedback($"Pinned Item #{itemId} to Watched Inventory.", isError: false);
+    }
+
+    private void UnpinWatchedItem(uint rawItemId)
+    {
+        var itemId = WorkflowItemExtractor.NormalizeItemId(rawItemId);
+        var current = _settingsBridge.GetSettings().WatchedItemIds;
+        var next = current.Where(id => id != itemId).ToList();
+        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
+        SetFeedback($"Unpinned Item #{itemId}.", isError: false);
     }
 }

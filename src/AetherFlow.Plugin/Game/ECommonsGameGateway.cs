@@ -1,4 +1,5 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
@@ -9,15 +10,23 @@ namespace AetherFlow.Plugin.Game;
 /// <summary>
 /// Sole owner of ECommons and FFXIVClientStructs game interaction.
 /// - Publishes a lightweight immutable GameStateSnapshot via Volatile.Write at <= 20 Hz (< 0.05 ms).
+/// - Polls watched inventory items at 4 Hz via single-pass bag + crystal scans with zero steady-state allocations.
 /// - Marshals off-thread async requests onto IFramework.Update via MainThreadMicroDispatcher
 ///   (<= 2 micro-operations OR 0.5 ms per frame, RunContinuationsAsynchronously, clean dispose cancellation).
 /// </summary>
 public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 {
     private const int SnapshotIntervalMs = 50; // 20 Hz
+    private const int InventoryPollIntervalMs = 250; // 4 Hz
     private const int MaxOpsPerFrame = 2;
     private const double MaxFrameBudgetMs = 0.5;
     private static readonly TimeSpan MenuRegexTimeout = TimeSpan.FromMilliseconds(250);
+
+    private sealed record WatchedItemSpec(
+        uint ItemId,
+        string Name,
+        bool IsPinned,
+        bool IsAutoDiscovered);
 
     private static readonly string[] TrackedAddons =
     [
@@ -39,10 +48,23 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private readonly ICondition _condition;
     private readonly IGameGui _gameGui;
     private readonly IAddonLifecycle _addonLifecycle;
+    private readonly ItemMetadataCache _itemCache;
 
     private readonly MainThreadMicroDispatcher _dispatcher = new();
     private readonly HashSet<string> _visibleAddons = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _addonLock = new();
+
+    // Off-thread published watch specs + dirty flag
+    private WatchedItemSpec[] _watchSpecs = [];
+    private int _watchSpecDirty;
+
+    // Main-thread-only reusable buffers for zero-alloc 4 Hz inventory scanning
+    private readonly int[] _nqBuf = new int[WorkflowItemExtractor.MaxWatchedItems];
+    private readonly int[] _hqBuf = new int[WorkflowItemExtractor.MaxWatchedItems];
+    private readonly Dictionary<uint, int> _idToIndex = new(WorkflowItemExtractor.MaxWatchedItems);
+    private WatchedItemSpec[] _activeMainThreadSpecs = [];
+    private IReadOnlyList<WatchedItemSnapshot> _lastWatchedItems = [];
+    private long _lastInventoryPollTimestamp;
 
     private GameStateSnapshot _latestSnapshot = GameStateSnapshot.Disconnected;
     private long _lastSnapshotTimestamp;
@@ -54,7 +76,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         ITargetManager targetManager,
         ICondition condition,
         IGameGui gameGui,
-        IAddonLifecycle addonLifecycle)
+        IAddonLifecycle addonLifecycle,
+        ItemMetadataCache itemCache)
     {
         _clientState = clientState;
         _objectTable = objectTable;
@@ -62,6 +85,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         _condition = condition;
         _gameGui = gameGui;
         _addonLifecycle = addonLifecycle;
+        _itemCache = itemCache;
 
         foreach (var name in TrackedAddons)
         {
@@ -73,6 +97,34 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     public GameStateSnapshot LatestSnapshot => Volatile.Read(ref _latestSnapshot);
 
     /// <summary>
+    /// Updates the watched item list off-thread (resolving Lumina names off the game thread)
+    /// and signals the next main-thread snapshot tick to refresh counts immediately.
+    /// </summary>
+    public void SetWatchedItemIds(IReadOnlyCollection<uint> pinnedIds, IReadOnlyCollection<uint> autoDiscoveredIds)
+    {
+        var entries = WorkflowItemExtractor.BuildWatchList(pinnedIds, autoDiscoveredIds, WorkflowItemExtractor.MaxWatchedItems);
+        var specs = entries.Count == 0
+            ? []
+            : new WatchedItemSpec[entries.Count];
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            specs[i] = new WatchedItemSpec(
+                e.ItemId,
+                _itemCache.GetItemName(e.ItemId),
+                e.IsPinned,
+                e.IsAutoDiscovered);
+        }
+
+        Volatile.Write(ref _watchSpecs, specs);
+        Interlocked.Exchange(ref _watchSpecDirty, 1);
+    }
+
+    public Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
+        => _itemCache.SearchAsync(query, limit, ct);
+
+    /// <summary>
     /// Called once per frame on IFramework.Update. Strictly bounded to avoid ever freezing FFXIV.
     /// </summary>
     public GameStateSnapshot TickMainThread()
@@ -82,17 +134,19 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         if (_lastSnapshotTimestamp == 0 || elapsedMs >= SnapshotIntervalMs)
         {
             _lastSnapshotTimestamp = now;
-            PublishSnapshot();
+            PublishSnapshot(now);
         }
 
         _dispatcher.Drain(MaxOpsPerFrame, MaxFrameBudgetMs);
         return LatestSnapshot;
     }
 
-    private void PublishSnapshot()
+    private void PublishSnapshot(long nowTimestamp)
     {
         if (!_clientState.IsLoggedIn || _objectTable.LocalPlayer is null)
         {
+            _lastWatchedItems = [];
+            _lastInventoryPollTimestamp = 0;
             Volatile.Write(ref _latestSnapshot, GameStateSnapshot.Disconnected);
             return;
         }
@@ -106,6 +160,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         var inv = InventoryManager.Instance();
         if (inv != null)
             gil = inv->GetGil();
+
+        var watchedItems = PollWatchedInventory(inv, nowTimestamp);
 
         int leveAllowances = 0;
         int acceptedLeves = 0;
@@ -147,10 +203,118 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             TargetName = target?.Name.TextValue ?? string.Empty,
             TargetDistance = targetDist,
             VisibleAddons = addonsCopy,
-            ActiveConditions = activeConditions
+            ActiveConditions = activeConditions,
+            WatchedItems = watchedItems
         };
 
         Volatile.Write(ref _latestSnapshot, snap);
+    }
+
+    private IReadOnlyList<WatchedItemSnapshot> PollWatchedInventory(InventoryManager* inv, long nowTimestamp)
+    {
+        var specDirty = Interlocked.Exchange(ref _watchSpecDirty, 0) == 1;
+        if (specDirty)
+        {
+            var nextSpecs = Volatile.Read(ref _watchSpecs);
+            _activeMainThreadSpecs = nextSpecs;
+            _idToIndex.Clear();
+            for (var i = 0; i < nextSpecs.Length; i++)
+                _idToIndex[nextSpecs[i].ItemId] = i;
+        }
+
+        var count = _activeMainThreadSpecs.Length;
+        if (count == 0)
+        {
+            _lastWatchedItems = [];
+            return _lastWatchedItems;
+        }
+
+        if (!specDirty &&
+            _lastInventoryPollTimestamp != 0 &&
+            Stopwatch.GetElapsedTime(_lastInventoryPollTimestamp, nowTimestamp).TotalMilliseconds < InventoryPollIntervalMs)
+        {
+            return _lastWatchedItems;
+        }
+
+        _lastInventoryPollTimestamp = nowTimestamp;
+        if (inv == null)
+            return _lastWatchedItems;
+
+        Array.Clear(_nqBuf, 0, count);
+        Array.Clear(_hqBuf, 0, count);
+
+        // Single-pass scan over player bags (140 slots) + crystals (18 slots) in O(158) constant time.
+        ScanContainer(inv, InventoryType.Inventory1);
+        ScanContainer(inv, InventoryType.Inventory2);
+        ScanContainer(inv, InventoryType.Inventory3);
+        ScanContainer(inv, InventoryType.Inventory4);
+        ScanContainer(inv, InventoryType.Crystals);
+
+        var unchanged = _lastWatchedItems.Count == count;
+        if (unchanged)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var prev = _lastWatchedItems[i];
+                var spec = _activeMainThreadSpecs[i];
+                if (prev.ItemId != spec.ItemId ||
+                    prev.NqCount != _nqBuf[i] ||
+                    prev.HqCount != _hqBuf[i] ||
+                    prev.IsPinned != spec.IsPinned ||
+                    prev.IsAutoDiscovered != spec.IsAutoDiscovered ||
+                    !string.Equals(prev.Name, spec.Name, StringComparison.Ordinal))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+
+        if (unchanged)
+            return _lastWatchedItems;
+
+        var snapshots = new WatchedItemSnapshot[count];
+        for (var i = 0; i < count; i++)
+        {
+            var spec = _activeMainThreadSpecs[i];
+            var nq = _nqBuf[i];
+            var hq = _hqBuf[i];
+            snapshots[i] = new WatchedItemSnapshot(
+                spec.ItemId,
+                spec.Name,
+                nq,
+                hq,
+                nq + hq,
+                spec.IsPinned,
+                spec.IsAutoDiscovered);
+        }
+
+        _lastWatchedItems = snapshots;
+        return snapshots;
+    }
+
+    private void ScanContainer(InventoryManager* inv, InventoryType containerType)
+    {
+        var container = inv->GetInventoryContainer(containerType);
+        if (container == null || !container->IsLoaded)
+            return;
+
+        var size = (int)container->Size;
+        for (var slot = 0; slot < size; slot++)
+        {
+            var item = container->GetInventorySlot(slot);
+            if (item == null || item->ItemId == 0 || item->Quantity <= 0)
+                continue;
+
+            var baseId = item->GetBaseItemId();
+            if (!_idToIndex.TryGetValue(baseId, out var idx))
+                continue;
+
+            if (item->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality))
+                _hqBuf[idx] += item->Quantity;
+            else
+                _nqBuf[idx] += item->Quantity;
+        }
     }
 
     private Task<T> DispatchAsync<T>(Func<T> mainThreadFunc, CancellationToken ct)
@@ -356,6 +520,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             if (master.IsHandOverEnabled)
             {
                 master.HandOver();
+                Interlocked.Exchange(ref _watchSpecDirty, 1);
                 return true;
             }
 
@@ -435,6 +600,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 if (master.IsHandOverEnabled)
                 {
                     master.HandOver();
+                    Interlocked.Exchange(ref _watchSpecDirty, 1);
                     return true;
                 }
 
@@ -445,6 +611,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 var tradeAddon = RaptureAtkUnitManager.Instance()->GetAddonById((ushort)addonId);
                 if (tradeAddon != null && tradeAddon->IsVisible)
                     tradeAddon->Close(false);
+                Interlocked.Exchange(ref _watchSpecDirty, 1);
                 return true;
             }
         }, ct);

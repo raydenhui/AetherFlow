@@ -58,5 +58,8 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Last selected workflow Id in the Runner HUD.</summary>
     public string? SelectedWorkflowId { get; set; }
 
+    /// <summary>Pinned FFXIV item IDs tracked live in the Game State Inventory section (capped at 64).</summary>
+    public List<uint> WatchedItemIds { get; set; } = [];
+
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
 }
