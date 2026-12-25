@@ -39,6 +39,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly IPluginSettingsStore _settings;
     private readonly ExpressionCatalog _expressionCatalog;
     private readonly IExecutionHistoryStore? _historyStore;
+    private readonly ITriggerEngine? _triggerEngine;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -59,7 +60,8 @@ public sealed class LocalWebBridge : IDisposable
         Func<string, (byte[] Bytes, string ContentType)?> assetResolver,
         IPluginSettingsStore? settings = null,
         ExpressionCatalog? expressionCatalog = null,
-        IExecutionHistoryStore? historyStore = null)
+        IExecutionHistoryStore? historyStore = null,
+        ITriggerEngine? triggerEngine = null)
     {
         _runner = runner;
         _repository = repository;
@@ -69,6 +71,7 @@ public sealed class LocalWebBridge : IDisposable
         _settings = settings ?? new InMemoryPluginSettingsStore();
         _expressionCatalog = expressionCatalog ?? ExpressionCatalog.Default;
         _historyStore = historyStore;
+        _triggerEngine = triggerEngine;
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -79,6 +82,11 @@ public sealed class LocalWebBridge : IDisposable
         _expressionCatalog.CatalogChanged += OnExpressionCatalogChanged;
         if (_historyStore is not null)
             _historyStore.HistoryChanged += OnHistoryChanged;
+        if (_triggerEngine is not null)
+        {
+            _triggerEngine.StateChanged += OnTriggerStateChanged;
+            _triggerEngine.TriggerFired += OnTriggerFired;
+        }
 
         var initialPinned = _settings.GetSettings().WatchedItemIds;
         if (initialPinned.Count > 0)
@@ -530,6 +538,9 @@ public sealed class LocalWebBridge : IDisposable
                 "settings.get" => _settings.GetSettings(),
                 "settings.update" => UpdateSettings(req.Params),
                 "settings.reset" => _settings.ResetSettings(),
+                "triggers.status" => GetTriggersStatus(),
+                "triggers.setArmed" => SetTriggersArmed(req.Params),
+                "triggers.setWorkflowEnabled" => SetWorkflowTriggersEnabled(req.Params),
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
 
@@ -1055,6 +1066,47 @@ public sealed class LocalWebBridge : IDisposable
             previousWorkflowId = args.PreviousWorkflowId
         }));
 
+    private TriggerStatusSnapshot GetTriggersStatus()
+        => _triggerEngine?.GetStatusSnapshot()
+           ?? new TriggerStatusSnapshot(_settings.GetSettings().TriggersArmed, null, 0, 0, 0, []);
+
+    private TriggerStatusSnapshot SetTriggersArmed(JsonElement? p)
+    {
+        var armed = GetOptionalBool(p, "armed")
+            ?? throw new InvalidOperationException("Missing required boolean parameter 'armed'.");
+        var reason = GetOptionalString(p, "reason");
+
+        if (_triggerEngine is not null)
+            return _triggerEngine.SetArmed(armed, reason);
+
+        _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = armed });
+        return new TriggerStatusSnapshot(armed, armed ? null : reason, 0, 0, 0, []);
+    }
+
+    private object SetWorkflowTriggersEnabled(JsonElement? p)
+    {
+        var workflowId = GetRequiredString(p, "workflowId");
+        var enabled = GetOptionalBool(p, "enabled")
+            ?? throw new InvalidOperationException("Missing required boolean parameter 'enabled'.");
+
+        if (_triggerEngine is not null)
+        {
+            var status = _triggerEngine.SetWorkflowEnabled(workflowId, enabled);
+            return new { workflowId, triggersEnabled = enabled, status };
+        }
+
+        var wf = _repository.Get(workflowId)
+            ?? throw new InvalidOperationException($"Workflow '{workflowId}' not found.");
+        _repository.Save(wf with { TriggersEnabled = enabled });
+        return new { workflowId, triggersEnabled = enabled, status = GetTriggersStatus() };
+    }
+
+    private void OnTriggerStateChanged(TriggerStatusSnapshot status)
+        => Broadcast(new ServerPushEvent("triggers.state", status));
+
+    private void OnTriggerFired(TriggerFiredEvent evt)
+        => Broadcast(new ServerPushEvent("triggers.fired", evt));
+
     private void OnHistoryChanged(ExecutionHistoryChangedEventArgs args)
         => Broadcast(new ServerPushEvent("history.changed", new
         {
@@ -1489,6 +1541,11 @@ public sealed class LocalWebBridge : IDisposable
         _expressionCatalog.CatalogChanged -= OnExpressionCatalogChanged;
         if (_historyStore is not null)
             _historyStore.HistoryChanged -= OnHistoryChanged;
+        if (_triggerEngine is not null)
+        {
+            _triggerEngine.StateChanged -= OnTriggerStateChanged;
+            _triggerEngine.TriggerFired -= OnTriggerFired;
+        }
         Stop();
     }
 }

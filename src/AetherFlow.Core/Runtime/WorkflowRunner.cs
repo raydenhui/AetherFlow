@@ -334,13 +334,15 @@ public sealed class WorkflowRunner : IDisposable
         IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null,
         bool startPaused = false,
         string triggerSource = "manual",
-        string? triggerId = null)
+        string? triggerId = null,
+        TriggerFireContext? triggerContext = null)
         => StartAsync(
             graph,
             new RunStartOptions(
                 StartPaused: startPaused,
                 TriggerSource: triggerSource,
-                TriggerId: triggerId),
+                TriggerId: triggerId,
+                TriggerContext: triggerContext),
             variableOverrides);
 
     public Task StartAsync(
@@ -376,7 +378,13 @@ public sealed class WorkflowRunner : IDisposable
         var runId = Guid.NewGuid().ToString("N")[..10];
         var startedAtUtc = _time.GetUtcNow();
         var runStartTs = _time.GetTimestamp();
-        var effectiveTriggerSource = ResolveTriggerSource(options, startFromNodeId);
+        var triggerContext = options.TriggerContext;
+        var effectiveTriggerSource = triggerContext is not null && !string.IsNullOrWhiteSpace(triggerContext.Source)
+            ? triggerContext.Source.Trim()
+            : ResolveTriggerSource(options, startFromNodeId);
+        var effectiveTriggerId = triggerContext?.TriggerId ?? options.TriggerId;
+        var triggerValue = triggerContext?.ToWorkflowValue()
+            ?? new TriggerFireContext(effectiveTriggerSource, effectiveTriggerId, null, startedAtUtc, new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)).ToWorkflowValue();
         var runLogs = new BoundedHeadTailBuffer<RunLogEntry>(Volatile.Read(ref _maxLogsPerRun));
 
         Task runTask;
@@ -438,7 +446,8 @@ public sealed class WorkflowRunner : IDisposable
                 startedAtUtc,
                 runStartTs,
                 effectiveTriggerSource,
-                options.TriggerId,
+                effectiveTriggerId,
+                triggerValue,
                 runLogs,
                 cts));
             _runTask = runTask;
@@ -581,6 +590,7 @@ public sealed class WorkflowRunner : IDisposable
         long runStartTs,
         string triggerSource,
         string? triggerId,
+        WorkflowValue triggerValue,
         BoundedHeadTailBuffer<RunLogEntry> runLogs,
         CancellationTokenSource cts)
     {
@@ -592,7 +602,8 @@ public sealed class WorkflowRunner : IDisposable
             depth: 0,
             startedTimestamp: runStartTs,
             startFromNodeId: options.StartFromNodeId,
-            seededNodeOutputs: options.SeededNodeOutputs);
+            seededNodeOutputs: options.SeededNodeOutputs,
+            triggerValue: triggerValue);
         var callStack = new Stack<ExecutionFrame>();
         callStack.Push(rootFrame);
 
@@ -775,7 +786,8 @@ public sealed class WorkflowRunner : IDisposable
                         {
                             frame.CurrentItem = item;
                             frame.CurrentIndex = idx;
-                        }),
+                        },
+                        frame.TriggerValue),
                     currentNode.Resilience,
                     LogForRun,
                     ct,

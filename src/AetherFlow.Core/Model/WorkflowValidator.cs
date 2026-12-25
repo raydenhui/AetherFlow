@@ -366,7 +366,140 @@ public static class WorkflowValidator
             }
         }
 
+        ValidateWorkflowTriggers(graph, issues);
+
         return issues;
+    }
+
+    private static void ValidateWorkflowTriggers(WorkflowGraph graph, List<ValidationIssue> issues)
+    {
+        if (graph.Triggers is null || graph.Triggers.Count == 0)
+            return;
+
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var trigger in graph.Triggers)
+        {
+            if (string.IsNullOrWhiteSpace(trigger.Id) || !WorkflowGraph.IsValidId(trigger.Id))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_TRIGGER_ID",
+                    $"Trigger Id '{trigger.Id}' is invalid. Use 1-64 letters, digits, '-' or '_'."));
+                continue;
+            }
+
+            if (!seenIds.Add(trigger.Id))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "DUPLICATE_TRIGGER_ID",
+                    $"Duplicate trigger Id '{trigger.Id}'."));
+            }
+
+            if (trigger.CooldownMs < WorkflowTrigger.MinCooldownMs)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_TRIGGER_COOLDOWN",
+                    $"Trigger '{trigger.Id}' cooldownMs must be at least {WorkflowTrigger.MinCooldownMs} ms (got {trigger.CooldownMs})."));
+            }
+
+            switch (trigger.Kind)
+            {
+                case WorkflowTriggerKind.GameState:
+                    if (string.IsNullOrWhiteSpace(trigger.Condition))
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TRIGGER_CONDITION",
+                            $"GameState trigger '{trigger.Id}' requires a non-empty Condition expression."));
+                    }
+                    else
+                    {
+                        var condErr = ExpressionEvaluator.ValidateSyntax(trigger.Condition);
+                        if (condErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TRIGGER_CONDITION",
+                                $"GameState trigger '{trigger.Id}' has invalid Condition syntax: {condErr}"));
+                        }
+                    }
+
+                    if (trigger.PollIntervalMs < WorkflowTrigger.MinPollIntervalMs)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TRIGGER_POLL",
+                            $"GameState trigger '{trigger.Id}' pollIntervalMs must be at least {WorkflowTrigger.MinPollIntervalMs} ms."));
+                    }
+
+                    if (trigger.HoldMs < 0)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TRIGGER_HOLD",
+                            $"GameState trigger '{trigger.Id}' holdMs cannot be negative."));
+                    }
+                    break;
+
+                case WorkflowTriggerKind.Interval:
+                    if (trigger.IntervalMs < WorkflowTrigger.MinIntervalMs)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TRIGGER_INTERVAL",
+                            $"Interval trigger '{trigger.Id}' intervalMs must be at least {WorkflowTrigger.MinIntervalMs} ms (got {trigger.IntervalMs})."));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(trigger.Condition))
+                    {
+                        var condErr = ExpressionEvaluator.ValidateSyntax(trigger.Condition);
+                        if (condErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TRIGGER_CONDITION",
+                                $"Interval trigger '{trigger.Id}' has invalid Condition syntax: {condErr}"));
+                        }
+                    }
+                    break;
+
+                case WorkflowTriggerKind.Chat:
+                    if (string.IsNullOrWhiteSpace(trigger.ChatPattern))
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TRIGGER_REGEX",
+                            $"Chat trigger '{trigger.Id}' requires a non-empty ChatPattern."));
+                    }
+                    else
+                    {
+                        try
+                        {
+                            _ = new Regex(trigger.ChatPattern, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TRIGGER_REGEX",
+                                $"Chat trigger '{trigger.Id}' has invalid regex '{trigger.ChatPattern}': {ex.Message}"));
+                        }
+                    }
+                    break;
+
+                case WorkflowTriggerKind.Hotkey:
+                    if (!TriggerHotkeyParser.TryParse(trigger.Hotkey, out _, out var hkErr, out var isReserved))
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            isReserved ? "RESERVED_HOTKEY" : "INVALID_TRIGGER_HOTKEY",
+                            $"Hotkey trigger '{trigger.Id}': {hkErr}"));
+                    }
+                    break;
+            }
+        }
     }
 
     private static void ValidateNodeResilience(WorkflowNode node, List<ValidationIssue> issues)
