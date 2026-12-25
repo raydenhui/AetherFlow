@@ -555,7 +555,10 @@ public static partial class WorkflowGraphEditor
         string type = "string",
         string rawDefault = "",
         bool exposed = true,
-        string? label = null)
+        string? label = null,
+        string? direction = null,
+        bool required = false,
+        string? description = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
         var key = (name ?? string.Empty).Trim();
@@ -570,7 +573,10 @@ public static partial class WorkflowGraphEditor
                 Type = normalizedType,
                 Default = CoerceVariableDefault(rawDefault, normalizedType),
                 Exposed = exposed,
-                Label = string.IsNullOrWhiteSpace(label) ? key : label.Trim()
+                Label = string.IsNullOrWhiteSpace(label) ? key : label.Trim(),
+                Direction = WorkflowContractInfo.NormalizeDirection(direction),
+                Required = required,
+                Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim()
             }
         };
 
@@ -583,7 +589,10 @@ public static partial class WorkflowGraphEditor
         string? type = null,
         string? rawDefault = null,
         bool? exposed = null,
-        string? label = null)
+        string? label = null,
+        string? direction = null,
+        bool? required = null,
+        string? description = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
         if (!graph.Variables.TryGetValue(name, out var existing))
@@ -601,11 +610,55 @@ public static partial class WorkflowGraphEditor
                 Type = nextType,
                 Default = nextDefault,
                 Exposed = exposed ?? existing.Exposed,
-                Label = label is not null ? (string.IsNullOrWhiteSpace(label) ? name : label.Trim()) : existing.Label
+                Label = label is not null ? (string.IsNullOrWhiteSpace(label) ? name : label.Trim()) : existing.Label,
+                Direction = direction is not null ? WorkflowContractInfo.NormalizeDirection(direction) : WorkflowContractInfo.NormalizeDirection(existing.Direction),
+                Required = required ?? existing.Required,
+                Description = description is not null ? (string.IsNullOrWhiteSpace(description) ? null : description.Trim()) : existing.Description
             }
         };
 
         return (graph with { Variables = vars }, true);
+    }
+
+    /// <summary>
+    /// Rewrites static <c>core.subWorkflow</c> <c>workflowId</c> references from <paramref name="oldTargetId"/>
+    /// to <paramref name="newTargetId"/> without mutating the original graph.
+    /// </summary>
+    public static (WorkflowGraph Graph, int ReplacedCount) RewriteSubWorkflowReferences(
+        WorkflowGraph graph,
+        string oldTargetId,
+        string newTargetId)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (string.IsNullOrWhiteSpace(oldTargetId) || string.IsNullOrWhiteSpace(newTargetId) ||
+            string.Equals(oldTargetId, newTargetId, StringComparison.Ordinal))
+        {
+            return (graph, 0);
+        }
+
+        var replaced = 0;
+        var nextNodes = new List<WorkflowNode>(graph.Nodes.Count);
+        foreach (var node in graph.Nodes)
+        {
+            if (string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal) &&
+                node.Config.TryGetValue("workflowId", out var rawVal) &&
+                rawVal.Kind == WorkflowValueKind.String &&
+                string.Equals(rawVal.StringValue?.Trim(), oldTargetId, StringComparison.Ordinal))
+            {
+                var nextConfig = new Dictionary<string, WorkflowValue>(node.Config, StringComparer.Ordinal)
+                {
+                    ["workflowId"] = WorkflowValue.FromString(newTargetId)
+                };
+                nextNodes.Add(node with { Config = nextConfig });
+                replaced++;
+            }
+            else
+            {
+                nextNodes.Add(node);
+            }
+        }
+
+        return replaced > 0 ? (graph with { Nodes = nextNodes }, replaced) : (graph, 0);
     }
 
     public static (WorkflowGraph Graph, bool Renamed) RenameVariable(WorkflowGraph graph, string oldName, string newName)

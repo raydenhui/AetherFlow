@@ -36,6 +36,7 @@ public sealed class BuiltInNodeRegistry : INodeRegistry
             new DelayNodeHandler(),
             new WaitUntilNodeHandler(),
             new SubWorkflowNodeHandler(),
+            new ReturnNodeHandler(),
             new SetVariableNodeHandler(),
             new TransformNodeHandler(),
             new LogNodeHandler(),

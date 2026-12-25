@@ -375,6 +375,53 @@ public sealed class WorkflowRepository : IWorkflowResolver
     }
 
     /// <summary>
+    /// Deletes a workflow only if no other saved workflows reference it (unless <paramref name="force"/> is true).
+    /// </summary>
+    public WorkflowDeleteResult DeleteGuarded(string id, bool force = false)
+    {
+        var all = ListAll();
+        var index = WorkflowDependencyIndex.Build(all);
+        var usedBy = index.GetUsedBy(id);
+        if (usedBy.Count > 0 && !force)
+            return new WorkflowDeleteResult(Deleted: false, BlockedBy: usedBy);
+
+        var deleted = Delete(id);
+        return new WorkflowDeleteResult(Deleted: deleted, BlockedBy: []);
+    }
+
+    /// <summary>
+    /// Renames a workflow and optionally rewrites static <c>core.subWorkflow</c> references in all caller workflows.
+    /// </summary>
+    public WorkflowRenameResult RenameWithReferences(
+        string oldId,
+        string newId,
+        string? newName = null,
+        bool updateReferences = false)
+    {
+        var renamed = Rename(oldId, newId, newName);
+        var updatedCallers = new List<string>();
+
+        if (updateReferences && !string.Equals(oldId, newId, StringComparison.Ordinal))
+        {
+            var all = ListAll();
+            foreach (var wf in all)
+            {
+                if (string.Equals(wf.Id, newId, StringComparison.Ordinal))
+                    continue;
+
+                var (rewritten, count) = WorkflowGraphEditor.RewriteSubWorkflowReferences(wf, oldId, newId);
+                if (count > 0)
+                {
+                    Save(rewritten);
+                    updatedCallers.Add(wf.Id);
+                }
+            }
+        }
+
+        return new WorkflowRenameResult(renamed, updatedCallers);
+    }
+
+    /// <summary>
     /// Lists up to <see cref="MaxBackupsPerWorkflow"/> rolling save backups for <paramref name="id"/>, newest first.
     /// </summary>
     public IReadOnlyList<WorkflowBackupSummary> ListBackups(string id)

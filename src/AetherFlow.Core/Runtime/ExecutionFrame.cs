@@ -44,6 +44,7 @@ public sealed class ExecutionFrame
     public Dictionary<(string FromNode, string FromPort), WorkflowEdge> EdgesBySource { get; }
     public WorkflowNode? CurrentNode { get; set; }
     public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs { get; set; }
+    public IReadOnlyDictionary<string, WorkflowValue>? ReturnOutputs { get; set; }
     public WorkflowValue? CurrentItem { get; set; }
     public long? CurrentIndex { get; set; }
     public int Depth { get; }

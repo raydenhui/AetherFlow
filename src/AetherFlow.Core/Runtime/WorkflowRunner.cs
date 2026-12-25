@@ -648,9 +648,34 @@ public sealed class WorkflowRunner : IDisposable
                         ["workflowId"] = WorkflowValue.FromString(finishedFrame.Graph.Id)
                     };
 
-                    foreach (var (parentVar, childVar) in finishedFrame.OutputBindings)
+                    // Auto-wire all child variables declared as "output" or "inout".
+                    foreach (var (varName, varDef) in finishedFrame.Graph.Variables)
                     {
-                        if (finishedFrame.Variables.TryGetValue(childVar, out var boundVal))
+                        var dir = WorkflowContractInfo.NormalizeDirection(varDef.Direction);
+                        if (dir is "output" or "inout" &&
+                            finishedFrame.Variables.TryGetValue(varName, out var outVarVal))
+                        {
+                            callOutputs[varName] = outVarVal;
+                        }
+                    }
+
+                    // Merge explicit core.return fields (wins on key overlap).
+                    if (finishedFrame.ReturnOutputs is not null)
+                    {
+                        foreach (var (k, v) in finishedFrame.ReturnOutputs)
+                            callOutputs[k] = v;
+                    }
+
+                    // Apply explicit outputBindings into parent.Variables (resolving ReturnOutputs first, then child Variables).
+                    foreach (var (parentVar, childKey) in finishedFrame.OutputBindings)
+                    {
+                        if (finishedFrame.ReturnOutputs is not null &&
+                            finishedFrame.ReturnOutputs.TryGetValue(childKey, out var retVal))
+                        {
+                            parent.Variables[parentVar] = retVal;
+                            callOutputs[parentVar] = retVal;
+                        }
+                        else if (finishedFrame.Variables.TryGetValue(childKey, out var boundVal))
                         {
                             parent.Variables[parentVar] = boundVal;
                             callOutputs[parentVar] = boundVal;
@@ -898,6 +923,15 @@ public sealed class WorkflowRunner : IDisposable
                     ElapsedMs: (long)Math.Round(nodeElapsedMs),
                     Outputs: ExecutionHistorySanitizer.SanitizeDictionary(outputs),
                     Depth: frame.Depth));
+
+                if (result.Kind == NodeOutcomeKind.Return)
+                {
+                    frame.ReturnOutputs = outputs;
+                    frame.CurrentNode = null;
+                    ArmPauseIfStepOnce();
+                    await Task.Yield();
+                    continue;
+                }
 
                 var outPort = result.ExecOutPort ?? "exec.out";
                 if (AdvanceFrameOnPort(frame, currentNode.Id, outPort, ref lastEdgeId))

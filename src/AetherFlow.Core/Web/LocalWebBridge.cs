@@ -518,6 +518,8 @@ public sealed class LocalWebBridge : IDisposable
                 "template.list" => WorkflowTemplates.GetSummaries(),
                 "template.instantiate" => InstantiateTemplate(req.Params),
                 "workflow.validate" => ValidateWorkflow(req.Params),
+                "workflow.getContract" => GetWorkflowContract(req.Params),
+                "workflow.references" => GetWorkflowReferences(req.Params),
                 "workflow.listBackups" => ListWorkflowBackups(req.Params),
                 "workflow.restoreBackup" => RestoreWorkflowBackup(req.Params),
                 "run.start" => StartWorkflow(req.Params),
@@ -614,8 +616,17 @@ public sealed class LocalWebBridge : IDisposable
         var oldId = GetRequiredString(p, "oldId");
         var newId = GetRequiredString(p, "newId");
         var newName = GetOptionalString(p, "newName");
-        var updated = _repository.Rename(oldId, newId, newName);
-        return new { renamed = true, oldId, id = updated.Id, name = updated.Name, workflow = updated };
+        var updateReferences = GetOptionalBool(p, "updateReferences") ?? false;
+        var res = _repository.RenameWithReferences(oldId, newId, newName, updateReferences);
+        return new
+        {
+            renamed = true,
+            oldId,
+            id = res.Workflow.Id,
+            name = res.Workflow.Name,
+            workflow = res.Workflow,
+            updatedCallers = res.UpdatedCallerIds
+        };
     }
 
     private object DuplicateWorkflow(JsonElement? p)
@@ -630,7 +641,25 @@ public sealed class LocalWebBridge : IDisposable
     private object DeleteWorkflow(JsonElement? p)
     {
         var id = GetRequiredString(p, "id");
-        return new { deleted = _repository.Delete(id) };
+        var force = GetOptionalBool(p, "force") ?? false;
+        var res = _repository.DeleteGuarded(id, force);
+        return new { deleted = res.Deleted, id, blockedBy = res.BlockedBy };
+    }
+
+    private WorkflowContractInfo GetWorkflowContract(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var wf = _repository.Get(id)
+            ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
+        return WorkflowContractInfo.FromGraph(wf);
+    }
+
+    private WorkflowDependencyReport GetWorkflowReferences(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var all = _repository.ListAll();
+        var index = WorkflowDependencyIndex.Build(all);
+        return index.GetReport(id);
     }
 
     private object ImportWorkflow(JsonElement? p)

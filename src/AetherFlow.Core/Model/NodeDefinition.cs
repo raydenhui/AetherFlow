@@ -14,7 +14,8 @@ public enum ParameterFieldType
     AddonPicker,
     ItemPicker,
     MenuPicker,
-    LevePicker
+    LevePicker,
+    WorkflowPicker
 }
 
 public sealed record PortDefinition(

@@ -547,3 +547,56 @@ public sealed class ForEachNodeHandler : INodeHandler
         });
     }
 }
+
+public sealed class ReturnNodeHandler : INodeHandler
+{
+    public string TypeId => "core.return";
+
+    public NodeDefinition Definition { get; } = new(
+        TypeId: "core.return",
+        DisplayName: "Return",
+        Category: "Control Flow",
+        Description: "Ends the current workflow or sub-workflow frame early and exposes optional evaluated fields to the caller.",
+        AccentColor: "#10b981",
+        ExecInputs: [new PortDefinition("exec.in", "In")],
+        ExecOutputs: [new PortDefinition("exec.error", "OnError")],
+        Parameters:
+        [
+            new ParameterDefinition(
+                "returnFields",
+                "Return Fields (JSON)",
+                ParameterFieldType.String,
+                WorkflowValue.FromString("{}"),
+                false,
+                "Optional JSON object mapping output field names to expressions or {{ templates }} (e.g. {\"done\": \"true\", \"count\": \"vars.completed\"}).")
+        ]);
+
+    public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
+    {
+        var rawFields = ctx.Node.Config.TryGetValue("returnFields", out var raw) ? raw.AsString() : "{}";
+        if (!TransformNodeHandler.TryParseFieldsObject(rawFields, out var fieldsDoc, out var parseErr))
+            return NodeResult.Fault("INVALID_RETURN_CONFIG", $"Invalid 'returnFields' JSON object: {parseErr}");
+
+        using (fieldsDoc)
+        {
+            var exprCtx = ctx.CreateExpressionContext();
+            var outputs = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            foreach (var prop in fieldsDoc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String)
+                {
+                    outputs[prop.Name] = WorkflowValue.FromJsonElement(prop.Value);
+                }
+                else
+                {
+                    var text = prop.Value.GetString() ?? string.Empty;
+                    outputs[prop.Name] = text.Contains("{{", StringComparison.Ordinal)
+                        ? await ctx.Expressions.ResolveValueAsync(WorkflowValue.FromString(text), exprCtx, ct).ConfigureAwait(false)
+                        : await ctx.Expressions.EvaluateAsync(text, exprCtx, ct).ConfigureAwait(false);
+                }
+            }
+
+            return NodeResult.Return(outputs);
+        }
+    }
+}
