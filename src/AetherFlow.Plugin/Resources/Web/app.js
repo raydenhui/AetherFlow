@@ -3,6 +3,7 @@ import {
   DEFAULT_COMPLETION_CONFIG,
   DEFAULT_STUDIO_SETTINGS,
   GraphStore,
+  MAX_WATCHED_ITEMS,
   computeBackEdgeIds,
   computeEdgeGeometry,
   computeMarqueeRect,
@@ -17,10 +18,12 @@ import {
   isEdgePinnedAbove,
   isParameterVisible,
   mergeValidationIssues,
+  normalizeItemId,
   normalizeSettings,
   parseConfigValue,
   resolveCompletionPresetExpression,
-  slugifyWorkflowId
+  slugifyWorkflowId,
+  togglePinnedItemId
 } from './graph-store.js';
 import {
   EXPRESSION_CATALOG_DEFAULTS,
@@ -118,6 +121,9 @@ const state = {
   validationIssues: [],
   validationTimer: null,
   validationSeq: 0,
+  watchWorkflowTimer: null,
+  invSearchTimer: null,
+  invSearchSeq: 0,
   testPins: {},
 
   selectedNodeIds: new Set(),
@@ -501,6 +507,67 @@ function applyServerSettings(raw) {
     renderEdgeCustomizer();
     renderEdges();
   }
+  if (!els.paneGame.classList.contains('hidden')) {
+    renderGameStatePanel();
+  }
+}
+
+function scheduleWatchWorkflow(immediate = false) {
+  if (state.watchWorkflowTimer) {
+    clearTimeout(state.watchWorkflowTimer);
+    state.watchWorkflowTimer = null;
+  }
+  if (!state.connected) return;
+
+  const send = () => {
+    state.watchWorkflowTimer = null;
+    if (!state.connected) return;
+    const wf = store.workflow || null;
+    rpc('game.watchWorkflow', { workflow: wf }).catch(() => {});
+  };
+
+  if (immediate) send();
+  else state.watchWorkflowTimer = setTimeout(send, 300);
+}
+
+async function setPinnedWatchedItem(rawItemId, shouldPin) {
+  const id = normalizeItemId(rawItemId);
+  if (id === 0) {
+    showToast('Enter a valid FFXIV Item ID.');
+    return false;
+  }
+
+  const current = Array.isArray(state.settings.watchedItemIds) ? state.settings.watchedItemIds : [];
+  if (shouldPin && current.includes(id)) {
+    showToast(`Item #${id} is already pinned.`);
+    return false;
+  }
+  if (shouldPin && current.length >= MAX_WATCHED_ITEMS) {
+    showToast(`Watch list cap (${MAX_WATCHED_ITEMS}) reached. Unpin an item first.`);
+    return false;
+  }
+
+  const nextIds = togglePinnedItemId(current, id, shouldPin, MAX_WATCHED_ITEMS);
+  if (!state.connected) {
+    state.settings = normalizeSettings({ ...state.settings, watchedItemIds: nextIds }, DEFAULT_STUDIO_SETTINGS);
+    renderGameStatePanel();
+    return true;
+  }
+
+  try {
+    const res = await rpc('game.setWatchedItems', { pinnedItemIds: nextIds });
+    if (res && Array.isArray(res.pinnedItemIds)) {
+      state.settings = normalizeSettings({ ...state.settings, watchedItemIds: res.pinnedItemIds }, DEFAULT_STUDIO_SETTINGS);
+    }
+    const fresh = await rpc('game.status').catch(() => null);
+    if (fresh) state.game = fresh;
+    renderGameStatePanel();
+    showToast(shouldPin ? `Pinned Item #${id}` : `Unpinned Item #${id}`);
+    return true;
+  } catch (err) {
+    showToast(`Inventory watch update failed: ${err.message}`);
+    return false;
+  }
 }
 
 function applyExpressionCatalog(symbols) {
@@ -554,6 +621,7 @@ function connect() {
           await loadWorkflowById(target, { silent: true });
         } else if (store.workflow) {
           scheduleValidation();
+          scheduleWatchWorkflow(true);
         }
       }
     } catch (err) {
@@ -664,6 +732,7 @@ async function handleRemoteWorkflowChanged(evt) {
           renderSelectionBar();
           if (getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) renderInspector();
           scheduleValidation();
+          scheduleWatchWorkflow(true);
         }
       }
     } else {
@@ -1733,6 +1802,13 @@ function ensureGameStateDom(list) {
   let condEmpty = null;
   let extWrap = null;
   let extEmpty = null;
+  let watchedInvPinBar = null;
+  let watchedInvSearchInput = null;
+  let watchedInvSearchResults = null;
+  let watchedInvHeading = null;
+  let watchedInvWrap = null;
+  let watchedInvEmpty = null;
+  let watchedInvHelperHeading = null;
 
   for (const grpDef of GAME_STATE_GROUPS) {
     const section = document.createElement('section');
@@ -1768,6 +1844,136 @@ function ensureGameStateDom(list) {
     section.appendChild(head);
     section.appendChild(body);
     syncGameStateGroupCollapse(section, head, grpDef.id);
+
+    if (grpDef.hasWatchedInventory) {
+      watchedInvPinBar = document.createElement('div');
+      watchedInvPinBar.className = 'gs-inv-pin-bar';
+
+      watchedInvSearchInput = document.createElement('input');
+      watchedInvSearchInput.type = 'text';
+      watchedInvSearchInput.className = 'gs-inv-pin-input';
+      watchedInvSearchInput.placeholder = '+ Pin item by name or ID...';
+      watchedInvSearchInput.autocomplete = 'off';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'gs-inv-pin-btn';
+      pinBtn.textContent = '+ Pin';
+
+      watchedInvSearchResults = document.createElement('div');
+      watchedInvSearchResults.className = 'gs-inv-search-results hidden';
+
+      let lastSearchEntries = [];
+
+      const renderSearchResults = (entries) => {
+        lastSearchEntries = Array.isArray(entries) ? entries : [];
+        watchedInvSearchResults.innerHTML = '';
+        if (lastSearchEntries.length === 0) {
+          watchedInvSearchResults.classList.add('hidden');
+          return;
+        }
+        const pinnedSet = new Set(state.settings.watchedItemIds || []);
+        for (const entry of lastSearchEntries) {
+          const rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'gs-inv-search-row';
+          const alreadyPinned = pinnedSet.has(entry.itemId);
+          rowBtn.innerHTML = `
+            <span class="gs-inv-search-name">${escapeHtml(entry.name || `Item #${entry.itemId}`)}</span>
+            <span class="gs-inv-search-meta">#${entry.itemId}${entry.canBeHq ? ' · HQ' : ''}${alreadyPinned ? ' · Pinned' : ''}</span>
+          `;
+          rowBtn.addEventListener('click', async () => {
+            const ok = await setPinnedWatchedItem(entry.itemId, true);
+            if (ok) {
+              watchedInvSearchInput.value = '';
+              lastSearchEntries = [];
+              watchedInvSearchResults.classList.add('hidden');
+              watchedInvSearchResults.innerHTML = '';
+            }
+          });
+          watchedInvSearchResults.appendChild(rowBtn);
+        }
+        watchedInvSearchResults.classList.remove('hidden');
+      };
+
+      const submitPinInput = async () => {
+        const raw = watchedInvSearchInput.value.trim();
+        if (!raw) return;
+        const parsedId = normalizeItemId(raw);
+        const targetId = parsedId > 0 ? parsedId : (lastSearchEntries[0] ? lastSearchEntries[0].itemId : 0);
+        if (targetId === 0) {
+          showToast('Pick a matching item or enter a numeric Item ID.');
+          return;
+        }
+        const ok = await setPinnedWatchedItem(targetId, true);
+        if (ok) {
+          watchedInvSearchInput.value = '';
+          lastSearchEntries = [];
+          watchedInvSearchResults.classList.add('hidden');
+          watchedInvSearchResults.innerHTML = '';
+        }
+      };
+
+      watchedInvSearchInput.addEventListener('input', () => {
+        const q = watchedInvSearchInput.value.trim();
+        if (state.invSearchTimer) {
+          clearTimeout(state.invSearchTimer);
+          state.invSearchTimer = null;
+        }
+        if (!q || !state.connected) {
+          renderSearchResults([]);
+          return;
+        }
+        const reqSeq = ++state.invSearchSeq;
+        state.invSearchTimer = setTimeout(async () => {
+          state.invSearchTimer = null;
+          try {
+            const results = await rpc('game.searchItems', { query: q, limit: 10 });
+            if (reqSeq !== state.invSearchSeq) return;
+            renderSearchResults(results);
+          } catch {
+            if (reqSeq === state.invSearchSeq) renderSearchResults([]);
+          }
+        }, 150);
+      });
+
+      watchedInvSearchInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          submitPinInput();
+        } else if (ev.key === 'Escape') {
+          watchedInvSearchInput.value = '';
+          renderSearchResults([]);
+        }
+      });
+
+      pinBtn.addEventListener('click', submitPinInput);
+
+      watchedInvPinBar.appendChild(watchedInvSearchInput);
+      watchedInvPinBar.appendChild(pinBtn);
+
+      watchedInvHeading = document.createElement('div');
+      watchedInvHeading.className = 'gs-sub-heading';
+      watchedInvHeading.textContent = 'Watched Items (0)';
+
+      watchedInvWrap = document.createElement('div');
+      watchedInvWrap.className = 'gs-inv-list';
+
+      watchedInvEmpty = document.createElement('div');
+      watchedInvEmpty.className = 'empty-note';
+      watchedInvEmpty.textContent = 'No watched items yet. Open or run a workflow, or pin an item above.';
+      watchedInvWrap.appendChild(watchedInvEmpty);
+
+      watchedInvHelperHeading = document.createElement('div');
+      watchedInvHelperHeading.className = 'gs-sub-heading';
+      watchedInvHelperHeading.textContent = 'Inventory Expression Helpers';
+
+      body.appendChild(watchedInvPinBar);
+      body.appendChild(watchedInvSearchResults);
+      body.appendChild(watchedInvHeading);
+      body.appendChild(watchedInvWrap);
+      body.appendChild(watchedInvHelperHeading);
+    }
 
     const groupMetricEntries = [];
     for (const m of grpDef.metrics) {
@@ -1887,6 +2093,14 @@ function ensureGameStateDom(list) {
     extWrap,
     extEmpty,
     extChips: new Map(),
+    watchedInvPinBar,
+    watchedInvSearchInput,
+    watchedInvSearchResults,
+    watchedInvHeading,
+    watchedInvWrap,
+    watchedInvEmpty,
+    watchedInvHelperHeading,
+    watchedInvRows: new Map(),
     noMatchEl
   };
   return gameStateDom;
@@ -1944,6 +2158,119 @@ function reconcileChipList(wrap, chipMap, emptyEl, items, makeTitle, makeCopyTex
   }
 }
 
+function reconcileWatchedInventory(dom, filteredItems) {
+  const wrap = dom.watchedInvWrap;
+  const rowMap = dom.watchedInvRows;
+  const emptyEl = dom.watchedInvEmpty;
+  if (!wrap || !rowMap || !emptyEl) return;
+
+  const keepKeys = new Set();
+  for (const item of filteredItems) keepKeys.add(String(item.itemId));
+
+  for (const [key, entry] of rowMap.entries()) {
+    if (!keepKeys.has(key)) {
+      entry.el.remove();
+      rowMap.delete(key);
+    }
+  }
+
+  if (filteredItems.length === 0) {
+    if (emptyEl.parentNode !== wrap) wrap.appendChild(emptyEl);
+    return;
+  }
+
+  if (emptyEl.parentNode === wrap) emptyEl.remove();
+
+  for (let i = 0; i < filteredItems.length; i++) {
+    const item = filteredItems[i];
+    const key = String(item.itemId);
+    let row = rowMap.get(key);
+    if (!row) {
+      const el = document.createElement('div');
+      el.className = 'gs-inv-row';
+      el.dataset.itemId = key;
+      el.innerHTML = `
+        <div class="gs-inv-row-top">
+          <div class="gs-inv-title-wrap">
+            <span class="gs-inv-name"></span>
+            <span class="gs-inv-id tabular"></span>
+          </div>
+          <div class="gs-inv-badges">
+            <span class="gs-inv-badge is-pinned hidden">Pinned</span>
+            <span class="gs-inv-badge is-auto hidden">Auto</span>
+            <button type="button" class="gs-inv-unpin-btn" title="Unpin item">×</button>
+          </div>
+        </div>
+        <div class="gs-inv-row-bottom">
+          <div class="gs-inv-pills tabular">
+            <span class="gs-inv-pill is-total"></span>
+            <span class="gs-inv-pill is-hq"></span>
+            <span class="gs-inv-pill is-nq"></span>
+          </div>
+          <div class="gs-inv-actions">
+            <button type="button" class="gs-inv-copy-btn gs-inv-copy-all">All</button>
+            <button type="button" class="gs-inv-copy-btn gs-inv-copy-hq">HQ</button>
+          </div>
+        </div>
+      `;
+
+      const nameEl = el.querySelector('.gs-inv-name');
+      const idEl = el.querySelector('.gs-inv-id');
+      const pinnedBadge = el.querySelector('.gs-inv-badge.is-pinned');
+      const autoBadge = el.querySelector('.gs-inv-badge.is-auto');
+      const pinBtn = el.querySelector('.gs-inv-unpin-btn');
+      const totalPill = el.querySelector('.gs-inv-pill.is-total');
+      const hqPill = el.querySelector('.gs-inv-pill.is-hq');
+      const nqPill = el.querySelector('.gs-inv-pill.is-nq');
+      const copyAllBtn = el.querySelector('.gs-inv-copy-all');
+      const copyHqBtn = el.querySelector('.gs-inv-copy-hq');
+
+      const allExpr = `inventory.count(${item.itemId})`;
+      const hqExpr = `inventory.count(${item.itemId}, true)`;
+      copyAllBtn.title = `Copy ${allExpr} (Legacy alias: itemCount(${item.itemId}))`;
+      copyHqBtn.title = `Copy ${hqExpr} (Legacy alias: itemCount(${item.itemId}, true))`;
+      copyAllBtn.addEventListener('click', () => copyText(allExpr));
+      copyHqBtn.addEventListener('click', () => copyText(hqExpr));
+
+      row = {
+        el,
+        nameEl,
+        idEl,
+        pinnedBadge,
+        autoBadge,
+        pinBtn,
+        totalPill,
+        hqPill,
+        nqPill,
+        isPinned: false
+      };
+
+      pinBtn.addEventListener('click', () => {
+        setPinnedWatchedItem(item.itemId, !row.isPinned);
+      });
+
+      rowMap.set(key, row);
+    }
+
+    const displayName = item.name || `Item #${item.itemId}`;
+    setTextIfChanged(row.nameEl, displayName);
+    row.nameEl.title = displayName;
+    setTextIfChanged(row.idEl, `#${item.itemId}`);
+    row.isPinned = Boolean(item.isPinned);
+    row.pinnedBadge.classList.toggle('hidden', !row.isPinned);
+    row.autoBadge.classList.toggle('hidden', !item.isAutoDiscovered);
+    setTextIfChanged(row.pinBtn, row.isPinned ? '×' : '+');
+    row.pinBtn.title = row.isPinned ? 'Unpin item' : 'Pin item permanently';
+    setTextIfChanged(row.totalPill, `Total ${Number(item.totalCount || 0).toLocaleString()}`);
+    setTextIfChanged(row.hqPill, `HQ ${Number(item.hqCount || 0).toLocaleString()}`);
+    setTextIfChanged(row.nqPill, `NQ ${Number(item.nqCount || 0).toLocaleString()}`);
+
+    if (wrap.children[i] !== row.el) {
+      wrap.insertBefore(row.el, wrap.children[i] || null);
+    }
+  }
+}
+
 function setTextIfChanged(el, nextText) {
   if (el.textContent !== nextText) el.textContent = nextText;
 }
@@ -1969,6 +2296,7 @@ function renderGameStatePanel() {
   const pos = gs.playerPosition || { x: 0, y: 0, z: 0 };
   const activeConditions = Array.isArray(gs.activeConditions) ? gs.activeConditions : [];
   const visibleAddons = Array.isArray(gs.visibleAddons) ? gs.visibleAddons : [];
+  const watchedItems = Array.isArray(gs.watchedItems) ? gs.watchedItems : [];
   const isCrafting = activeConditions.some((c) => String(c).toLowerCase() === 'crafting');
 
   setTextIfChanged(dom.metricVals.get('gil'), Number(gs.gil || 0).toLocaleString());
@@ -1995,6 +2323,24 @@ function renderGameStatePanel() {
   }
 
   const query = String(state.gameStateSearch || '').trim();
+  const filteredWatched = query
+    ? watchedItems.filter((item) =>
+        matchesGameStateQuery(
+          query,
+          'Inventory',
+          'watched',
+          item.name,
+          String(item.itemId),
+          `#${item.itemId}`,
+          item.isPinned ? 'Pinned' : '',
+          item.isAutoDiscovered ? 'Auto' : ''
+        ))
+    : watchedItems;
+  if (dom.watchedInvHeading) {
+    setTextIfChanged(dom.watchedInvHeading, `Watched Items (${watchedItems.length})`);
+  }
+  reconcileWatchedInventory(dom, filteredWatched);
+
   const filteredAddons = query
     ? visibleAddons.filter((a) => matchesGameStateQuery(query, 'UI & Addons', 'ui.addonVisible', 'addonVisible', a))
     : visibleAddons;
@@ -2055,11 +2401,24 @@ function renderGameStatePanel() {
   for (const [groupId, grp] of dom.groups.entries()) {
     const titleMatches = query ? matchesGameStateQuery(query, grp.def.title, groupId) : false;
     let shownItems = 0;
+    let shownMetrics = 0;
 
     for (const m of grp.metrics) {
       const hit = !query || titleMatches || matchesGameStateQuery(query, grp.def.title, m.def.label, m.def.expr, m.def.alias);
       m.el.classList.toggle('hidden', !hit);
-      if (hit) shownItems++;
+      if (hit) {
+        shownMetrics++;
+        shownItems++;
+      }
+    }
+
+    if (grp.def.hasWatchedInventory) {
+      const showWatched = !query || titleMatches || filteredWatched.length > 0 || matchesGameStateQuery(query, 'watched', 'inventory');
+      if (dom.watchedInvPinBar) dom.watchedInvPinBar.classList.toggle('hidden', Boolean(query) && !showWatched);
+      if (dom.watchedInvHeading) dom.watchedInvHeading.classList.toggle('hidden', !showWatched);
+      if (dom.watchedInvWrap) dom.watchedInvWrap.classList.toggle('hidden', !showWatched);
+      if (dom.watchedInvHelperHeading) dom.watchedInvHelperHeading.classList.toggle('hidden', shownMetrics === 0);
+      if (showWatched) shownItems += filteredWatched.length;
     }
 
     let shownFlags = 0;
@@ -2099,7 +2458,9 @@ function renderGameStatePanel() {
 
     const badgeCount = grp.def.hasAddons
       ? visibleAddons.length
-      : (grp.def.hasExtensions ? extEntries.size : (grp.metrics.length + grp.flags.length + (grp.def.hasConditions ? activeConditions.length : 0)));
+      : (grp.def.hasExtensions
+          ? extEntries.size
+          : (grp.metrics.length + grp.flags.length + (grp.def.hasConditions ? activeConditions.length : 0) + (grp.def.hasWatchedInventory ? watchedItems.length : 0)));
     setTextIfChanged(grp.countEl, String(badgeCount));
     syncGameStateGroupCollapse(grp.section, grp.head, groupId);
   }
@@ -4676,6 +5037,7 @@ async function loadWorkflowById(id, { silent = false, syncFit = false } = {}) {
     renderVariables();
     renderCanvas();
     applyRunStateIncremental();
+    scheduleWatchWorkflow(true);
     await runValidation();
     if (state.settings.autoFitOnOpen) {
       if (syncFit) fitView();
@@ -4711,7 +5073,10 @@ function syncToolbar() {
     const opt = els.wfSelect.querySelector(`option[value="${cssEscape(store.workflow.id)}"]`);
     if (opt && opt.textContent !== store.workflow.name) opt.textContent = store.workflow.name;
     els.wfSelect.title = store.workflow.name;
-    if (state.connected) scheduleValidation();
+    if (state.connected) {
+      scheduleValidation();
+      scheduleWatchWorkflow(false);
+    }
   }
 }
 store.subscribe(syncToolbar);
@@ -4845,9 +5210,10 @@ els.btnSettingsReset.addEventListener('click', async () => {
 });
 els.btnSettingsSave.addEventListener('click', async () => {
   try {
+    const { watchedItemIds: _omitWatched, ...settingsPatch } = state.settingsDraft || {};
     const saved = state.connected
-      ? await rpc('settings.update', { settings: state.settingsDraft })
-      : normalizeSettings(state.settingsDraft, DEFAULT_STUDIO_SETTINGS);
+      ? await rpc('settings.update', { settings: settingsPatch })
+      : normalizeSettings({ ...state.settings, ...settingsPatch }, DEFAULT_STUDIO_SETTINGS);
     applyServerSettings(saved);
     closeSettingsModal();
     showToast('Plugin settings saved');

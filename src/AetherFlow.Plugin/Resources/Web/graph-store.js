@@ -56,6 +56,9 @@ const DEFAULT_START_HEIGHT = 128;
 const MIN_ZOOM = 0.35;
 const MAX_FIT_ZOOM = 1.0;
 
+export const MAX_WATCHED_ITEMS = 64;
+export const HQ_ITEM_ID_OFFSET = 1000000;
+
 export const DEFAULT_STUDIO_SETTINGS = {
   webServerPort: 38412,
   autoStartWebServer: true,
@@ -73,7 +76,8 @@ export const DEFAULT_STUDIO_SETTINGS = {
   autoFitOnOpen: true,
   canvasWheelMode: 'zoom',
   logLevel: 'INFO',
-  sessionLogPath: ''
+  sessionLogPath: '',
+  watchedItemIds: []
 };
 
 export const DEFAULT_COMPLETION_CONFIG = {
@@ -272,6 +276,48 @@ export function slugifyWorkflowId(name, fallbackTimestamp = null) {
 }
 
 /**
+ * Normalize an FFXIV item ID (stripping >= 1,000,000 HQ offset, dropping <= 0 or invalid values).
+ */
+export function normalizeItemId(raw) {
+  const num = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const intId = Math.trunc(num);
+  if (intId <= 0 || intId > 0xffffffff) return 0;
+  return intId >= HQ_ITEM_ID_OFFSET ? intId % HQ_ITEM_ID_OFFSET : intId;
+}
+
+/**
+ * Normalize, deduplicate, and cap a list of pinned watched item IDs.
+ */
+export function normalizeWatchedItemIds(ids, maxCount = MAX_WATCHED_ITEMS) {
+  if (!Array.isArray(ids) || maxCount <= 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of ids) {
+    const id = normalizeItemId(raw);
+    if (id === 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+/**
+ * Pure helper to pin or unpin an item ID in a normalized watched item list.
+ */
+export function togglePinnedItemId(currentIds, rawItemId, shouldPin, maxCount = MAX_WATCHED_ITEMS) {
+  const list = normalizeWatchedItemIds(currentIds, maxCount);
+  const id = normalizeItemId(rawItemId);
+  if (id === 0) return list;
+  if (shouldPin) {
+    if (list.includes(id) || list.length >= maxCount) return list;
+    return [...list, id];
+  }
+  return list.filter((x) => x !== id);
+}
+
+/**
  * Normalize plugin & studio settings received from server or user drafts.
  */
 export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
@@ -292,6 +338,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
   const canvasWheelMode = VALID_WHEEL_MODES.has(rawWheelMode) ? rawWheelMode : 'zoom';
   const rawLog = String(merged.logLevel || '').toUpperCase();
   const logLevel = rawLog === 'DEBUG' || rawLog === 'WARN' ? rawLog : 'INFO';
+  const watchedItemIds = normalizeWatchedItemIds(merged.watchedItemIds);
 
   return {
     webServerPort: port,
@@ -310,7 +357,8 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     autoFitOnOpen: Boolean(merged.autoFitOnOpen),
     canvasWheelMode,
     logLevel,
-    sessionLogPath: String(merged.sessionLogPath || '')
+    sessionLogPath: String(merged.sessionLogPath || ''),
+    watchedItemIds
   };
 }
 
