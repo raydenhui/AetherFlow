@@ -49,6 +49,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Automatically fit the workflow graph to view when opening a workflow.</summary>
     public bool AutoFitOnOpen { get; set; } = true;
 
+    /// <summary>Canvas mouse-wheel / trackpad gesture mode ("zoom", "auto", or "pan").</summary>
+    public string CanvasWheelMode { get; set; } = "zoom";
+
     /// <summary>Preferred engine log verbosity ("DEBUG", "INFO", or "WARN").</summary>
     public string LogLevel { get; set; } = "INFO";
 

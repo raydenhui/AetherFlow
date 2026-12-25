@@ -27,6 +27,7 @@ public sealed record PluginSettingsSnapshot
     public bool ShowEdgeArrows { get; init; } = true;
     public bool SnapToGrid { get; init; } = false;
     public bool AutoFitOnOpen { get; init; } = true;
+    public string CanvasWheelMode { get; init; } = "zoom";
     public string LogLevel { get; init; } = "INFO";
     public string SessionLogPath { get; init; } = string.Empty;
 
@@ -54,6 +55,13 @@ public sealed record PluginSettingsSnapshot
             _ => "bezier"
         };
 
+        var wheelMode = raw.CanvasWheelMode?.Trim().ToLowerInvariant() switch
+        {
+            "auto" => "auto",
+            "pan" => "pan",
+            _ => "zoom"
+        };
+
         var logLevel = raw.LogLevel?.Trim().ToUpperInvariant() switch
         {
             "DEBUG" => "DEBUG",
@@ -72,6 +80,7 @@ public sealed record PluginSettingsSnapshot
             DefaultMaxRetries = retries,
             Theme = theme,
             DefaultEdgeStyle = edgeStyle,
+            CanvasWheelMode = wheelMode,
             LogLevel = logLevel,
             EmergencyStopHotkey = hotkey,
             SessionLogPath = raw.SessionLogPath ?? string.Empty
@@ -98,6 +107,7 @@ public sealed record PluginSettingsUpdate
     public bool? ShowEdgeArrows { get; init; }
     public bool? SnapToGrid { get; init; }
     public bool? AutoFitOnOpen { get; init; }
+    public string? CanvasWheelMode { get; init; }
     public string? LogLevel { get; init; }
 
     public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
@@ -119,6 +129,7 @@ public sealed record PluginSettingsUpdate
             ShowEdgeArrows = ShowEdgeArrows ?? current.ShowEdgeArrows,
             SnapToGrid = SnapToGrid ?? current.SnapToGrid,
             AutoFitOnOpen = AutoFitOnOpen ?? current.AutoFitOnOpen,
+            CanvasWheelMode = CanvasWheelMode ?? current.CanvasWheelMode,
             LogLevel = LogLevel ?? current.LogLevel
         });
     }
