@@ -649,7 +649,7 @@ public static partial class WorkflowGraphEditor
             ParameterFieldType.Bool => bool.TryParse(text.Trim(), out var b)
                 ? WorkflowValue.FromBool(b)
                 : WorkflowValue.FromString(text),
-            ParameterFieldType.Int or ParameterFieldType.ItemPicker or ParameterFieldType.NpcPicker =>
+            ParameterFieldType.Int or ParameterFieldType.ItemPicker or ParameterFieldType.NpcPicker or ParameterFieldType.LevePicker =>
                 long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)
                     ? WorkflowValue.FromInt(l)
                     : WorkflowValue.FromString(text),

@@ -1,3 +1,4 @@
+using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 
@@ -137,7 +138,7 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                     new("SelectString", "SelectString"),
                     new("SelectIconString", "SelectIconString")
                 ]),
-            new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
+            new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.MenuPicker, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
             new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
         ],
@@ -295,7 +296,7 @@ public sealed class LeveActionNodeHandler : INodeHandler
         ],
         Parameters:
         [
-            new ParameterDefinition("leveId", "Leve ID (Optional)", ParameterFieldType.Int, WorkflowValue.FromInt(0), true, "Levequest ID to accept (0 uses the first matching entry)."),
+            new ParameterDefinition("leveId", "Leve ID (Optional)", ParameterFieldType.LevePicker, WorkflowValue.FromInt(0), true, "Levequest ID to accept (0 matches by Title Substring or first open entry)."),
             new ParameterDefinition("titleContains", "Title Substring", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional leve title substring filter."),
             new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(550))
         ],
@@ -375,6 +376,36 @@ public sealed class LeveActionNodeHandler : INodeHandler
             ["mode"] = WorkflowValue.FromString("accept"),
             ["leveId"] = WorkflowValue.FromInt(leveId)
         });
+    }
+
+    /// <summary>
+    /// Matches the first open (non-accepted) GuildLeve entry whose localized title contains
+    /// <paramref name="titleContains"/> (case-insensitive). Returns false when no entry matches.
+    /// </summary>
+    public static bool TryMatchOpenLeveId(
+        IReadOnlyList<CapturedLeveEntry>? entries,
+        string? titleContains,
+        out uint matchedLeveId)
+    {
+        matchedLeveId = 0;
+        if (entries is null || entries.Count == 0 || string.IsNullOrWhiteSpace(titleContains))
+            return false;
+
+        var needle = titleContains.Trim();
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.IsAccepted || entry.LeveId == 0)
+                continue;
+
+            if (entry.Title.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                matchedLeveId = entry.LeveId;
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

@@ -12,7 +12,9 @@ public enum ParameterFieldType
     Select,
     NpcPicker,
     AddonPicker,
-    ItemPicker
+    ItemPicker,
+    MenuPicker,
+    LevePicker
 }
 
 public sealed record PortDefinition(
