@@ -154,3 +154,15 @@ Completed, faulted, and aborted runs persist off-thread under `<PluginConfigDir>
 - `history/runs/<runId>.json` stores the full `RunHistoryDetail` (`summary`, chronological `trace` of `ExecutionStepTrace` with nesting `depth`, run-scoped `logs`, `nodePins`, `finalVariables`, and `callStack`).
 - **Bounds & retention:** Per-run traces cap at `500` steps (first 50 + rolling tail 450), per-run logs cap at `MaxLogsPerRunRecord` (`50–2000`, default `500`), individual string/JSON values truncate at `4096` chars, and disk storage enforces both `MaxExecutionHistoryRecords` (`10–1000`, default `200`) and a `25 MiB` total safety cap on `runs/`.
 - **Crash recovery:** Every write uses atomic temp-file replacement. Corrupt `index.json` files are quarantined as `index.corrupt.<utc>.json` and rebuilt from valid `runs/*.json` files. Unwritable directories fail open to an in-memory ring buffer.
+
+## Automatic Workflow Triggers (`WorkflowTriggerEngine`)
+
+Workflows may define optional top-level `triggersEnabled` (`bool`, default `false`) and `triggers` (`WorkflowTrigger[]`, omitted when empty) fields without changing `schemaVersion: 1` or the single `core.start` node invariant:
+- **Two-level arming & kill-switch:** Automatic execution requires both global `TriggersArmed` (default `false`) and per-workflow `triggersEnabled`. Pressing Emergency Stop (`Ctrl+Shift+Backspace`) or running `/af stop` automatically disarms triggers when `DisarmTriggersOnEmergencyStop` (default `true`) is enabled. Triggers suppress while `!IsLoggedIn || IsBetweenAreas || IsDead` and seed rising-edge state on arm/login.
+- **Trigger kinds:**
+  - `gameState`: Rising-edge expression check with `holdMs` debounce, `pollIntervalMs` (clamped `>= 1000 ms` when invoking unwatched micro-dispatched `IGameGateway` calls; watched items read zero-dispatch from `LatestSnapshot.WatchedItems`), and `cooldownMs` (`>= 500 ms`).
+  - `interval`: Periodic schedule (`intervalMs >= 1000`), `onlyWhenIdle` guard, and optional `condition`.
+  - `chat`: Matches `chatTypes` allowlist, `senderFilter`, and regex `chatPattern` (100 ms timeout) off-thread via a bounded channel fed by `IChatGui.ChatMessage`.
+  - `hotkey`: Custom chord (e.g. `Ctrl+Alt+1` or `F9`) scanned via a `Volatile`-swapped struct array with zero per-frame allocations, suppressed during FFXIV chat or ImGui `WantTextInput`. Non-function keys require at least one modifier, and `Ctrl+Shift+Backspace` is rejected with `RESERVED_HOTKEY`.
+- **Conflict policies:** `skip` (default), `queueOne` (bounded 4-entry deduplicated FIFO re-validated before launch), and `preempt` (stops active run and awaits termination with a 2 s timeout).
+- **Runtime payload:** Firing populates `core.start` output `trigger` (accessible via `nodes.<startId>.trigger.*` and `$trigger.*`) and records `TriggerSource` (`trigger:gamestate` / `trigger:interval` / `trigger:chat` / `trigger:hotkey`) and `TriggerId` in `RunSummary`.

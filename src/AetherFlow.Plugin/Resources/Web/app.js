@@ -8915,6 +8915,7 @@ function hasOpenModalOrMenu() {
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
     !els.studioBackdrop.classList.contains('hidden') ||
+    (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
     !els.contextMenu.classList.contains('hidden') ||
     !els.quickNodePicker.classList.contains('hidden') ||
     !els.wfMenu.classList.contains('hidden') ||
@@ -8966,6 +8967,7 @@ window.addEventListener('keydown', (e) => {
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
+    if (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) { closeTriggersModal(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
     if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
@@ -8983,6 +8985,7 @@ window.addEventListener('keydown', (e) => {
       !els.dialogBackdrop.classList.contains('hidden') ||
       !els.livePickerBackdrop.classList.contains('hidden') ||
       !els.shortcutsBackdrop.classList.contains('hidden') ||
+      (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
       !els.exprRefBackdrop.classList.contains('hidden') ||
       !els.nodeDetailBackdrop.classList.contains('hidden') ||
       !els.settingsBackdrop.classList.contains('hidden') ||
@@ -9008,6 +9011,7 @@ window.addEventListener('keydown', (e) => {
     !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
+    (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
