@@ -14,6 +14,8 @@ public sealed record PluginSettingsSnapshot
     public const int MinDefaultTimeoutMs = 0;
     public const int MaxDefaultTimeoutMs = 300_000;
     public const int MaxDefaultRetries = 20;
+    public const int MinStuckWatchdogThreshold = 5;
+    public const int MaxStuckWatchdogThreshold = 100;
     public const int MaxWatchedItems = WorkflowItemExtractor.MaxWatchedItems;
     public const int DefaultMaxExecutionHistoryRecords = 200;
     public const int MinExecutionHistoryRecords = 10;
@@ -27,6 +29,12 @@ public sealed record PluginSettingsSnapshot
     public bool AbortOnLogout { get; init; } = true;
     public bool PauseOnDeath { get; init; } = true;
     public bool PauseOnZoneChange { get; init; } = true;
+    public bool PauseOnCutscene { get; init; } = true;
+    public bool PauseOnDutyPop { get; init; } = true;
+    public bool PauseOnTell { get; init; } = false;
+    public bool PauseOnGmChat { get; init; } = true;
+    public int StuckWatchdogThreshold { get; init; } = 0;
+    public bool ShowMiniHudWhenRunning { get; init; } = false;
     public string EmergencyStopHotkey { get; init; } = "Ctrl+Shift+Backspace";
     public int DefaultNodeTimeoutMs { get; init; } = 10_000;
     public int DefaultMaxRetries { get; init; } = 0;
@@ -46,6 +54,9 @@ public sealed record PluginSettingsSnapshot
 
     public static PluginSettingsSnapshot Default { get; } = new();
 
+    public static int NormalizeStuckWatchdogThreshold(int value)
+        => value <= 0 ? 0 : Math.Clamp(value, MinStuckWatchdogThreshold, MaxStuckWatchdogThreshold);
+
     public static PluginSettingsSnapshot Normalize(PluginSettingsSnapshot raw)
     {
         ArgumentNullException.ThrowIfNull(raw);
@@ -62,6 +73,7 @@ public sealed record PluginSettingsSnapshot
         var maxLogsPerRun = raw.MaxLogsPerRunRecord == 0
             ? DefaultMaxLogsPerRunRecord
             : Math.Clamp(raw.MaxLogsPerRunRecord, MinLogsPerRunRecord, MaxLogsPerRunRecordLimit);
+        var watchdogThreshold = NormalizeStuckWatchdogThreshold(raw.StuckWatchdogThreshold);
 
         var theme = string.Equals(raw.Theme, "light", StringComparison.OrdinalIgnoreCase)
             ? "light"
@@ -97,6 +109,7 @@ public sealed record PluginSettingsSnapshot
         return raw with
         {
             WebServerPort = port,
+            StuckWatchdogThreshold = watchdogThreshold,
             DefaultNodeTimeoutMs = timeout,
             DefaultMaxRetries = retries,
             Theme = theme,
@@ -123,6 +136,12 @@ public sealed record PluginSettingsUpdate
     public bool? AbortOnLogout { get; init; }
     public bool? PauseOnDeath { get; init; }
     public bool? PauseOnZoneChange { get; init; }
+    public bool? PauseOnCutscene { get; init; }
+    public bool? PauseOnDutyPop { get; init; }
+    public bool? PauseOnTell { get; init; }
+    public bool? PauseOnGmChat { get; init; }
+    public int? StuckWatchdogThreshold { get; init; }
+    public bool? ShowMiniHudWhenRunning { get; init; }
     public int? DefaultNodeTimeoutMs { get; init; }
     public int? DefaultMaxRetries { get; init; }
     public string? Theme { get; init; }
@@ -149,6 +168,12 @@ public sealed record PluginSettingsUpdate
             AbortOnLogout = AbortOnLogout ?? current.AbortOnLogout,
             PauseOnDeath = PauseOnDeath ?? current.PauseOnDeath,
             PauseOnZoneChange = PauseOnZoneChange ?? current.PauseOnZoneChange,
+            PauseOnCutscene = PauseOnCutscene ?? current.PauseOnCutscene,
+            PauseOnDutyPop = PauseOnDutyPop ?? current.PauseOnDutyPop,
+            PauseOnTell = PauseOnTell ?? current.PauseOnTell,
+            PauseOnGmChat = PauseOnGmChat ?? current.PauseOnGmChat,
+            StuckWatchdogThreshold = StuckWatchdogThreshold ?? current.StuckWatchdogThreshold,
+            ShowMiniHudWhenRunning = ShowMiniHudWhenRunning ?? current.ShowMiniHudWhenRunning,
             DefaultNodeTimeoutMs = DefaultNodeTimeoutMs ?? current.DefaultNodeTimeoutMs,
             DefaultMaxRetries = DefaultMaxRetries ?? current.DefaultMaxRetries,
             Theme = Theme ?? current.Theme,

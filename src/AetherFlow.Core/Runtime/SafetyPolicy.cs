@@ -21,13 +21,22 @@ public readonly record struct SafetyAction(SafetyActionKind Kind, string? Reason
 public sealed record SafetyPolicyOptions(
     bool AbortOnLogout = true,
     bool PauseOnDeath = true,
-    bool PauseOnZoneChange = true);
+    bool PauseOnZoneChange = true,
+    bool PauseOnCutscene = true,
+    bool PauseOnDutyPop = true,
+    bool PauseOnTell = false,
+    bool PauseOnGmChat = true);
+
+public readonly record struct SafetySignals(long TellSeq = 0, long GmChatSeq = 0)
+{
+    public static readonly SafetySignals None = default;
+}
 
 /// <summary>
 /// Pure, deterministic safety state-machine evaluated on each game tick.
 /// Tracks initial territory per run (re-anchoring after zone-change pause and ignoring territory 0
-/// and loading screens), edge-latches emergency stop hotkey, logout, and death, and returns a
-/// SafetyAction without side effects.
+/// and loading screens), edge-latches emergency stop hotkey, logout, death, cutscene, duty pop,
+/// incoming Tell, and GM chat signals, and returns a SafetyAction without side effects.
 /// </summary>
 public sealed class SafetyPolicy
 {
@@ -35,6 +44,10 @@ public sealed class SafetyPolicy
     private bool _hotkeyLatch;
     private bool _logoutLatch;
     private bool _deathLatch;
+    private bool _cutsceneLatch;
+    private bool _dutyPopLatch;
+    private long? _baselineTellSeq;
+    private long? _baselineGmChatSeq;
     private string? _lastRunId;
 
     public uint? RunStartTerritory => _runStartTerritory;
@@ -44,7 +57,8 @@ public sealed class SafetyPolicy
         GameStateSnapshot snapshot,
         bool emergencyStopHotkeyPressed,
         SafetyPolicyOptions options,
-        string? runId = null)
+        string? runId = null,
+        SafetySignals signals = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(options);
@@ -62,7 +76,16 @@ public sealed class SafetyPolicy
             _runStartTerritory = null;
             _logoutLatch = false;
             _deathLatch = false;
+            _cutsceneLatch = false;
+            _dutyPopLatch = false;
+            _baselineTellSeq = signals.TellSeq;
+            _baselineGmChatSeq = signals.GmChatSeq;
         }
+
+        // Seed chat sequence baselines at run start so messages received before starting
+        // a workflow never trigger a false pause or stop on the first tick.
+        _baselineTellSeq ??= signals.TellSeq;
+        _baselineGmChatSeq ??= signals.GmChatSeq;
 
         // Emergency stop hotkey edge-latch: triggers once per press and re-arms on release.
         if (emergencyStopHotkeyPressed)
@@ -91,6 +114,22 @@ public sealed class SafetyPolicy
             return SafetyAction.None;
         }
 
+        // GM chat: immediate Stop (even while paused) for maximum safety.
+        if (options.PauseOnGmChat)
+        {
+            if (signals.GmChatSeq > _baselineGmChatSeq.Value)
+            {
+                _baselineGmChatSeq = signals.GmChatSeq;
+                return SafetyAction.Stop("Safety Supervisor: GM chat message detected");
+            }
+            if (signals.GmChatSeq < _baselineGmChatSeq.Value)
+                _baselineGmChatSeq = signals.GmChatSeq;
+        }
+        else
+        {
+            _baselineGmChatSeq = signals.GmChatSeq;
+        }
+
         // Death edge-latch: fires Pause once while Running until player revives, a new run starts, or Reset() is called.
         if (!snapshot.IsDead)
         {
@@ -104,6 +143,50 @@ public sealed class SafetyPolicy
                 return SafetyAction.Pause("Safety Supervisor: player unconscious");
             }
             return SafetyAction.None;
+        }
+
+        // Cutscene edge-latch: pauses once when entering a cutscene; stays latched on resume until cutscene ends.
+        if (!snapshot.IsInCutscene)
+        {
+            _cutsceneLatch = false;
+        }
+        else if (options.PauseOnCutscene && runStatus == RunStatus.Running)
+        {
+            if (!_cutsceneLatch)
+            {
+                _cutsceneLatch = true;
+                return SafetyAction.Pause("Safety Supervisor: cutscene started");
+            }
+        }
+
+        // Duty Finder pop edge-latch: pauses once when ContentsFinderConfirm opens; re-arms when it closes.
+        if (!snapshot.IsDutyPopped)
+        {
+            _dutyPopLatch = false;
+        }
+        else if (options.PauseOnDutyPop && runStatus == RunStatus.Running)
+        {
+            if (!_dutyPopLatch)
+            {
+                _dutyPopLatch = true;
+                return SafetyAction.Pause("Safety Supervisor: Duty Finder ready (ContentsFinderConfirm)");
+            }
+        }
+
+        // Incoming Tell (opt-in): pauses on new incoming Tell while Running, and re-anchors while Paused
+        // or disabled so resuming does not immediately re-pause on already-seen messages.
+        if (!options.PauseOnTell || runStatus == RunStatus.Paused)
+        {
+            _baselineTellSeq = signals.TellSeq;
+        }
+        else if (signals.TellSeq > _baselineTellSeq.Value)
+        {
+            _baselineTellSeq = signals.TellSeq;
+            return SafetyAction.Pause("Safety Supervisor: incoming Tell received");
+        }
+        else if (signals.TellSeq < _baselineTellSeq.Value)
+        {
+            _baselineTellSeq = signals.TellSeq;
         }
 
         // Zone change: ignore loading screens and transient TerritoryType == 0; re-anchor after firing Pause
@@ -132,6 +215,10 @@ public sealed class SafetyPolicy
         _hotkeyLatch = false;
         _logoutLatch = false;
         _deathLatch = false;
+        _cutsceneLatch = false;
+        _dutyPopLatch = false;
+        _baselineTellSeq = null;
+        _baselineGmChatSeq = null;
         _lastRunId = null;
     }
 }

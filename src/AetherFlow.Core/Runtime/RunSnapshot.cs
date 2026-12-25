@@ -67,4 +67,5 @@ public sealed record RunSnapshot(
     IReadOnlyList<ExecutionFrameSnapshot>? CallStack = null,
     DateTimeOffset? StartedAtUtc = null,
     DateTimeOffset? FinishedAtUtc = null,
-    double ElapsedMs = 0);
+    double ElapsedMs = 0,
+    string? ActiveNodeLabel = null);

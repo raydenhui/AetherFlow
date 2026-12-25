@@ -437,6 +437,43 @@ public sealed class NamespacedExpressionTests
         }
     }
 
+    [Fact]
+    public async Task SafetyFlags_EvaluateInNamespacedExpressionsAndZeroArgCalls()
+    {
+        var gw = new FakeGameGateway
+        {
+            LatestSnapshot = new GameStateSnapshot
+            {
+                IsLoggedIn = true,
+                IsInCutscene = true,
+                IsBoundByDuty = true,
+                IsDutyPopped = true
+            }
+        };
+        var eval = new ExpressionEvaluator();
+        var ctx = new ExpressionContext(
+            new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+            new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+            gw);
+
+        Assert.True((await eval.EvaluateAsync("character.isInCutscene", ctx, CancellationToken.None)).AsBool());
+        Assert.True((await eval.EvaluateAsync("character.isInCutscene()", ctx, CancellationToken.None)).AsBool());
+        Assert.True((await eval.EvaluateAsync("world.isBoundByDuty", ctx, CancellationToken.None)).AsBool());
+        Assert.True((await eval.EvaluateAsync("world.isBoundByDuty()", ctx, CancellationToken.None)).AsBool());
+        Assert.True((await eval.EvaluateAsync("ui.isDutyPopped", ctx, CancellationToken.None)).AsBool());
+        Assert.True((await eval.EvaluateAsync("ui.isDutyPopped()", ctx, CancellationToken.None)).AsBool());
+
+        gw.LatestSnapshot = gw.LatestSnapshot with { IsInCutscene = false, IsBoundByDuty = false, IsDutyPopped = false };
+        Assert.False((await eval.EvaluateAsync("character.isInCutscene", ctx, CancellationToken.None)).AsBool());
+        Assert.False((await eval.EvaluateAsync("world.isBoundByDuty", ctx, CancellationToken.None)).AsBool());
+        Assert.False((await eval.EvaluateAsync("ui.isDutyPopped", ctx, CancellationToken.None)).AsBool());
+
+        var symbols = ExpressionCatalog.Default.GetSymbols();
+        Assert.Contains(symbols, static s => s.Id == "character.isInCutscene" && s.Group == "Character" && s.SnapshotKey == "isInCutscene");
+        Assert.Contains(symbols, static s => s.Id == "world.isBoundByDuty" && s.Group == "World" && s.SnapshotKey == "isBoundByDuty");
+        Assert.Contains(symbols, static s => s.Id == "ui.isDutyPopped" && s.Group == "UI" && s.SnapshotKey == "isDutyPopped");
+    }
+
     private static async Task<JsonDocument> ReceiveJsonAsync(ClientWebSocket ws)
     {
         var buf = new byte[16 * 1024];

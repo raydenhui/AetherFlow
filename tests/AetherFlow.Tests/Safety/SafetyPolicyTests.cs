@@ -9,11 +9,17 @@ public sealed class SafetyPolicyTests
         uint territory = 962,
         bool isLoggedIn = true,
         bool isDead = false,
-        bool isBetweenAreas = false) => new()
+        bool isBetweenAreas = false,
+        bool isInCutscene = false,
+        bool isBoundByDuty = false,
+        bool isDutyPopped = false) => new()
     {
         IsLoggedIn = isLoggedIn,
         IsDead = isDead,
         IsBetweenAreas = isBetweenAreas,
+        IsInCutscene = isInCutscene,
+        IsBoundByDuty = isBoundByDuty,
+        IsDutyPopped = isDutyPopped,
         TerritoryType = territory
     };
 
@@ -212,5 +218,149 @@ public sealed class SafetyPolicyTests
         // Re-arms on Reset()
         policy.Reset();
         Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, dead, false, opts, "r3").Kind);
+    }
+
+    [Fact]
+    public void CutscenePausesOnceStaysLatchedOnResumeAndRearmsWhenCutsceneEnds()
+    {
+        var policy = new SafetyPolicy();
+        var enabled = new SafetyPolicyOptions(PauseOnCutscene: true);
+        var disabled = new SafetyPolicyOptions(PauseOnCutscene: false);
+        var normal = OnlineSnapshot(isInCutscene: false);
+        var cutscene = OnlineSnapshot(isInCutscene: true);
+
+        // Disabled option ignores cutscenes
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, cutscene, false, disabled, "r1").Kind);
+
+        // Entering cutscene while Running triggers Pause once
+        var pause = policy.Evaluate(RunStatus.Running, cutscene, false, enabled, "r1");
+        Assert.Equal(SafetyActionKind.Pause, pause.Kind);
+        Assert.Contains("cutscene", pause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // While Paused -> None
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Paused, cutscene, false, enabled, "r1").Kind);
+
+        // Resuming while STILL in cutscene does not immediately re-pause (edge-latched)
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, cutscene, false, enabled, "r1").Kind);
+
+        // Cutscene ends -> latch re-arms
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, normal, false, enabled, "r1").Kind);
+
+        // Next cutscene pauses again
+        var pause2 = policy.Evaluate(RunStatus.Running, cutscene, false, enabled, "r1");
+        Assert.Equal(SafetyActionKind.Pause, pause2.Kind);
+
+        // New runId also re-arms latch cleanly
+        var pauseNewRun = policy.Evaluate(RunStatus.Running, cutscene, false, enabled, "r2");
+        Assert.Equal(SafetyActionKind.Pause, pauseNewRun.Kind);
+    }
+
+    [Fact]
+    public void DutyPopPausesOnceStaysLatchedOnResumeAndRearmsWhenClosed()
+    {
+        var policy = new SafetyPolicy();
+        var enabled = new SafetyPolicyOptions(PauseOnDutyPop: true);
+        var disabled = new SafetyPolicyOptions(PauseOnDutyPop: false);
+        var normal = OnlineSnapshot(isDutyPopped: false);
+        var popped = OnlineSnapshot(isDutyPopped: true);
+
+        // Disabled option ignores duty pop
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, popped, false, disabled, "r1").Kind);
+
+        // Duty pop while Running triggers Pause once
+        var pause = policy.Evaluate(RunStatus.Running, popped, false, enabled, "r1");
+        Assert.Equal(SafetyActionKind.Pause, pause.Kind);
+        Assert.Contains("Duty Finder", pause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Paused or resumed while still open stays latched
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Paused, popped, false, enabled, "r1").Kind);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, popped, false, enabled, "r1").Kind);
+
+        // Popup closes -> latch re-arms
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, normal, false, enabled, "r1").Kind);
+
+        // Subsequent Duty pop triggers Pause again
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, popped, false, enabled, "r1").Kind);
+    }
+
+    [Fact]
+    public void IncomingTellSeedsAtRunStartPausesOnlyWhenEnabledAndReanchorsAcrossPauseResume()
+    {
+        var policy = new SafetyPolicy();
+        var defaultOpts = new SafetyPolicyOptions(); // PauseOnTell defaults to false
+        var tellOpts = new SafetyPolicyOptions(PauseOnTell: true);
+        var snap = OnlineSnapshot();
+
+        // Default is opt-in (false): tells do not pause
+        Assert.False(defaultOpts.PauseOnTell);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r0", new SafetySignals(TellSeq: 5)).Kind);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r0", new SafetySignals(TellSeq: 6)).Kind);
+
+        // New run seeds baseline to TellSeq=10 so pre-existing tells NEVER pause on first tick
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r1", new SafetySignals(TellSeq: 10)).Kind);
+
+        // New tell arrives (11 > 10) -> Pause
+        var pause = policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r1", new SafetySignals(TellSeq: 11));
+        Assert.Equal(SafetyActionKind.Pause, pause.Kind);
+        Assert.Contains("Tell", pause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Another tell arrives while Paused (12) -> re-anchors while Paused
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Paused, snap, false, tellOpts, "r1", new SafetySignals(TellSeq: 12)).Kind);
+
+        // Resuming does NOT immediately re-pause on tell 11 or 12
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r1", new SafetySignals(TellSeq: 12)).Kind);
+
+        // Subsequent tell (13 > 12) pauses again
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r1", new SafetySignals(TellSeq: 13)).Kind);
+
+        // Starting a fresh runId with TellSeq=50 seeds baseline cleanly to 50
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r2", new SafetySignals(TellSeq: 50)).Kind);
+        Assert.Equal(SafetyActionKind.Pause, policy.Evaluate(RunStatus.Running, snap, false, tellOpts, "r2", new SafetySignals(TellSeq: 51)).Kind);
+    }
+
+    [Fact]
+    public void GmChatAbortsImmediatelyWhenRunningOrPausedAndSeedsBaselineAtRunStart()
+    {
+        var policy = new SafetyPolicy();
+        var defaultOpts = new SafetyPolicyOptions(); // PauseOnGmChat defaults to true
+        var disabledOpts = new SafetyPolicyOptions(PauseOnGmChat: false);
+        var snap = OnlineSnapshot();
+
+        Assert.True(defaultOpts.PauseOnGmChat);
+
+        // Pre-existing GM counter (GmChatSeq=3) seeded at run start does not fire on tick 1
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r1", new SafetySignals(GmChatSeq: 3)).Kind);
+
+        // New GM message while Running -> immediate Stop
+        var stop1 = policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r1", new SafetySignals(GmChatSeq: 4));
+        Assert.Equal(SafetyActionKind.Stop, stop1.Kind);
+        Assert.Contains("GM chat", stop1.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Same counter does not re-emit Stop
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r1", new SafetySignals(GmChatSeq: 4)).Kind);
+
+        // New GM message while Paused ALSO triggers immediate Stop
+        var stopWhilePaused = policy.Evaluate(RunStatus.Paused, snap, false, defaultOpts, "r1", new SafetySignals(GmChatSeq: 5));
+        Assert.Equal(SafetyActionKind.Stop, stopWhilePaused.Kind);
+
+        // Disabled option ignores GM messages and advances baseline
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, disabledOpts, "r1", new SafetySignals(GmChatSeq: 6)).Kind);
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, snap, false, defaultOpts, "r1", new SafetySignals(GmChatSeq: 6)).Kind);
+    }
+
+    [Fact]
+    public void GmChatStopTakesPriorityOverPauseSignals()
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions(PauseOnTell: true);
+
+        // Seed run baseline
+        Assert.Equal(SafetyActionKind.None, policy.Evaluate(RunStatus.Running, OnlineSnapshot(962), false, opts, "r1", new SafetySignals(1, 1)).Kind);
+
+        // Simultaneous GM chat + death + cutscene + duty pop + tell + zone change -> GM chat Stop wins
+        var worstPauseSnap = OnlineSnapshot(territory: 129, isDead: true, isInCutscene: true, isDutyPopped: true);
+        var action = policy.Evaluate(RunStatus.Running, worstPauseSnap, false, opts, "r1", new SafetySignals(TellSeq: 2, GmChatSeq: 2));
+        Assert.Equal(SafetyActionKind.Stop, action.Kind);
+        Assert.Contains("GM chat", action.Reason, StringComparison.OrdinalIgnoreCase);
     }
 }

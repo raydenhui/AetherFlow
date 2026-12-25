@@ -40,6 +40,7 @@ public sealed class WorkflowRunner : IDisposable
     private string? _stopReason;
     private string? _activeRunId;
     private BoundedHeadTailBuffer<RunLogEntry>? _activeRunLogs;
+    private int _stuckWatchdogThreshold;
     private bool _disposed;
 
     private RunSnapshot _latestSnapshot = new(
@@ -54,7 +55,8 @@ public sealed class WorkflowRunner : IDisposable
         Variables: new Dictionary<string, WorkflowValue>(),
         NodePins: new Dictionary<string, NodePinSnapshot>(),
         Breakpoints: [],
-        CallStack: []);
+        CallStack: [],
+        ActiveNodeLabel: null);
 
     public WorkflowRunner(
         INodeRegistry registry,
@@ -63,7 +65,8 @@ public sealed class WorkflowRunner : IDisposable
         TimeProvider? time = null,
         IWorkflowResolver? workflowResolver = null,
         IExecutionHistoryStore? historyStore = null,
-        int maxLogsPerRun = PluginSettingsSnapshot.DefaultMaxLogsPerRunRecord)
+        int maxLogsPerRun = PluginSettingsSnapshot.DefaultMaxLogsPerRunRecord,
+        int stuckWatchdogThreshold = 0)
     {
         _registry = registry;
         _game = game;
@@ -72,6 +75,7 @@ public sealed class WorkflowRunner : IDisposable
         _workflowResolver = workflowResolver;
         _historyStore = historyStore;
         _maxLogsPerRun = Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit);
+        _stuckWatchdogThreshold = PluginSettingsSnapshot.NormalizeStuckWatchdogThreshold(stuckWatchdogThreshold);
     }
 
     public event Action<RunSnapshot>? SnapshotChanged;
@@ -80,6 +84,17 @@ public sealed class WorkflowRunner : IDisposable
 
     public void SetMaxLogsPerRunRecord(int maxLogsPerRun)
         => Volatile.Write(ref _maxLogsPerRun, Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit));
+
+    /// <summary>
+    /// Opt-in stuck/no-progress watchdog threshold (0 = disabled, or clamped to 5..100).
+    /// When a single game.* action node repeats this many consecutive times with no change
+    /// in TerritoryType, Gil, LeveAllowances, AcceptedLeveQuests, or VisibleAddons, the runner pauses.
+    /// </summary>
+    public int StuckWatchdogThreshold
+    {
+        get => Volatile.Read(ref _stuckWatchdogThreshold);
+        set => Volatile.Write(ref _stuckWatchdogThreshold, PluginSettingsSnapshot.NormalizeStuckWatchdogThreshold(value));
+    }
 
     public RunSnapshot LatestSnapshot => Volatile.Read(ref _latestSnapshot);
 
@@ -247,7 +262,8 @@ public sealed class WorkflowRunner : IDisposable
                 CallStack: [new ExecutionFrameSnapshot(graph.Id, graph.Name, startNode.Id, 0)],
                 StartedAtUtc: startedAtUtc,
                 FinishedAtUtc: null,
-                ElapsedMs: 0);
+                ElapsedMs: 0,
+                ActiveNodeLabel: FormatNodeLabel(startNode));
             Volatile.Write(ref _latestSnapshot, initialSnapshot);
 
             // Do not pass cts.Token to Task.Run so ExecuteGraphLoopAsync always executes its
@@ -260,7 +276,7 @@ public sealed class WorkflowRunner : IDisposable
         return runTask;
     }
 
-    public void Pause(string reason = "Paused by user")
+    public void Pause(string reason = "Paused by user", string logLevel = "INFO")
     {
         RunSnapshot? next = null;
         string? activeNodeId = null;
@@ -284,7 +300,7 @@ public sealed class WorkflowRunner : IDisposable
         if (next is not null)
         {
             NotifySnapshotChanged(next);
-            AppendLog("INFO", activeNodeId, reason, runId);
+            AppendLog(logLevel, activeNodeId, reason, runId);
         }
     }
 
@@ -389,6 +405,9 @@ public sealed class WorkflowRunner : IDisposable
         var steps = 0;
         var traceSeq = 0;
         string? lastEdgeId = null;
+        string? watchdogLastGameNodeKey = null;
+        WatchdogStateSignature watchdogLastSig = default;
+        var watchdogStagnantStreak = 0;
 
         void LogForRun(string level, string? nodeId, string message) => AppendLog(level, nodeId, message, runId, runLogs);
 
@@ -497,6 +516,8 @@ public sealed class WorkflowRunner : IDisposable
                 PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
 
                 var nodeStartUtc = _time.GetUtcNow();
+                var isGameActionNode = currentNode.Type.StartsWith("game.", StringComparison.OrdinalIgnoreCase);
+                var preGameSig = isGameActionNode ? new WatchdogStateSignature(_game.LatestSnapshot) : default;
                 var nodeStartTs = _time.GetTimestamp();
                 var result = await ExecuteWithResilienceAsync(
                     handler,
@@ -505,6 +526,39 @@ public sealed class WorkflowRunner : IDisposable
                     LogForRun,
                     ct).ConfigureAwait(false);
                 var nodeElapsedMs = Math.Round(_time.GetElapsedTime(nodeStartTs).TotalMilliseconds, 1);
+
+                var watchdogTriggered = false;
+                if (isGameActionNode)
+                {
+                    var postGameSig = new WatchdogStateSignature(_game.LatestSnapshot);
+                    var nodeKey = $"{frame.Graph.Id}:{currentNode.Id}";
+
+                    if (!preGameSig.Equals(postGameSig))
+                    {
+                        // Observable game state changed during this action: reset stagnation streak.
+                        watchdogLastGameNodeKey = nodeKey;
+                        watchdogLastSig = postGameSig;
+                        watchdogStagnantStreak = 0;
+                    }
+                    else if (string.Equals(nodeKey, watchdogLastGameNodeKey, StringComparison.Ordinal) &&
+                             watchdogLastSig.Equals(postGameSig))
+                    {
+                        watchdogStagnantStreak++;
+                    }
+                    else
+                    {
+                        watchdogLastGameNodeKey = nodeKey;
+                        watchdogLastSig = postGameSig;
+                        watchdogStagnantStreak = 1;
+                    }
+
+                    var threshold = Volatile.Read(ref _stuckWatchdogThreshold);
+                    if (threshold > 0 && watchdogStagnantStreak >= threshold)
+                    {
+                        watchdogTriggered = true;
+                        watchdogStagnantStreak = 0;
+                    }
+                }
 
                 var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>();
                 frame.NodeOutputs[currentNode.Id] = outputs;
@@ -549,6 +603,8 @@ public sealed class WorkflowRunner : IDisposable
 
                     if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, nodePins, ref lastEdgeId, LogForRun))
                     {
+                        if (watchdogTriggered)
+                            Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
                         ArmPauseIfStepOnce();
                         await Task.Yield();
                         continue;
@@ -578,6 +634,8 @@ public sealed class WorkflowRunner : IDisposable
                 var outPort = result.ExecOutPort ?? "exec.out";
                 if (AdvanceFrameOnPort(frame, currentNode.Id, outPort, ref lastEdgeId))
                 {
+                    if (watchdogTriggered)
+                        Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
                     ArmPauseIfStepOnce();
                     await Task.Yield();
                 }
@@ -1016,6 +1074,7 @@ public sealed class WorkflowRunner : IDisposable
     {
         var elapsedMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
         var stackSnapshot = BuildCallStackSnapshot(callStack);
+        var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         RunSnapshot snapshot;
 
         lock (_gate)
@@ -1035,7 +1094,8 @@ public sealed class WorkflowRunner : IDisposable
                 CallStack: stackSnapshot,
                 StartedAtUtc: startedAtUtc,
                 FinishedAtUtc: null,
-                ElapsedMs: elapsedMs);
+                ElapsedMs: elapsedMs,
+                ActiveNodeLabel: activeNodeLabel);
 
             Volatile.Write(ref _latestSnapshot, snapshot);
         }
@@ -1069,6 +1129,7 @@ public sealed class WorkflowRunner : IDisposable
         var stackSnapshot = BuildCallStackSnapshot(callStack);
         var varsSnapshot = new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal);
         var pinsSnapshot = new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
+        var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         RunSnapshot snapshot;
 
         lock (_gate)
@@ -1088,7 +1149,8 @@ public sealed class WorkflowRunner : IDisposable
                 CallStack: stackSnapshot,
                 StartedAtUtc: startedAtUtc,
                 FinishedAtUtc: finishedAtUtc,
-                ElapsedMs: durationMs);
+                ElapsedMs: durationMs,
+                ActiveNodeLabel: activeNodeLabel);
 
             Volatile.Write(ref _latestSnapshot, snapshot);
         }
@@ -1157,6 +1219,74 @@ public sealed class WorkflowRunner : IDisposable
                 // Isolate subscriber exceptions from runner finalization.
             }
         }
+    }
+
+    private static string FormatNodeLabel(WorkflowNode node)
+        => string.IsNullOrWhiteSpace(node.Label) ? node.Type : node.Label.Trim();
+
+    private static string? ResolveActiveNodeLabel(Stack<ExecutionFrame> callStack, string? activeNodeId)
+    {
+        if (string.IsNullOrEmpty(activeNodeId))
+            return null;
+
+        if (callStack.Count > 0)
+        {
+            var top = callStack.Peek();
+            if (top.CurrentNode is { } current && string.Equals(current.Id, activeNodeId, StringComparison.Ordinal))
+                return FormatNodeLabel(current);
+            if (top.NodesById.TryGetValue(activeNodeId, out var matched))
+                return FormatNodeLabel(matched);
+        }
+
+        return activeNodeId;
+    }
+
+    private readonly struct WatchdogStateSignature : IEquatable<WatchdogStateSignature>
+    {
+        private readonly uint _territoryType;
+        private readonly long _gil;
+        private readonly int _leveAllowances;
+        private readonly int _acceptedLeveQuests;
+        private readonly IReadOnlySet<string>? _visibleAddons;
+
+        public WatchdogStateSignature(GameStateSnapshot snap)
+        {
+            _territoryType = snap.TerritoryType;
+            _gil = snap.Gil;
+            _leveAllowances = snap.LeveAllowances;
+            _acceptedLeveQuests = snap.AcceptedLeveQuests;
+            _visibleAddons = snap.VisibleAddons;
+        }
+
+        public bool Equals(WatchdogStateSignature other)
+        {
+            if (_territoryType != other._territoryType ||
+                _gil != other._gil ||
+                _leveAllowances != other._leveAllowances ||
+                _acceptedLeveQuests != other._acceptedLeveQuests)
+            {
+                return false;
+            }
+
+            if (ReferenceEquals(_visibleAddons, other._visibleAddons))
+                return true;
+
+            if (_visibleAddons is null || other._visibleAddons is null || _visibleAddons.Count != other._visibleAddons.Count)
+                return false;
+
+            foreach (var addon in _visibleAddons)
+            {
+                if (!other._visibleAddons.Contains(addon))
+                    return false;
+            }
+
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is WatchdogStateSignature other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(_territoryType, _gil, _leveAllowances, _acceptedLeveQuests, _visibleAddons?.Count ?? 0);
     }
 
     private static IReadOnlyList<ExecutionFrameSnapshot> BuildCallStackSnapshot(Stack<ExecutionFrame> callStack)
