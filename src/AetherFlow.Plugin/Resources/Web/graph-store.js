@@ -10,6 +10,17 @@
 
 const VALID_VAR_TYPES = new Set(['string', 'int', 'float', 'bool']);
 const VALID_ROUTINGS = new Set(['bezier', 'step', 'straight']);
+const VALID_WHEEL_MODES = new Set(['zoom', 'auto', 'pan']);
+const VALID_ALIGN_MODES = new Set([
+  'left',
+  'centerX',
+  'right',
+  'top',
+  'centerY',
+  'bottom',
+  'distributeH',
+  'distributeV'
+]);
 const OUTPUT_ONLY_PORTS = new Set([
   'exec.out',
   'exec.true',
@@ -60,6 +71,7 @@ export const DEFAULT_STUDIO_SETTINGS = {
   showEdgeArrows: true,
   snapToGrid: false,
   autoFitOnOpen: true,
+  canvasWheelMode: 'zoom',
   logLevel: 'INFO',
   sessionLogPath: ''
 };
@@ -159,6 +171,20 @@ function deepClone(value) {
 
 function serializeWorkflow(workflow) {
   return JSON.stringify(workflow);
+}
+
+function toIdSet(nodeIds) {
+  if (typeof nodeIds === 'string') {
+    return nodeIds.length > 0 ? new Set([nodeIds]) : new Set();
+  }
+  if (nodeIds && typeof nodeIds[Symbol.iterator] === 'function') {
+    const set = new Set();
+    for (const id of nodeIds) {
+      if (typeof id === 'string' && id.length > 0) set.add(id);
+    }
+    return set;
+  }
+  return new Set();
 }
 
 function formatPortLabel(portId) {
@@ -262,6 +288,8 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
   const theme = String(merged.theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
   const rawStyle = String(merged.defaultEdgeStyle || '').toLowerCase();
   const defaultEdgeStyle = VALID_ROUTINGS.has(rawStyle) ? rawStyle : 'bezier';
+  const rawWheelMode = String(merged.canvasWheelMode || '').trim().toLowerCase();
+  const canvasWheelMode = VALID_WHEEL_MODES.has(rawWheelMode) ? rawWheelMode : 'zoom';
   const rawLog = String(merged.logLevel || '').toUpperCase();
   const logLevel = rawLog === 'DEBUG' || rawLog === 'WARN' ? rawLog : 'INFO';
 
@@ -280,6 +308,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     showEdgeArrows: Boolean(merged.showEdgeArrows),
     snapToGrid: Boolean(merged.snapToGrid),
     autoFitOnOpen: Boolean(merged.autoFitOnOpen),
+    canvasWheelMode,
     logLevel,
     sessionLogPath: String(merged.sessionLogPath || '')
   };
@@ -972,6 +1001,166 @@ export function computeTidyLayout(workflow, measureFn = defaultMeasureNode, opti
 }
 
 /**
+ * Normalize two canvas-space corner points into a non-negative marquee rectangle.
+ */
+export function computeMarqueeRect(startPt, endPt) {
+  const x1 = startPt && Number.isFinite(startPt.x) ? startPt.x : 0;
+  const y1 = startPt && Number.isFinite(startPt.y) ? startPt.y : 0;
+  const x2 = endPt && Number.isFinite(endPt.x) ? endPt.x : x1;
+  const y2 = endPt && Number.isFinite(endPt.y) ? endPt.y : y1;
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1)
+  };
+}
+
+/**
+ * Return node IDs intersecting (or contained within) a canvas-space marquee rectangle.
+ * Includes `core.start` so players can drag Start along with a selected group.
+ */
+export function hitTestMarquee(nodes, rect, measureFn = defaultMeasureNode, mode = 'intersect') {
+  if (!Array.isArray(nodes) || !rect || typeof rect !== 'object') return [];
+  const rx = Number.isFinite(rect.x) ? rect.x : NaN;
+  const ry = Number.isFinite(rect.y) ? rect.y : NaN;
+  const rw = Number.isFinite(rect.width) ? rect.width : NaN;
+  const rh = Number.isFinite(rect.height) ? rect.height : NaN;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rw) || !Number.isFinite(rh) || rw < 0 || rh < 0) {
+    return [];
+  }
+
+  const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+  const containOnly = mode === 'contain';
+  const rRight = rx + rw;
+  const rBottom = ry + rh;
+  const hits = [];
+
+  for (const node of nodes) {
+    if (!node || typeof node.id !== 'string' || node.id.length === 0) continue;
+    const pos = node.position && typeof node.position === 'object' ? node.position : { x: 0, y: 0 };
+    const nx = Number.isFinite(pos.x) ? pos.x : 0;
+    const ny = Number.isFinite(pos.y) ? pos.y : 0;
+    const dims = measure(node) || defaultMeasureNode(node);
+    const nw = Number.isFinite(dims.w) && dims.w > 0 ? dims.w : DEFAULT_NODE_WIDTH;
+    const nh = Number.isFinite(dims.h) && dims.h > 0 ? dims.h : DEFAULT_NODE_HEIGHT;
+    const nRight = nx + nw;
+    const nBottom = ny + nh;
+
+    if (containOnly) {
+      if (nx >= rx && ny >= ry && nRight <= rRight && nBottom <= rBottom) {
+        hits.push(node.id);
+      }
+    } else if (nx < rRight && nRight > rx && ny < rBottom && nBottom > ry) {
+      hits.push(node.id);
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * Compute axis-aligned bounding box covering all selected nodes in canvas coordinates.
+ */
+export function computeSelectionBounds(nodes, selectedIds, measureFn = defaultMeasureNode) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return null;
+  const idSet = toIdSet(selectedIds);
+  if (idSet.size === 0) return null;
+
+  const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+
+  for (const node of nodes) {
+    if (!node || !idSet.has(node.id)) continue;
+    const pos = node.position && typeof node.position === 'object' ? node.position : { x: 0, y: 0 };
+    const nx = Number.isFinite(pos.x) ? pos.x : 0;
+    const ny = Number.isFinite(pos.y) ? pos.y : 0;
+    const dims = measure(node) || defaultMeasureNode(node);
+    const nw = Number.isFinite(dims.w) && dims.w > 0 ? dims.w : DEFAULT_NODE_WIDTH;
+    const nh = Number.isFinite(dims.h) && dims.h > 0 ? dims.h : DEFAULT_NODE_HEIGHT;
+
+    if (nx < minX) minX = nx;
+    if (ny < minY) minY = ny;
+    if (nx + nw > maxX) maxX = nx + nw;
+    if (ny + nh > maxY) maxY = ny + nh;
+    count++;
+  }
+
+  if (count === 0) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+    count
+  };
+}
+
+/**
+ * Run collision-free Tidy layout over the induced subgraph of `selectedIds`,
+ * anchored at the selection's current `(minX, minY)` without disturbing other nodes.
+ */
+export function computeTidySelectionLayout(workflow, selectedIds, measureFn = defaultMeasureNode, options = {}) {
+  const result = new Map();
+  if (!workflow || !Array.isArray(workflow.nodes) || workflow.nodes.length === 0) return result;
+  const idSet = toIdSet(selectedIds);
+  if (idSet.size === 0) return result;
+
+  const subNodes = workflow.nodes.filter(n => n && idSet.has(n.id));
+  if (subNodes.length === 0) return result;
+  if (subNodes.length === 1) {
+    const pos = subNodes[0].position || { x: 0, y: 0 };
+    result.set(subNodes[0].id, {
+      x: Math.round(Number.isFinite(pos.x) ? pos.x : 0),
+      y: Math.round(Number.isFinite(pos.y) ? pos.y : 0)
+    });
+    return result;
+  }
+
+  let origMinX = Infinity;
+  let origMinY = Infinity;
+  for (const n of subNodes) {
+    const pos = n.position || { x: 0, y: 0 };
+    const nx = Number.isFinite(pos.x) ? pos.x : 0;
+    const ny = Number.isFinite(pos.y) ? pos.y : 0;
+    if (nx < origMinX) origMinX = nx;
+    if (ny < origMinY) origMinY = ny;
+  }
+
+  const subEdges = (Array.isArray(workflow.edges) ? workflow.edges : [])
+    .filter(e => e && idSet.has(e.fromNode) && idSet.has(e.toNode));
+  const rawPositions = computeTidyLayout({ nodes: subNodes, edges: subEdges }, measureFn, options);
+  if (rawPositions.size === 0) return result;
+
+  let rawMinX = Infinity;
+  let rawMinY = Infinity;
+  for (const p of rawPositions.values()) {
+    if (p.x < rawMinX) rawMinX = p.x;
+    if (p.y < rawMinY) rawMinY = p.y;
+  }
+
+  const snap = Boolean(options && options.snapToGrid);
+  const anchorX = snap ? Math.round(origMinX / 24) * 24 : Math.round(origMinX);
+  const anchorY = snap ? Math.round(origMinY / 24) * 24 : Math.round(origMinY);
+  const shiftX = anchorX - rawMinX;
+  const shiftY = anchorY - rawMinY;
+
+  for (const [id, p] of rawPositions.entries()) {
+    result.set(id, {
+      x: Math.round(p.x + shiftX),
+      y: Math.round(p.y + shiftY)
+    });
+  }
+  return result;
+}
+
+/**
  * Evaluate optional `ParameterDefinition.visibleWhen` metadata so inspectors and
  * node cards automatically hide parameters that do not apply to the active mode.
  */
@@ -1350,6 +1539,52 @@ export class GraphStore {
     return true;
   }
 
+  /**
+   * Move multiple nodes atomically. When `recordHistory === false`, captures
+   * `_pendingDragBefore` once so an entire multi-node drag commits as 1 undo step.
+   */
+  moveNodes(positionsById, recordHistory = true) {
+    if (!this._workflow || !positionsById || typeof positionsById !== 'object') return false;
+    const entries = positionsById instanceof Map
+      ? Array.from(positionsById.entries())
+      : Object.entries(positionsById);
+    if (entries.length === 0) return false;
+
+    const updates = [];
+    for (const [id, pos] of entries) {
+      if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) continue;
+      const node = this.getNode(id);
+      if (!node) continue;
+      const nextX = Math.round(pos.x);
+      const nextY = Math.round(pos.y);
+      if (node.position.x !== nextX || node.position.y !== nextY) {
+        updates.push({ node, x: nextX, y: nextY });
+      }
+    }
+
+    if (updates.length === 0) return false;
+
+    if (recordHistory) {
+      this._flushPendingDrag();
+      const before = serializeWorkflow(this._workflow);
+      for (const u of updates) {
+        u.node.position = { x: u.x, y: u.y };
+      }
+      this._pushUndo(before);
+      this._notify();
+      return true;
+    }
+
+    if (this._pendingDragBefore === null) {
+      this._pendingDragBefore = serializeWorkflow(this._workflow);
+    }
+    for (const u of updates) {
+      u.node.position = { x: u.x, y: u.y };
+    }
+    this._notify();
+    return true;
+  }
+
   updateNode(id, patch) {
     if (!this._workflow || !patch || typeof patch !== 'object') return null;
     const node = this.getNode(id);
@@ -1425,31 +1660,168 @@ export class GraphStore {
   }
 
   deleteNode(id) {
-    if (!this._workflow || typeof id !== 'string') return false;
-    const node = this.getNode(id);
-    if (!node || node.type === 'core.start') {
-      return false;
+    const res = this.deleteNodes(id);
+    return res.deletedIds.length > 0;
+  }
+
+  /**
+   * Delete multiple non-`core.start` nodes and all incident edges in 1 atomic undo step.
+   */
+  deleteNodes(nodeIds) {
+    if (!this._workflow) return { deletedIds: [], skippedStart: false };
+    const idSet = toIdSet(nodeIds);
+    if (idSet.size === 0) return { deletedIds: [], skippedStart: false };
+
+    let skippedStart = false;
+    const deletedIds = [];
+    for (const node of this._workflow.nodes) {
+      if (!idSet.has(node.id)) continue;
+      if (node.type === 'core.start') {
+        skippedStart = true;
+      } else {
+        deletedIds.push(node.id);
+      }
+    }
+
+    if (deletedIds.length === 0) {
+      return { deletedIds: [], skippedStart };
     }
 
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
+    const delSet = new Set(deletedIds);
 
-    this._workflow.nodes = this._workflow.nodes.filter(n => n.id !== id);
-    this._workflow.edges = this._workflow.edges.filter(e => e.fromNode !== id && e.toNode !== id);
+    this._workflow.nodes = this._workflow.nodes.filter(n => !delSet.has(n.id));
+    this._workflow.edges = this._workflow.edges.filter(e => !delSet.has(e.fromNode) && !delSet.has(e.toNode));
 
     this._pushUndo(before);
     this._notify();
-    return true;
+    return { deletedIds, skippedStart };
   }
 
   disconnectNode(id) {
-    if (!this._workflow || typeof id !== 'string') return false;
-    const hasIncident = this._workflow.edges.some(e => e.fromNode === id || e.toNode === id);
-    if (!hasIncident) return false;
+    return this.disconnectNodes(id) > 0;
+  }
+
+  /**
+   * Remove edges touching `nodeIds` in 1 atomic undo step.
+   * When `externalOnly` is true, keeps edges whose endpoints are both inside `nodeIds`.
+   */
+  disconnectNodes(nodeIds, { externalOnly = false } = {}) {
+    if (!this._workflow) return 0;
+    const idSet = toIdSet(nodeIds);
+    if (idSet.size === 0) return 0;
+
+    const shouldRemove = (edge) => {
+      const fromIn = idSet.has(edge.fromNode);
+      const toIn = idSet.has(edge.toNode);
+      return externalOnly ? (fromIn !== toIn) : (fromIn || toIn);
+    };
+
+    const removeCount = this._workflow.edges.reduce((acc, e) => acc + (shouldRemove(e) ? 1 : 0), 0);
+    if (removeCount === 0) return 0;
 
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
-    this._workflow.edges = this._workflow.edges.filter(e => e.fromNode !== id && e.toNode !== id);
+    this._workflow.edges = this._workflow.edges.filter(e => !shouldRemove(e));
+    this._pushUndo(before);
+    this._notify();
+    return removeCount;
+  }
+
+  /**
+   * Align or distribute selected nodes in 1 atomic undo step and clear stale custom bends
+   * on edges connected to any moved node.
+   */
+  alignNodes(nodeIds, mode, measureFn = defaultMeasureNode, { snapToGrid = false } = {}) {
+    if (!this._workflow || !VALID_ALIGN_MODES.has(mode)) return false;
+    const idSet = toIdSet(nodeIds);
+    const targets = this._workflow.nodes.filter(n => idSet.has(n.id));
+
+    const isDistribute = mode === 'distributeH' || mode === 'distributeV';
+    if (isDistribute ? targets.length < 3 : targets.length < 2) return false;
+
+    const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+    const entries = targets.map(node => {
+      const dims = measure(node) || defaultMeasureNode(node);
+      const w = Number.isFinite(dims.w) && dims.w > 0 ? dims.w : DEFAULT_NODE_WIDTH;
+      const h = Number.isFinite(dims.h) && dims.h > 0 ? dims.h : DEFAULT_NODE_HEIGHT;
+      const x = node.position && Number.isFinite(node.position.x) ? node.position.x : 0;
+      const y = node.position && Number.isFinite(node.position.y) ? node.position.y : 0;
+      return { node, x, y, w, h, nextX: x, nextY: y };
+    });
+
+    const snapVal = (v) => (snapToGrid ? Math.round(v / 24) * 24 : Math.round(v));
+
+    if (mode === 'left') {
+      const targetX = snapVal(Math.min(...entries.map(e => e.x)));
+      for (const e of entries) e.nextX = targetX;
+    } else if (mode === 'right') {
+      const maxRight = Math.max(...entries.map(e => e.x + e.w));
+      for (const e of entries) e.nextX = snapVal(maxRight - e.w);
+    } else if (mode === 'centerX') {
+      const minX = Math.min(...entries.map(e => e.x));
+      const maxX = Math.max(...entries.map(e => e.x + e.w));
+      const cx = (minX + maxX) / 2;
+      for (const e of entries) e.nextX = snapVal(cx - e.w / 2);
+    } else if (mode === 'top') {
+      const targetY = snapVal(Math.min(...entries.map(e => e.y)));
+      for (const e of entries) e.nextY = targetY;
+    } else if (mode === 'bottom') {
+      const maxBottom = Math.max(...entries.map(e => e.y + e.h));
+      for (const e of entries) e.nextY = snapVal(maxBottom - e.h);
+    } else if (mode === 'centerY') {
+      const minY = Math.min(...entries.map(e => e.y));
+      const maxY = Math.max(...entries.map(e => e.y + e.h));
+      const cy = (minY + maxY) / 2;
+      for (const e of entries) e.nextY = snapVal(cy - e.h / 2);
+    } else if (mode === 'distributeH') {
+      const sorted = [...entries].sort((a, b) => (a.x - b.x) || (a.y - b.y) || a.node.id.localeCompare(b.node.id));
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const totalSpan = (last.x + last.w) - first.x;
+      const sumWidths = sorted.reduce((acc, e) => acc + e.w, 0);
+      const gap = (totalSpan - sumWidths) / (sorted.length - 1);
+      let cursor = first.x + first.w + gap;
+      for (let i = 1; i < sorted.length - 1; i++) {
+        sorted[i].nextX = snapVal(cursor);
+        cursor += sorted[i].w + gap;
+      }
+    } else if (mode === 'distributeV') {
+      const sorted = [...entries].sort((a, b) => (a.y - b.y) || (a.x - b.x) || a.node.id.localeCompare(b.node.id));
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const totalSpan = (last.y + last.h) - first.y;
+      const sumHeights = sorted.reduce((acc, e) => acc + e.h, 0);
+      const gap = (totalSpan - sumHeights) / (sorted.length - 1);
+      let cursor = first.y + first.h + gap;
+      for (let i = 1; i < sorted.length - 1; i++) {
+        sorted[i].nextY = snapVal(cursor);
+        cursor += sorted[i].h + gap;
+      }
+    }
+
+    const movedIds = new Set();
+    for (const e of entries) {
+      if (e.node.position.x !== e.nextX || e.node.position.y !== e.nextY) {
+        movedIds.add(e.node.id);
+      }
+    }
+    if (movedIds.size === 0) return false;
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    for (const e of entries) {
+      if (movedIds.has(e.node.id)) {
+        e.node.position = { x: e.nextX, y: e.nextY };
+      }
+    }
+    for (const edge of this._workflow.edges) {
+      if (edge.bend && (movedIds.has(edge.fromNode) || movedIds.has(edge.toNode))) {
+        delete edge.bend;
+      }
+    }
+
     this._pushUndo(before);
     this._notify();
     return true;
@@ -1611,16 +1983,20 @@ export class GraphStore {
     if (!this._workflow || !positionsMap) return false;
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
+    const affectedIds = new Set();
 
     for (const n of this._workflow.nodes) {
       const p = positionsMap instanceof Map ? positionsMap.get(n.id) : positionsMap[n.id];
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
         n.position = { x: Math.round(p.x), y: Math.round(p.y) };
+        affectedIds.add(n.id);
       }
     }
-    if (clearBends) {
+    if (clearBends && affectedIds.size > 0) {
       for (const e of this._workflow.edges) {
-        if (e.bend) delete e.bend;
+        if (e.bend && (affectedIds.has(e.fromNode) || affectedIds.has(e.toNode))) {
+          delete e.bend;
+        }
       }
     }
 
@@ -1636,10 +2012,7 @@ export class GraphStore {
     const empty = { format: 'aetherflow.nodes.v1', nodes: [], edges: [] };
     if (!this._workflow) return empty;
 
-    const rawList = typeof nodeIds === 'string'
-      ? [nodeIds]
-      : (nodeIds && typeof nodeIds[Symbol.iterator] === 'function' ? Array.from(nodeIds) : []);
-    const selectedSet = new Set(rawList);
+    const selectedSet = toIdSet(nodeIds);
 
     const copiedNodes = this._workflow.nodes
       .filter(n => selectedSet.has(n.id) && n.type !== 'core.start')
@@ -1717,6 +2090,27 @@ export class GraphStore {
         toNode: newTo,
         toPort: srcEdge.toPort
       };
+      if (typeof srcEdge.routing === 'string' && srcEdge.routing.length > 0) {
+        newEdge.routing = srcEdge.routing;
+      }
+      if (typeof srcEdge.color === 'string' && srcEdge.color.length > 0) {
+        newEdge.color = srcEdge.color;
+      }
+      if (typeof srcEdge.label === 'string' && srcEdge.label.length > 0) {
+        newEdge.label = srcEdge.label;
+      }
+      if (typeof srcEdge.aboveNodes === 'boolean') {
+        newEdge.aboveNodes = srcEdge.aboveNodes;
+      }
+      if (typeof srcEdge.loopSide === 'string' && srcEdge.loopSide.length > 0) {
+        newEdge.loopSide = srcEdge.loopSide;
+      }
+      if (srcEdge.bend && Number.isFinite(srcEdge.bend.x) && Number.isFinite(srcEdge.bend.y)) {
+        newEdge.bend = {
+          x: Math.round(srcEdge.bend.x + dx),
+          y: Math.round(srcEdge.bend.y + dy)
+        };
+      }
       this._workflow.edges.push(newEdge);
       addedEdges.push(newEdge);
     }

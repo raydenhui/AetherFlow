@@ -780,6 +780,17 @@ public sealed partial class RunnerHudWindow
             if (ImGui.Checkbox("Auto-fit view on workflow open", ref autoFit))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { AutoFitOnOpen = autoFit });
 
+            ImGui.SetNextItemWidth(180f);
+            if (ImGui.BeginCombo("Canvas Wheel Mode", snap.CanvasWheelMode))
+            {
+                foreach (var wm in new[] { "zoom", "auto", "pan" })
+                {
+                    if (ImGui.Selectable(wm, snap.CanvasWheelMode == wm))
+                        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { CanvasWheelMode = wm });
+                }
+                ImGui.EndCombo();
+            }
+
             ImGui.Spacing();
             if (ImGui.Button("Reset All Settings to Defaults"))
             {

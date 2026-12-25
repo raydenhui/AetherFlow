@@ -51,6 +51,18 @@ public sealed class PluginSettingsBridgeTests : IDisposable
     }
 
     [Theory]
+    [InlineData("zoom", "zoom")]
+    [InlineData("AUTO", "auto")]
+    [InlineData(" pan ", "pan")]
+    [InlineData("invalid", "zoom")]
+    [InlineData("", "zoom")]
+    public void Normalize_EnforcesValidCanvasWheelModes(string rawMode, string expected)
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot { CanvasWheelMode = rawMode });
+        Assert.Equal(expected, snap.CanvasWheelMode);
+    }
+
+    [Theory]
     [InlineData("debug", "DEBUG")]
     [InlineData("WARN", "WARN")]
     [InlineData("info", "INFO")]
@@ -88,6 +100,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             Theme = "light",
             DefaultEdgeStyle = "step",
             SnapToGrid = true,
+            CanvasWheelMode = "auto",
             AbortOnLogout = false
         });
 
@@ -95,6 +108,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal("light", updated.Theme);
         Assert.Equal("step", updated.DefaultEdgeStyle);
         Assert.True(updated.SnapToGrid);
+        Assert.Equal("auto", updated.CanvasWheelMode);
         Assert.False(updated.AbortOnLogout);
         Assert.Equal("/tmp/a.log", updated.SessionLogPath);
         Assert.Single(received);
@@ -104,6 +118,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal("dark", reset.Theme);
         Assert.Equal("bezier", reset.DefaultEdgeStyle);
         Assert.False(reset.SnapToGrid);
+        Assert.Equal("zoom", reset.CanvasWheelMode);
         Assert.True(reset.AbortOnLogout);
         Assert.Equal("/tmp/a.log", reset.SessionLogPath);
         Assert.Equal(2, received.Count);

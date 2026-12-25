@@ -5,10 +5,14 @@ import {
   GraphStore,
   computeBackEdgeIds,
   computeEdgeGeometry,
+  computeMarqueeRect,
+  computeSelectionBounds,
   computeTidyLayout,
+  computeTidySelectionLayout,
   filterAndSortWorkflows,
   formatRelativeTime,
   getLowSettleHint,
+  hitTestMarquee,
   inferGhostPorts,
   isEdgePinnedAbove,
   isParameterVisible,
@@ -36,6 +40,7 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 8000;
 const GS_COLLAPSED_STORAGE_KEY = 'aetherflow.gameStateCollapsedGroups';
+const DRAG_THRESHOLD_PX = 4;
 
 function loadCollapsedGameStateGroups() {
   try {
@@ -115,7 +120,7 @@ const state = {
   validationSeq: 0,
   testPins: {},
 
-  selectedNodeId: null,
+  selectedNodeIds: new Set(),
   selectedEdgeId: null,
   inlineEditNodeId: null,
   inspectorTab: 'params',
@@ -124,9 +129,12 @@ const state = {
 
   pan: { x: 80, y: 80 },
   zoom: 0.9,
-  draggingNode: null,
+  canvasTool: 'select', // 'select' | 'pan'
+  spacePanHeld: false,
+  draggingNodes: null,
   draggingEdgeBend: null,
   panning: null,
+  marquee: null,
   connectingFrom: null,
   mouseCanvas: { x: 0, y: 0 },
   clipboard: null,
@@ -140,6 +148,15 @@ const state = {
   dialogConfirmLabel: 'Confirm',
   ctrlHeld: false
 };
+
+function getSingleSelectedNodeId() {
+  if (state.selectedNodeIds.size !== 1) return null;
+  return state.selectedNodeIds.values().next().value || null;
+}
+
+function isHandModeActive() {
+  return state.canvasTool === 'pan' || state.spacePanHeld;
+}
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -215,6 +232,7 @@ const els = {
   edgeLayer: $('edge-layer'),
   edgeOverlayLayer: $('edge-overlay-layer'),
   nodeLayer: $('node-layer'),
+  selectionMarquee: $('selection-marquee'),
   leftDock: $('left-dock'),
   dockReopenBar: $('dock-reopen-bar'),
   btnDockOpen: $('btn-dock-open'),
@@ -247,6 +265,16 @@ const els = {
   btnEdgeDelete: $('btn-edge-delete'),
   btnEdgeClose: $('btn-edge-close'),
 
+  selectionBar: $('selection-bar'),
+  selBarCount: $('sel-bar-count'),
+  btnSelCopy: $('btn-sel-copy'),
+  btnSelDup: $('btn-sel-dup'),
+  btnSelAlign: $('btn-sel-align'),
+  selAlignMenu: $('sel-align-menu'),
+  btnSelTidy: $('btn-sel-tidy'),
+  btnSelDisconnect: $('btn-sel-disconnect'),
+  btnSelDelete: $('btn-sel-delete'),
+
   inspectorDrawer: $('inspector-drawer'),
   inspHeading: $('insp-heading'),
   inspSubtitle: $('insp-subtitle'),
@@ -257,6 +285,9 @@ const els = {
   btnDelNode: $('btn-del-node'),
   btnCloseInsp: $('btn-close-insp'),
 
+  canvasToolTabs: $('canvas-tool-tabs'),
+  btnToolSelect: $('btn-tool-select'),
+  btnToolPan: $('btn-tool-pan'),
   btnUndo: $('btn-undo'),
   btnRedo: $('btn-redo'),
   btnZoomOut: $('btn-zoom-out'),
@@ -570,7 +601,7 @@ function connect() {
       applyNodeSchemas(msg.payload);
       if (state.activeView === 'editor') {
         renderCanvas();
-        if (state.selectedNodeId && !isEditableElement(document.activeElement)) {
+        if (getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) {
           renderInspector();
         }
         scheduleValidation();
@@ -627,9 +658,11 @@ async function handleRemoteWorkflowChanged(evt) {
         const nextJson = JSON.stringify(latest);
         if (curJson !== nextJson) {
           store.load(latest);
+          pruneInvalidSelection();
           renderVariables();
           renderCanvas();
-          if (state.selectedNodeId && !isEditableElement(document.activeElement)) renderInspector();
+          renderSelectionBar();
+          if (getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) renderInspector();
           scheduleValidation();
         }
       }
@@ -776,6 +809,9 @@ function renderHistoryPane() {
 
 async function showView(viewName, workflowId = null, autoRun = false, { syncFit = false } = {}) {
   closeContextMenu();
+  closeAlignMenu();
+  setSpacePanHeld(false);
+  finishActivePointerInteraction(null, true);
   els.wfMenu.classList.add('hidden');
   if (viewName === 'dashboard') {
     state.activeView = 'dashboard';
@@ -1607,7 +1643,7 @@ function addNodeCentered(schema, customPos = null) {
 
 function refreshAfterVariableChange() {
   renderVariables();
-  if (state.selectedNodeId && !els.inspectorDrawer.classList.contains('closed')) {
+  if (getSingleSelectedNodeId() && !els.inspectorDrawer.classList.contains('closed')) {
     const activeInInsp = document.activeElement && els.inspBody.contains(document.activeElement);
     if (!activeInInsp) renderInspector();
   }
@@ -2134,7 +2170,10 @@ function buildInlineParamsHtml(node, schema, isGhost) {
 function buildInlineQuickEditor(node, schema) {
   const wrap = document.createElement('div');
   wrap.className = 'node-inline-editor';
-  wrap.addEventListener('mousedown', (e) => e.stopPropagation());
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+    e.stopPropagation();
+  });
 
   const titleField = document.createElement('div');
   titleField.className = 'inline-field';
@@ -2147,7 +2186,7 @@ function buildInlineQuickEditor(node, schema) {
     const nextTitle = e.target.value || (schema ? schema.displayName : node.type);
     const cardTitle = wrap.closest('.node-card')?.querySelector('.node-title');
     if (cardTitle) { cardTitle.textContent = nextTitle; cardTitle.title = nextTitle; }
-    if (state.selectedNodeId === node.id) {
+    if (getSingleSelectedNodeId() === node.id) {
       els.inspHeading.textContent = nextTitle;
       const inspLabel = els.inspBody.querySelector('.f-node-label');
       if (inspLabel && document.activeElement !== inspLabel) inspLabel.value = e.target.value;
@@ -2182,14 +2221,14 @@ function buildInlineQuickEditor(node, schema) {
         field.querySelector('input').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.checked } });
           syncInlineVisibility(true);
-          if (state.selectedNodeId === node.id) renderInspector();
+          if (getSingleSelectedNodeId() === node.id) renderInspector();
         });
       } else if (p.fieldType === 'select' && p.options) {
         field.innerHTML = `<label>${escapeHtml(p.label)}</label><select class="inline-field-input" data-inline-param="${escapeHtml(p.key)}">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
         field.querySelector('select').addEventListener('change', (e) => {
           store.updateNode(node.id, { config: { [p.key]: e.target.value } });
           syncInlineVisibility(true);
-          if (state.selectedNodeId === node.id) renderInspector();
+          if (getSingleSelectedNodeId() === node.id) renderInspector();
         });
       } else {
         const isExpr = String(val ?? '').includes('{{') || p.fieldType === 'expression';
@@ -2200,7 +2239,7 @@ function buildInlineQuickEditor(node, schema) {
           e.target.classList.toggle('is-expr', exprNow);
           field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
           syncInlineVisibility(true);
-          if (state.selectedNodeId === node.id) renderInspector();
+          if (getSingleSelectedNodeId() === node.id) renderInspector();
         });
       }
       inlineFields.push({ param: p, el: field });
@@ -2284,8 +2323,12 @@ function updateNodeCardInPlace(nodeId) {
       const nextParams = temp.firstElementChild;
       card.insertBefore(nextParams, card.querySelector('.node-ports'));
       nextParams.querySelectorAll('.node-param-row').forEach((row) => {
-        row.addEventListener('mousedown', (e) => e.stopPropagation());
+        row.addEventListener('pointerdown', (e) => {
+          if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+          e.stopPropagation();
+        });
         row.addEventListener('click', (e) => {
+          if (isHandModeActive()) return;
           e.stopPropagation();
           state.inspectorTab = 'params';
           state.focusParamKey = row.dataset.paramKey || null;
@@ -2304,6 +2347,7 @@ function renderCanvas() {
   if (!wf) {
     els.edgeLayer.innerHTML = '';
     els.edgeOverlayLayer.innerHTML = '';
+    renderSelectionBar();
     return;
   }
 
@@ -2323,7 +2367,7 @@ function renderCanvas() {
     if (node.type === 'core.start') card.classList.add('is-start-card');
     if (isGhost) card.classList.add('ghost-card');
     if (isInlineEditing) card.classList.add('is-inline-editing');
-    if (state.selectedNodeId === node.id) card.classList.add('selected');
+    if (state.selectedNodeIds.has(node.id)) card.classList.add('selected');
     if (pin && pin.status) card.classList.add(`state-${pin.status}`);
     card.style.left = `${node.position.x}px`;
     card.style.top = `${node.position.y}px`;
@@ -2381,8 +2425,12 @@ function renderCanvas() {
     }
 
     const editBtn = card.querySelector('.node-settings-trigger');
-    editBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    editBtn.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+      e.stopPropagation();
+    });
     editBtn.addEventListener('click', (e) => {
+      if (isHandModeActive()) return;
       e.stopPropagation();
       state.inlineEditNodeId = isInlineEditing ? null : node.id;
       selectNode(node.id, true);
@@ -2390,11 +2438,20 @@ function renderCanvas() {
     });
 
     const moreBtn = card.querySelector('.node-more-trigger');
-    moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    moreBtn.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+      e.stopPropagation();
+    });
     moreBtn.addEventListener('click', (e) => {
+      if (isHandModeActive()) return;
       e.stopPropagation();
       const r = moreBtn.getBoundingClientRect();
-      openNodeContextMenu(r.right, r.bottom + 4, node.id);
+      if (state.selectedNodeIds.has(node.id) && state.selectedNodeIds.size > 1) {
+        openMultiSelectionContextMenu(r.right, r.bottom + 4);
+      } else {
+        selectNode(node.id, !els.inspectorDrawer.classList.contains('closed'));
+        openNodeContextMenu(r.right, r.bottom + 4, node.id);
+      }
     });
 
     card.addEventListener('contextmenu', (e) => {
@@ -2406,13 +2463,21 @@ function renderCanvas() {
       }
       e.preventDefault();
       e.stopPropagation();
-      selectNode(node.id, !els.inspectorDrawer.classList.contains('closed'));
-      openNodeContextMenu(e.clientX, e.clientY, node.id);
+      if (state.selectedNodeIds.has(node.id) && state.selectedNodeIds.size > 1) {
+        openMultiSelectionContextMenu(e.clientX, e.clientY);
+      } else {
+        selectNode(node.id, !els.inspectorDrawer.classList.contains('closed'));
+        openNodeContextMenu(e.clientX, e.clientY, node.id);
+      }
     });
 
     card.querySelectorAll('.node-param-row').forEach((row) => {
-      row.addEventListener('mousedown', (e) => e.stopPropagation());
+      row.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
       row.addEventListener('click', (e) => {
+        if (isHandModeActive()) return;
         e.stopPropagation();
         state.inspectorTab = 'params';
         state.focusParamKey = row.dataset.paramKey || null;
@@ -2421,54 +2486,82 @@ function renderCanvas() {
     });
 
     card.querySelector('.node-head').addEventListener('dblclick', (e) => {
+      if (isHandModeActive()) return;
       e.stopPropagation();
       selectNode(node.id, true);
       openStudioModal(node.id);
     });
 
-    card.addEventListener('mousedown', (e) => {
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button === 1) return; // Bubble to stageContainer for middle-mouse pan
       if (e.button !== 0) return;
+      if (isHandModeActive()) return; // Bubble to stageContainer for Space/Hand pan
       if (e.target.closest('.port-dot') || e.target.closest('.node-settings-trigger') || e.target.closest('.node-more-trigger') || e.target.closest('.node-inline-editor')) return;
       e.stopPropagation();
       closeContextMenu();
+      closeAlignMenu();
       selectEdge(null);
-      selectNode(node.id, true);
-      card.classList.add('is-dragging');
-      state.draggingNode = {
-        nodeId: node.id,
-        cardEl: card,
-        startMouseX: e.clientX,
-        startMouseY: e.clientY,
-        origX: node.position.x,
-        origY: node.position.y
+
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        toggleNodeSelection(node.id);
+        return;
+      }
+
+      const inMulti = state.selectedNodeIds.has(node.id) && state.selectedNodeIds.size > 1;
+      if (!inMulti) {
+        selectNode(node.id, true);
+      }
+
+      const dragIds = inMulti ? Array.from(state.selectedNodeIds) : [node.id];
+      const items = [];
+      for (const id of dragIds) {
+        const targetNode = store.getNode(id);
+        const cardEl = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(id)}"]`);
+        if (targetNode && cardEl) {
+          items.push({
+            nodeId: id,
+            cardEl,
+            origX: targetNode.position.x,
+            origY: targetNode.position.y
+          });
+        }
+      }
+
+      state.draggingNodes = {
+        pointerId: e.pointerId,
+        leaderId: node.id,
+        leaderOrigX: node.position.x,
+        leaderOrigY: node.position.y,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        moved: false,
+        collapseTargetId: inMulti ? node.id : null,
+        items
       };
+      captureStagePointer(e.pointerId);
     });
 
     card.querySelectorAll('.port-dot').forEach((dot) => {
-      dot.addEventListener('mousedown', (e) => {
+      dot.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
         if (e.button !== 0) return;
         e.stopPropagation();
         closeContextMenu();
-        state.connectingFrom = { dir: dot.dataset.dir, nodeId: dot.dataset.node, port: dot.dataset.port };
-      });
-      dot.addEventListener('mouseup', (e) => {
-        e.stopPropagation();
-        if (!state.connectingFrom) return;
-        const src = state.connectingFrom;
-        state.connectingFrom = null;
-        if (src.dir === 'out' && dot.dataset.dir === 'in') {
-          if (store.connect(src.nodeId, src.port, dot.dataset.node, dot.dataset.port)) renderCanvas();
-        } else if (src.dir === 'in' && dot.dataset.dir === 'out') {
-          if (store.connect(dot.dataset.node, dot.dataset.port, src.nodeId, src.port)) renderCanvas();
-        } else {
-          renderEdges();
-        }
+        closeAlignMenu();
+        state.connectingFrom = {
+          pointerId: e.pointerId,
+          dir: dot.dataset.dir,
+          nodeId: dot.dataset.node,
+          port: dot.dataset.port
+        };
+        captureStagePointer(e.pointerId);
       });
     });
 
     els.nodeLayer.appendChild(card);
   }
   renderEdges();
+  renderSelectionBar();
 }
 
 function getPortCenter(nodeId, portId, dir) {
@@ -2534,6 +2627,7 @@ function renderEdges() {
   const overDefs = ensureArrowDefs(els.edgeOverlayLayer, ns);
   const backEdgeIds = computeBackEdgeIds(wf);
   const activeEdgeId = state.run && state.run.lastEdgeId;
+  const multiSelected = state.selectedNodeIds.size > 1;
 
   for (const ed of wf.edges) {
     const a = getPortCenter(ed.fromNode, ed.fromPort, 'out');
@@ -2553,11 +2647,17 @@ function renderEdges() {
     const color = ed.color || defaultPortColor(ed.fromPort, geom.isLoopBack);
     const isSelected = state.selectedEdgeId === ed.id;
     const isActive = Boolean(activeEdgeId) && activeEdgeId === ed.id;
+    const isInSelection = multiSelected && state.selectedNodeIds.has(ed.fromNode) && state.selectedNodeIds.has(ed.toNode);
 
     const g = document.createElementNS(ns, 'g');
-    g.setAttribute('class', `edge-group ${portClass(ed.fromPort)}${geom.isLoopBack ? ' is-loop' : ''}${isSelected ? ' is-selected' : ''}${isActive ? ' active-edge' : ''}`);
+    g.setAttribute(
+      'class',
+      `edge-group ${portClass(ed.fromPort)}${geom.isLoopBack ? ' is-loop' : ''}${isSelected ? ' is-selected' : ''}${isInSelection ? ' is-in-selection' : ''}${isActive ? ' active-edge' : ''}`
+    );
     g.style.setProperty('--edge-color', color);
     g.dataset.edgeId = ed.id;
+    g.dataset.fromNode = ed.fromNode;
+    g.dataset.toNode = ed.toNode;
 
     const openCtxForEdge = (e) => {
       e.preventDefault();
@@ -2610,8 +2710,15 @@ function renderEdges() {
       txt.textContent = labelText;
       lg.appendChild(rect);
       lg.appendChild(txt);
-      lg.addEventListener('mousedown', (e) => e.stopPropagation());
-      lg.addEventListener('click', (e) => { e.stopPropagation(); selectEdge(ed.id); });
+      lg.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
+      lg.addEventListener('click', (e) => {
+        if (isHandModeActive()) return;
+        e.stopPropagation();
+        selectEdge(ed.id);
+      });
       lg.addEventListener('contextmenu', openCtxForEdge);
       g.appendChild(lg);
     }
@@ -2627,12 +2734,15 @@ function renderEdges() {
     innerC.setAttribute('class', 'edge-bend-inner');
     bendG.appendChild(outerC);
     bendG.appendChild(innerC);
-    bendG.addEventListener('mousedown', (e) => {
+    bendG.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
       if (e.button !== 0) return;
       e.stopPropagation();
       closeContextMenu();
+      closeAlignMenu();
       selectEdge(ed.id);
-      state.draggingEdgeBend = { edgeId: ed.id };
+      state.draggingEdgeBend = { pointerId: e.pointerId, edgeId: ed.id };
+      captureStagePointer(e.pointerId);
     });
     bendG.addEventListener('contextmenu', openCtxForEdge);
 
@@ -2647,8 +2757,12 @@ function renderEdges() {
     cross.setAttribute('d', 'M -3.2 -3.2 L 3.2 3.2 M 3.2 -3.2 L -3.2 3.2');
     delG.appendChild(circ);
     delG.appendChild(cross);
-    delG.addEventListener('mousedown', (e) => e.stopPropagation());
+    delG.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+      e.stopPropagation();
+    });
     delG.addEventListener('click', (e) => {
+      if (isHandModeActive()) return;
       e.stopPropagation();
       if (store.deleteEdge(ed.id)) {
         if (state.selectedEdgeId === ed.id) selectEdge(null);
@@ -2658,8 +2772,12 @@ function renderEdges() {
     });
     delG.addEventListener('contextmenu', openCtxForEdge);
 
-    hit.addEventListener('mousedown', (e) => { if (e.button === 0) e.stopPropagation(); });
+    hit.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+      if (e.button === 0) e.stopPropagation();
+    });
     hit.addEventListener('click', (e) => {
+      if (isHandModeActive()) return;
       e.stopPropagation();
       closeContextMenu();
       selectEdge(ed.id);
@@ -2694,8 +2812,7 @@ function renderEdges() {
 // 7. Edge Customizer Bar
 // =============================================================================
 
-function positionEdgeCustomizer() {
-  const bar = els.edgeCustomizer;
+function positionFloatingTopBar(bar) {
   if (!bar || bar.classList.contains('hidden')) return;
   const stageRect = els.stageContainer.getBoundingClientRect();
   if (stageRect.width <= 0) return;
@@ -2730,10 +2847,50 @@ function positionEdgeCustomizer() {
   bar.style.top = `${topPx}px`;
 }
 
+function positionEdgeCustomizer() {
+  positionFloatingTopBar(els.edgeCustomizer);
+  positionFloatingTopBar(els.selectionBar);
+}
+
+function closeAlignMenu() {
+  if (els.selAlignMenu) els.selAlignMenu.classList.add('hidden');
+  if (els.btnSelAlign) els.btnSelAlign.setAttribute('aria-expanded', 'false');
+}
+
+function renderSelectionBar() {
+  const wf = store.workflow;
+  const count = state.selectedNodeIds.size;
+  if (!wf || count <= 1 || state.selectedEdgeId) {
+    els.selectionBar.classList.add('hidden');
+    closeAlignMenu();
+    return;
+  }
+
+  els.selBarCount.textContent = `${count} selected`;
+  const hasNonStart = Array.from(state.selectedNodeIds).some((id) => {
+    const n = store.getNode(id);
+    return n && n.type !== 'core.start';
+  });
+  const hasIncidentEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) || state.selectedNodeIds.has(e.toNode));
+  els.btnSelCopy.disabled = !hasNonStart;
+  els.btnSelDup.disabled = !hasNonStart;
+  els.btnSelDelete.disabled = !hasNonStart;
+  els.btnSelDisconnect.disabled = !hasIncidentEdges;
+
+  els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
+    const mode = btn.dataset.alignMode;
+    btn.disabled = (mode === 'distributeH' || mode === 'distributeV') ? count < 3 : count < 2;
+  });
+
+  els.selectionBar.classList.remove('hidden');
+  positionFloatingTopBar(els.selectionBar);
+}
+
 function selectEdge(edgeId) {
   state.selectedEdgeId = edgeId;
-  if (edgeId) selectNode(null, false);
+  if (edgeId) setSelectedNodes([], { openDrawer: false });
   renderEdgeCustomizer();
+  renderSelectionBar();
   renderEdges();
 }
 
@@ -2743,6 +2900,8 @@ function renderEdgeCustomizer() {
     els.edgeCustomizer.classList.add('hidden');
     return;
   }
+  els.selectionBar.classList.add('hidden');
+  closeAlignMenu();
   els.edgeCustomizer.classList.remove('hidden');
 
   const backEdgeIds = computeBackEdgeIds(store.workflow);
@@ -2806,6 +2965,7 @@ function closeContextMenu() {
 
 function showContextMenuAt(clientX, clientY, buildFn) {
   els.wfMenu.classList.add('hidden');
+  closeAlignMenu();
   els.contextMenu.innerHTML = '';
   buildFn(els.contextMenu);
   els.contextMenu.classList.remove('hidden');
@@ -2848,6 +3008,9 @@ function addCtxItem(menu, label, onClick, { shortcut = '', checked = null, dange
 }
 
 function openCanvasContextMenu(clientX, clientY, canvasPos) {
+  const clipCount = state.clipboard && Array.isArray(state.clipboard.nodes) ? state.clipboard.nodes.length : 0;
+  const pasteLabel = clipCount > 1 ? `Paste ${clipCount} Nodes Here` : 'Paste Node Here';
+
   showContextMenuAt(clientX, clientY, (menu) => {
     addCtxHeader(menu, 'Add Node Here');
     const quickGrid = document.createElement('div');
@@ -2871,7 +3034,8 @@ function openCanvasContextMenu(clientX, clientY, canvasPos) {
     addCtxItem(menu, 'Browse All Nodes…', () => openLeftDock('nodes'));
 
     addCtxSep(menu);
-    addCtxItem(menu, 'Paste Node Here', () => pasteClipboardNode(canvasPos), { shortcut: 'Ctrl+V', disabled: !state.clipboard || state.clipboard.nodes.length === 0 });
+    addCtxItem(menu, pasteLabel, () => pasteClipboardNodes(canvasPos), { shortcut: 'Ctrl+V', disabled: clipCount === 0 });
+    addCtxItem(menu, 'Select All Nodes', () => selectAllNodes(), { shortcut: 'Ctrl+A', disabled: !store.workflow || store.workflow.nodes.length === 0 });
     addCtxItem(menu, 'Undo', () => els.btnUndo.click(), { shortcut: 'Ctrl+Z', disabled: !store.canUndo });
     addCtxItem(menu, 'Redo', () => els.btnRedo.click(), { shortcut: 'Ctrl+Y', disabled: !store.canRedo });
 
@@ -2883,6 +3047,43 @@ function openCanvasContextMenu(clientX, clientY, canvasPos) {
     addCtxSep(menu);
     addCtxItem(menu, 'Inspect Game State', () => openLeftDock('game'));
     addCtxItem(menu, 'Toggle Left Console', () => toggleConsoleDrawer());
+  });
+}
+
+function openMultiSelectionContextMenu(clientX, clientY) {
+  const wf = store.workflow;
+  if (!wf || state.selectedNodeIds.size < 2) return;
+  const count = state.selectedNodeIds.size;
+  const hasNonStart = Array.from(state.selectedNodeIds).some((id) => {
+    const n = store.getNode(id);
+    return n && n.type !== 'core.start';
+  });
+  const hasExternalEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) !== state.selectedNodeIds.has(e.toNode));
+  const hasAnyEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) || state.selectedNodeIds.has(e.toNode));
+
+  showContextMenuAt(clientX, clientY, (menu) => {
+    addCtxHeader(menu, `${count} Nodes Selected`);
+    addCtxItem(menu, `Copy ${count} Nodes`, () => copySelectedNodes(), { shortcut: 'Ctrl+C', disabled: !hasNonStart });
+    addCtxItem(menu, `Duplicate ${count} Nodes`, () => duplicateSelectedNodes(), { shortcut: 'Ctrl+D', disabled: !hasNonStart });
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Align Left', () => alignSelectedNodes('left'));
+    addCtxItem(menu, 'Align Center X', () => alignSelectedNodes('centerX'));
+    addCtxItem(menu, 'Align Top', () => alignSelectedNodes('top'));
+    addCtxItem(menu, 'Align Middle Y', () => alignSelectedNodes('centerY'));
+    if (count >= 3) {
+      addCtxItem(menu, 'Distribute Horizontally', () => alignSelectedNodes('distributeH'));
+      addCtxItem(menu, 'Distribute Vertically', () => alignSelectedNodes('distributeV'));
+    }
+    addCtxItem(menu, 'Tidy Selection', () => tidySelectedNodes());
+
+    addCtxSep(menu);
+    addCtxItem(menu, 'Disconnect External Wires', () => disconnectSelectedNodes(state.selectedNodeIds, { externalOnly: true }), { disabled: !hasExternalEdges });
+    addCtxItem(menu, 'Disconnect All Wires', () => disconnectSelectedNodes(state.selectedNodeIds, { externalOnly: false }), { disabled: !hasAnyEdges });
+    addCtxItem(menu, 'Clear Selection', () => setSelectedNodes([], { openDrawer: false }), { shortcut: 'Esc' });
+
+    addCtxSep(menu);
+    addCtxItem(menu, `Delete ${count} Nodes`, () => deleteSelectedNodes(), { shortcut: 'Del', danger: true, disabled: !hasNonStart });
   });
 }
 
@@ -2909,16 +3110,12 @@ function openNodeContextMenu(clientX, clientY, nodeId) {
     addCtxItem(menu, 'Breakpoint', () => toggleBreakpoint(nodeId), { checked: state.breakpoints.has(nodeId) });
 
     addCtxSep(menu);
-    addCtxItem(menu, 'Copy Node', () => copySelectedNode(nodeId), { shortcut: 'Ctrl+C', disabled: isStart });
-    addCtxItem(menu, 'Duplicate Node', () => duplicateSelectedNode(nodeId), { shortcut: 'Ctrl+D', disabled: isStart });
-    addCtxItem(menu, 'Disconnect All Wires', () => {
-      if (store.disconnectNode(nodeId)) { renderCanvas(); showToast('Disconnected wires'); }
-    }, { disabled: !hasEdges });
+    addCtxItem(menu, 'Copy Node', () => copySelectedNodes([nodeId]), { shortcut: 'Ctrl+C', disabled: isStart });
+    addCtxItem(menu, 'Duplicate Node', () => duplicateSelectedNodes([nodeId]), { shortcut: 'Ctrl+D', disabled: isStart });
+    addCtxItem(menu, 'Disconnect All Wires', () => disconnectSelectedNodes([nodeId]), { disabled: !hasEdges });
 
     addCtxSep(menu);
-    addCtxItem(menu, 'Delete Node', () => {
-      if (store.deleteNode(nodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
-    }, { shortcut: 'Del', danger: true, disabled: isStart });
+    addCtxItem(menu, 'Delete Node', () => deleteSelectedNodes([nodeId]), { shortcut: 'Del', danger: true, disabled: isStart });
   });
 }
 
@@ -3032,24 +3229,70 @@ function openWorkflowRowContextMenu(clientX, clientY, wf) {
 // 9. Right Inspector Drawer & 3-Column Node Studio Modal
 // =============================================================================
 
-function selectNode(nodeId, openDrawer = true) {
-  state.selectedNodeId = nodeId;
-  els.nodeLayer.querySelectorAll('.node-card').forEach((c) => c.classList.toggle('selected', c.dataset.nodeId === nodeId));
-  if (!nodeId || !openDrawer) {
-    els.inspectorDrawer.classList.add('closed');
-    positionEdgeCustomizer();
-    return;
+function syncSelectionVisuals() {
+  els.nodeLayer.querySelectorAll('.node-card').forEach((c) => {
+    c.classList.toggle('selected', state.selectedNodeIds.has(c.dataset.nodeId));
+  });
+  const multi = state.selectedNodeIds.size > 1;
+  document.querySelectorAll('.edge-group[data-edge-id]').forEach((g) => {
+    const inSel = multi && state.selectedNodeIds.has(g.dataset.fromNode) && state.selectedNodeIds.has(g.dataset.toNode);
+    g.classList.toggle('is-in-selection', inSel);
+  });
+}
+
+function pruneInvalidSelection() {
+  for (const id of Array.from(state.selectedNodeIds)) {
+    if (!store.getNode(id)) state.selectedNodeIds.delete(id);
   }
-  els.inspectorDrawer.classList.remove('closed');
-  renderInspector();
+}
+
+function setSelectedNodes(nodeIds, { openDrawer = false } = {}) {
+  const next = new Set();
+  if (store.workflow && nodeIds) {
+    for (const id of nodeIds) {
+      if (typeof id === 'string' && store.getNode(id)) next.add(id);
+    }
+  }
+  state.selectedNodeIds = next;
+  if (next.size > 0 && state.selectedEdgeId) {
+    state.selectedEdgeId = null;
+    els.edgeCustomizer.classList.add('hidden');
+  }
+  syncSelectionVisuals();
+
+  if (next.size === 1 && openDrawer) {
+    els.inspectorDrawer.classList.remove('closed');
+    renderInspector();
+  } else {
+    els.inspectorDrawer.classList.add('closed');
+  }
+
+  renderSelectionBar();
   positionEdgeCustomizer();
+}
+
+function selectNode(nodeId, openDrawer = true) {
+  setSelectedNodes(nodeId ? [nodeId] : [], { openDrawer });
+}
+
+function toggleNodeSelection(nodeId) {
+  const next = new Set(state.selectedNodeIds);
+  if (next.has(nodeId)) next.delete(nodeId);
+  else next.add(nodeId);
+  setSelectedNodes(next, { openDrawer: next.size === 1 });
+}
+
+function selectAllNodes() {
+  if (!store.workflow || store.workflow.nodes.length === 0) return;
+  const ids = store.workflow.nodes.map((n) => n.id);
+  setSelectedNodes(ids, { openDrawer: ids.length === 1 });
 }
 
 async function toggleBreakpoint(nodeId) {
   if (state.breakpoints.has(nodeId)) state.breakpoints.delete(nodeId);
   else state.breakpoints.add(nodeId);
   updateNodeCardInPlace(nodeId);
-  if (state.selectedNodeId === nodeId) {
+  if (getSingleSelectedNodeId() === nodeId) {
     const bpInput = els.inspBody.querySelector('.f-node-bp');
     if (bpInput) bpInput.checked = state.breakpoints.has(nodeId);
   }
@@ -3468,7 +3711,7 @@ function buildCompletionForm(container, node, schema, { onAnyChange, onRefresh =
 }
 
 function renderInspector() {
-  const node = store.getNode(state.selectedNodeId);
+  const node = store.getNode(getSingleSelectedNodeId());
   if (!node) { els.inspectorDrawer.classList.add('closed'); return; }
   const schema = state.schemaById.get(node.type);
   const isStart = node.type === 'core.start';
@@ -3599,7 +3842,7 @@ function openStudioModal(nodeId) {
     const updated = store.getNode(node.id);
     if (updated) els.studioTitle.textContent = updated.label || (schema ? schema.displayName : updated.type);
     updateNodeCardInPlace(node.id);
-    if (state.selectedNodeId === node.id && !isEditableElement(document.activeElement)) renderInspector();
+    if (getSingleSelectedNodeId() === node.id && !isEditableElement(document.activeElement)) renderInspector();
   };
   buildParameterFormControls(els.studioParamsBody, node, schema, {
     onAnyChange,
@@ -3729,6 +3972,15 @@ function renderSettingsModal() {
         <div class="field-help">Individual wires can still be customized anytime by clicking or right-clicking them on the canvas.</div>
       </div>
       <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Canvas Scroll Wheel Behavior</label></div>
+        <select id="set-wheel-mode" class="input">
+          <option value="zoom" ${d.canvasWheelMode === 'zoom' ? 'selected' : ''}>Zoom Toward Cursor (Default)</option>
+          <option value="auto" ${d.canvasWheelMode === 'auto' ? 'selected' : ''}>Auto (Trackpad Pan, Mouse Wheel Zoom)</option>
+          <option value="pan" ${d.canvasWheelMode === 'pan' ? 'selected' : ''}>Pan Canvas (Ctrl/Cmd + Wheel to Zoom)</option>
+        </select>
+        <div class="field-help">Pinch-to-zoom (<code>Ctrl/Cmd + Wheel</code>) always zooms toward the cursor in every mode.</div>
+      </div>
+      <div class="field-group">
         <label class="switch-row"><span class="field-label">Always Float Loop Wires Above Nodes</span><span class="switch"><input id="set-loop-float" type="checkbox" ${d.floatLoopEdgesAboveNodes ? 'checked' : ''} /><span class="switch-track"></span></span></label>
         <div class="field-help">Prevents backward loop connections from hiding behind node cards when nodes are moved close together.</div>
       </div>
@@ -3744,6 +3996,7 @@ function renderSettingsModal() {
     `;
     c.querySelector('#set-theme').addEventListener('change', (e) => { d.theme = e.target.value; });
     c.querySelector('#set-edge-style').addEventListener('change', (e) => { d.defaultEdgeStyle = e.target.value; });
+    c.querySelector('#set-wheel-mode').addEventListener('change', (e) => { d.canvasWheelMode = e.target.value; });
     c.querySelector('#set-loop-float').addEventListener('change', (e) => { d.floatLoopEdgesAboveNodes = e.target.checked; });
     c.querySelector('#set-arrows').addEventListener('change', (e) => { d.showEdgeArrows = e.target.checked; });
     c.querySelector('#set-snap').addEventListener('change', (e) => { d.snapToGrid = e.target.checked; });
@@ -3843,17 +4096,18 @@ function applyRunStateIncremental() {
     g.classList.toggle('active-edge', Boolean(activeEdgeId) && g.dataset.edgeId === activeEdgeId);
   }
 
-  if (state.selectedNodeId) {
-    const pin = getEffectivePin(state.selectedNodeId);
+  const singleId = getSingleSelectedNodeId();
+  if (singleId) {
+    const pin = getEffectivePin(singleId);
     const pinPre = document.getElementById('insp-pin-pre');
     if (pinPre) {
       pinPre.textContent = pin ? JSON.stringify(pin, null, 2) : 'Not executed yet. Click "Run" or "Test Node" to inspect live pin output.';
     }
     const bpCheckbox = els.inspBody.querySelector('.f-node-bp');
     if (bpCheckbox && document.activeElement !== bpCheckbox) {
-      bpCheckbox.checked = state.breakpoints.has(state.selectedNodeId);
+      bpCheckbox.checked = state.breakpoints.has(singleId);
     }
-    if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(state.selectedNodeId);
+    if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(singleId);
   }
 }
 
@@ -4266,41 +4520,128 @@ async function copyWorkflowJsonById(id) {
   }
 }
 
-function copySelectedNode(nodeId = state.selectedNodeId) {
-  if (!nodeId) return;
-  const clip = store.copyNodes(nodeId);
-  if (clip.nodes.length === 0) return;
+function copySelectedNodes(nodeIds = state.selectedNodeIds) {
+  const ids = nodeIds ? Array.from(nodeIds) : [];
+  if (ids.length === 0) return;
+  const clip = store.copyNodes(ids);
+  if (clip.nodes.length === 0) {
+    showToast('Start node cannot be copied');
+    return;
+  }
   state.clipboard = clip;
   state.pasteCount = 0;
-  showToast(`Copied "${clip.nodes[0].label || clip.nodes[0].type}"`);
+  showToast(
+    clip.nodes.length === 1
+      ? `Copied "${clip.nodes[0].label || clip.nodes[0].type}"`
+      : `Copied ${clip.nodes.length} nodes`
+  );
 }
 
-function duplicateSelectedNode(nodeId = state.selectedNodeId) {
-  if (!nodeId) return;
-  const res = store.duplicateNodes(nodeId, { x: 48, y: 48 });
-  if (res.nodes.length > 0) {
-    selectNode(res.nodes[0].id, true);
-    renderCanvas();
-    showToast('Duplicated node');
+function duplicateSelectedNodes(nodeIds = state.selectedNodeIds) {
+  const ids = nodeIds ? Array.from(nodeIds) : [];
+  if (ids.length === 0) return;
+  const res = store.duplicateNodes(ids, { x: 48, y: 48 });
+  if (res.nodes.length === 0) {
+    showToast('Start node cannot be duplicated');
+    return;
   }
+  const newIds = res.nodes.map((n) => n.id);
+  setSelectedNodes(newIds, { openDrawer: newIds.length === 1 });
+  renderCanvas();
+  showToast(newIds.length === 1 ? 'Duplicated node' : `Duplicated ${newIds.length} nodes`);
 }
 
-function pasteClipboardNode(canvasPos = null) {
-  if (!state.clipboard || state.clipboard.nodes.length === 0 || !store.workflow) return;
+function pasteClipboardNodes(canvasPos = null) {
+  if (!state.clipboard || !Array.isArray(state.clipboard.nodes) || state.clipboard.nodes.length === 0 || !store.workflow) return;
   state.pasteCount += 1;
   let offset = { x: 48 * state.pasteCount, y: 48 * state.pasteCount };
-  if (canvasPos && state.clipboard.nodes[0] && state.clipboard.nodes[0].position) {
-    const first = state.clipboard.nodes[0].position;
+  if (canvasPos) {
+    const bounds = computeSelectionBounds(
+      state.clipboard.nodes,
+      state.clipboard.nodes.map((n) => n.id)
+    );
+    if (bounds) {
+      offset = {
+        x: Math.round(canvasPos.x - bounds.minX - Math.min(142, bounds.width / 2)),
+        y: Math.round(canvasPos.y - bounds.minY - 40)
+      };
+    }
+  }
+  if (state.settings.snapToGrid) {
     offset = {
-      x: Math.round(canvasPos.x - 142 - first.x),
-      y: Math.round(canvasPos.y - 40 - first.y)
+      x: Math.round(offset.x / 24) * 24,
+      y: Math.round(offset.y / 24) * 24
     };
   }
   const res = store.pasteNodes(state.clipboard, offset);
   if (res.nodes.length > 0) {
-    selectNode(res.nodes[0].id, true);
+    const newIds = res.nodes.map((n) => n.id);
+    setSelectedNodes(newIds, { openDrawer: newIds.length === 1 });
     renderCanvas();
-    showToast(`Pasted "${res.nodes[0].label || res.nodes[0].type}"`);
+    showToast(
+      newIds.length === 1
+        ? `Pasted "${res.nodes[0].label || res.nodes[0].type}"`
+        : `Pasted ${newIds.length} nodes`
+    );
+  }
+}
+
+function deleteSelectedNodes(nodeIds = state.selectedNodeIds) {
+  const ids = nodeIds ? Array.from(nodeIds) : [];
+  if (ids.length === 0) return;
+  const res = store.deleteNodes(ids);
+  if (res.deletedIds.length === 0) {
+    if (res.skippedStart) showToast('Start node cannot be deleted');
+    return;
+  }
+  if (state.inlineEditNodeId && res.deletedIds.includes(state.inlineEditNodeId)) {
+    state.inlineEditNodeId = null;
+  }
+  setSelectedNodes([], { openDrawer: false });
+  renderCanvas();
+  const n = res.deletedIds.length;
+  if (res.skippedStart) {
+    showToast(`Deleted ${n} ${n === 1 ? 'node' : 'nodes'} (Start node kept)`);
+  } else {
+    showToast(n === 1 ? 'Deleted node' : `Deleted ${n} nodes`);
+  }
+}
+
+function disconnectSelectedNodes(nodeIds = state.selectedNodeIds, { externalOnly = false } = {}) {
+  const ids = nodeIds ? Array.from(nodeIds) : [];
+  if (ids.length === 0) return;
+  const removed = store.disconnectNodes(ids, { externalOnly });
+  if (removed > 0) {
+    if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) selectEdge(null);
+    renderCanvas();
+    showToast(`Disconnected ${removed} ${removed === 1 ? 'wire' : 'wires'}`);
+  }
+}
+
+function alignSelectedNodes(mode) {
+  closeAlignMenu();
+  if (state.selectedNodeIds.size < 2) return;
+  const changed = store.alignNodes(state.selectedNodeIds, mode, getNodeDimensions, {
+    snapToGrid: state.settings.snapToGrid
+  });
+  if (changed) {
+    renderCanvas();
+    showToast('Aligned selected nodes');
+  }
+}
+
+function tidySelectedNodes() {
+  if (!store.workflow || state.selectedNodeIds.size < 2) return;
+  if (state.inlineEditNodeId && state.selectedNodeIds.has(state.inlineEditNodeId)) {
+    state.inlineEditNodeId = null;
+    renderCanvas();
+  }
+  const positions = computeTidySelectionLayout(store.workflow, state.selectedNodeIds, getNodeDimensions, {
+    snapToGrid: state.settings.snapToGrid
+  });
+  if (store.applyAutoLayout(positions, true)) {
+    renderCanvas();
+    showToast(`Tidied ${state.selectedNodeIds.size} selected nodes`);
   }
 }
 
@@ -4324,12 +4665,14 @@ async function loadWorkflowById(id, { silent = false, syncFit = false } = {}) {
     populateWorkflowSelectOptions(wf.id);
     els.wfSelect.title = wf.name;
     store.load(wf);
-    state.selectedNodeId = null;
+    state.selectedNodeIds = new Set();
     state.selectedEdgeId = null;
     state.inlineEditNodeId = null;
     state.testPins = {};
     els.inspectorDrawer.classList.add('closed');
     els.edgeCustomizer.classList.add('hidden');
+    els.selectionBar.classList.add('hidden');
+    closeAlignMenu();
     renderVariables();
     renderCanvas();
     applyRunStateIncremental();
@@ -4398,7 +4741,7 @@ els.btnNodesToggleAll.addEventListener('click', () => {
 els.btnOpenExprRef.addEventListener('click', () => openExprRefDrawer());
 els.btnPaletteOpenGuide.addEventListener('click', () => showView('nodes'));
 els.btnInspHelp.addEventListener('click', () => {
-  const node = store.getNode(state.selectedNodeId);
+  const node = store.getNode(getSingleSelectedNodeId());
   if (node && state.schemaById.has(node.type)) openNodeDetailDrawer(node.type);
   else showToast('No reference metadata for Ghost Node');
 });
@@ -4443,7 +4786,7 @@ document.querySelectorAll('[data-stat-filter], [data-dash-filter]').forEach((btn
 els.wfSelect.addEventListener('change', () => { loadWorkflowById(els.wfSelect.value); });
 els.btnSave.addEventListener('click', saveWorkflow);
 els.btnWfMenu.addEventListener('click', (e) => { e.stopPropagation(); els.wfMenu.classList.toggle('hidden'); });
-window.addEventListener('click', () => { els.wfMenu.classList.add('hidden'); closeContextMenu(); });
+window.addEventListener('click', () => { els.wfMenu.classList.add('hidden'); closeContextMenu(); closeAlignMenu(); });
 $('act-new').addEventListener('click', openNewWorkflowDialog);
 $('act-rename').addEventListener('click', openRenameWorkflowDialog);
 $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) duplicateWorkflowById(store.workflow.id); });
@@ -4609,15 +4952,34 @@ document.querySelectorAll('[data-insp-tab]').forEach((tab) => {
   tab.addEventListener('click', () => { state.inspectorTab = tab.dataset.inspTab; renderInspector(); });
 });
 els.btnCloseInsp.addEventListener('click', () => selectNode(null, false));
-els.btnExpandStudio.addEventListener('click', () => { if (state.selectedNodeId) openStudioModal(state.selectedNodeId); });
-els.btnDupNode.addEventListener('click', () => duplicateSelectedNode());
-els.btnDelNode.addEventListener('click', () => {
-  if (!state.selectedNodeId) return;
-  if (store.deleteNode(state.selectedNodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
+els.btnExpandStudio.addEventListener('click', () => {
+  const singleId = getSingleSelectedNodeId();
+  if (singleId) openStudioModal(singleId);
 });
+els.btnDupNode.addEventListener('click', () => duplicateSelectedNodes());
+els.btnDelNode.addEventListener('click', () => deleteSelectedNodes());
 els.btnStudioClose.addEventListener('click', () => els.studioBackdrop.classList.add('hidden'));
 els.studioBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.studioBackdrop) els.studioBackdrop.classList.add('hidden'); });
-els.btnStudioTest.addEventListener('click', () => { const n = store.getNode(state.selectedNodeId); if (n) testSingleNode(n); });
+els.btnStudioTest.addEventListener('click', () => { const n = store.getNode(getSingleSelectedNodeId()); if (n) testSingleNode(n); });
+
+// Multi-Selection Floating Action Bar
+els.btnSelCopy.addEventListener('click', () => copySelectedNodes());
+els.btnSelDup.addEventListener('click', () => duplicateSelectedNodes());
+els.btnSelAlign.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeContextMenu();
+  const isHidden = els.selAlignMenu.classList.toggle('hidden');
+  els.btnSelAlign.setAttribute('aria-expanded', String(!isHidden));
+});
+els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    alignSelectedNodes(btn.dataset.alignMode);
+  });
+});
+els.btnSelTidy.addEventListener('click', () => tidySelectedNodes());
+els.btnSelDisconnect.addEventListener('click', () => disconnectSelectedNodes());
+els.btnSelDelete.addEventListener('click', () => deleteSelectedNodes());
 
 // Dialog
 els.dialogClose.addEventListener('click', closeDialog);
@@ -4642,16 +5004,169 @@ els.dialogForm.addEventListener('submit', async (e) => {
   }
 });
 
+// Canvas Tool Mode (Select [V] | Pan [H]) & Pointer Capture Helpers
+function syncCanvasToolMode() {
+  const handActive = isHandModeActive();
+  if (els.stageContainer) {
+    els.stageContainer.classList.toggle('is-hand-mode', handActive);
+  }
+  if (els.btnToolSelect && els.btnToolPan) {
+    els.btnToolSelect.classList.toggle('active', !handActive);
+    els.btnToolPan.classList.toggle('active', handActive);
+  }
+}
+
+function setCanvasTool(tool) {
+  state.canvasTool = tool === 'pan' ? 'pan' : 'select';
+  syncCanvasToolMode();
+}
+
+function clientToCanvas(clientX, clientY) {
+  const stageRect = els.canvasStage.getBoundingClientRect();
+  return {
+    x: (clientX - stageRect.left) / state.zoom,
+    y: (clientY - stageRect.top) / state.zoom
+  };
+}
+
+function captureStagePointer(pointerId) {
+  if (typeof pointerId !== 'number') return;
+  try {
+    els.stageContainer.setPointerCapture(pointerId);
+  } catch {
+    // Ignore synthetic or detached pointer capture errors.
+  }
+}
+
+function releaseStagePointer(pointerId) {
+  if (typeof pointerId !== 'number') return;
+  try {
+    if (els.stageContainer.hasPointerCapture(pointerId)) {
+      els.stageContainer.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Ignore pointer capture release errors.
+  }
+}
+
+function startCanvasPan(e) {
+  closeContextMenu();
+  closeAlignMenu();
+  state.panning = {
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    origX: state.pan.x,
+    origY: state.pan.y
+  };
+  els.stageContainer.classList.add('is-panning');
+  captureStagePointer(e.pointerId);
+}
+
+function zoomAtClientPoint(clientX, clientY, factor) {
+  const rect = els.stageContainer.getBoundingClientRect();
+  const mx = clientX - rect.left;
+  const my = clientY - rect.top;
+  const oldZoom = state.zoom;
+  const nextZoom = Math.min(1.8, Math.max(0.35, Math.round(oldZoom * factor * 100) / 100));
+  if (nextZoom === oldZoom) return;
+  state.pan.x = Math.round(mx - (mx - state.pan.x) * (nextZoom / oldZoom));
+  state.pan.y = Math.round(my - (my - state.pan.y) * (nextZoom / oldZoom));
+  state.zoom = nextZoom;
+  applyStageTransform();
+  renderEdges();
+}
+
+function finishActivePointerInteraction(e = null, canceled = false) {
+  if (state.draggingNodes) {
+    const d = state.draggingNodes;
+    state.draggingNodes = null;
+    for (const item of d.items) item.cardEl.classList.remove('is-dragging');
+    releaseStagePointer(d.pointerId);
+    if (d.moved) {
+      store.commitSnapshot();
+    } else if (!canceled && d.collapseTargetId) {
+      selectNode(d.collapseTargetId, true);
+    }
+  }
+
+  if (state.marquee) {
+    const m = state.marquee;
+    state.marquee = null;
+    els.selectionMarquee.classList.add('hidden');
+    els.stageContainer.classList.remove('is-marquee');
+    releaseStagePointer(m.pointerId);
+    if (canceled) {
+      setSelectedNodes(m.baseSelection, { openDrawer: m.baseSelection.size === 1 });
+    } else if (m.active) {
+      const finalIds = Array.from(state.selectedNodeIds);
+      setSelectedNodes(finalIds, { openDrawer: finalIds.length === 1 });
+    } else if (!m.additive) {
+      const hadInline = Boolean(state.inlineEditNodeId);
+      if (hadInline) state.inlineEditNodeId = null;
+      selectEdge(null);
+      setSelectedNodes([], { openDrawer: false });
+      if (hadInline) renderCanvas();
+    }
+  }
+
+  if (state.draggingEdgeBend) {
+    const b = state.draggingEdgeBend;
+    state.draggingEdgeBend = null;
+    releaseStagePointer(b.pointerId);
+    store.commitSnapshot();
+    renderEdgeCustomizer();
+  }
+
+  if (state.panning) {
+    const p = state.panning;
+    state.panning = null;
+    els.stageContainer.classList.remove('is-panning');
+    releaseStagePointer(p.pointerId);
+  }
+
+  if (state.connectingFrom) {
+    const src = state.connectingFrom;
+    state.connectingFrom = null;
+    releaseStagePointer(src.pointerId);
+    if (!canceled && e && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      const hitEl = document.elementFromPoint(e.clientX, e.clientY);
+      const dot = hitEl && hitEl.closest ? hitEl.closest('.port-dot') : null;
+      if (dot) {
+        if (src.dir === 'out' && dot.dataset.dir === 'in') {
+          if (store.connect(src.nodeId, src.port, dot.dataset.node, dot.dataset.port)) {
+            renderCanvas();
+            return;
+          }
+        } else if (src.dir === 'in' && dot.dataset.dir === 'out') {
+          if (store.connect(dot.dataset.node, dot.dataset.port, src.nodeId, src.port)) {
+            renderCanvas();
+            return;
+          }
+        }
+      }
+    }
+    renderEdges();
+  }
+}
+
 // Bottom Canvas Toolbar
 function syncAfterHistoryJump() {
-  if (state.selectedNodeId && !store.getNode(state.selectedNodeId)) state.selectedNodeId = null;
+  pruneInvalidSelection();
   if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) state.selectedEdgeId = null;
   if (state.inlineEditNodeId && !store.getNode(state.inlineEditNodeId)) state.inlineEditNodeId = null;
   renderVariables();
   renderCanvas();
-  renderInspector();
+  if (state.selectedNodeIds.size === 1 && !els.inspectorDrawer.classList.contains('closed')) {
+    renderInspector();
+  } else if (state.selectedNodeIds.size !== 1) {
+    els.inspectorDrawer.classList.add('closed');
+  }
   renderEdgeCustomizer();
+  renderSelectionBar();
 }
+els.btnToolSelect.addEventListener('click', () => setCanvasTool('select'));
+els.btnToolPan.addEventListener('click', () => setCanvasTool('pan'));
 els.btnUndo.addEventListener('click', () => { if (store.undo()) syncAfterHistoryJump(); });
 els.btnRedo.addEventListener('click', () => { if (store.redo()) syncAfterHistoryJump(); });
 els.btnZoomIn.addEventListener('click', () => { state.zoom = Math.min(1.8, Math.round((state.zoom + 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
@@ -4678,14 +5193,14 @@ els.stageContainer.addEventListener('drop', (e) => {
   e.preventDefault();
   const schema = state.schemaById.get(typeId);
   if (!schema) return;
-  const stageRect = els.canvasStage.getBoundingClientRect();
+  const pt = clientToCanvas(e.clientX, e.clientY);
   addNodeCentered(schema, {
-    x: (e.clientX - stageRect.left) / state.zoom - 142,
-    y: (e.clientY - stageRect.top) / state.zoom - 40
+    x: pt.x - 142,
+    y: pt.y - 40
   });
 });
 
-const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .context-menu, .modal-backdrop, .dropdown-menu';
+const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .context-menu, .modal-backdrop, .dropdown-menu';
 
 els.stageContainer.addEventListener('contextmenu', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
@@ -4693,11 +5208,7 @@ els.stageContainer.addEventListener('contextmenu', (e) => {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   if (targetEl && targetEl.closest(STAGE_OVERLAY_SELECTOR)) return;
   e.preventDefault();
-  const stageRect = els.canvasStage.getBoundingClientRect();
-  openCanvasContextMenu(e.clientX, e.clientY, {
-    x: (e.clientX - stageRect.left) / state.zoom,
-    y: (e.clientY - stageRect.top) / state.zoom
-  });
+  openCanvasContextMenu(e.clientX, e.clientY, clientToCanvas(e.clientX, e.clientY));
 });
 
 els.viewDashboard.addEventListener('contextmenu', (e) => {
@@ -4710,52 +5221,155 @@ els.viewDashboard.addEventListener('contextmenu', (e) => {
   else openDashboardContextMenu(e.clientX, e.clientY);
 });
 
-els.stageContainer.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
-  if (e.target === els.stageContainer || e.target === els.canvasStage || e.target === els.edgeLayer || e.target === els.edgeOverlayLayer || e.target === els.nodeLayer) {
-    closeContextMenu();
-    state.panning = { startX: e.clientX, startY: e.clientY, origX: state.pan.x, origY: state.pan.y };
-    els.stageContainer.classList.add('is-panning');
-    if (state.inlineEditNodeId) { state.inlineEditNodeId = null; renderCanvas(); }
-    selectEdge(null);
-    selectNode(null, false);
+els.stageContainer.addEventListener('auxclick', (e) => {
+  if (e.button === 1 && !e.target.closest(STAGE_OVERLAY_SELECTOR)) {
+    e.preventDefault();
   }
+});
+
+els.stageContainer.addEventListener('pointerdown', (e) => {
+  const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+  if (targetEl && targetEl.closest(STAGE_OVERLAY_SELECTOR)) return;
+
+  // Middle-mouse drag pans from anywhere on the canvas (including over nodes or wires)
+  if (e.button === 1) {
+    e.preventDefault();
+    startCanvasPan(e);
+    return;
+  }
+
+  if (e.button !== 0) return;
+
+  // Hand mode (Space held or Pan tool active) turns left-drag anywhere on the stage into panning
+  if (isHandModeActive()) {
+    e.preventDefault();
+    startCanvasPan(e);
+    return;
+  }
+
+  const isEmptyCanvas = (
+    e.target === els.stageContainer ||
+    e.target === els.canvasStage ||
+    e.target === els.edgeLayer ||
+    e.target === els.edgeOverlayLayer ||
+    e.target === els.nodeLayer
+  );
+  if (!isEmptyCanvas) return;
+
+  // Ctrl/Cmd + Left-drag on empty canvas pans smoothly
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    startCanvasPan(e);
+    return;
+  }
+
+  // Default Select mode: left-drag draws a marquee selection box; short click clears selection
+  closeContextMenu();
+  closeAlignMenu();
+  state.marquee = {
+    pointerId: e.pointerId,
+    startClientX: e.clientX,
+    startClientY: e.clientY,
+    startCanvas: clientToCanvas(e.clientX, e.clientY),
+    active: false,
+    additive: e.shiftKey,
+    baseSelection: new Set(state.selectedNodeIds)
+  };
+  captureStagePointer(e.pointerId);
 });
 
 els.stageContainer.addEventListener('wheel', (e) => {
   if (e.target.closest(STAGE_OVERLAY_SELECTOR)) return;
   e.preventDefault();
-  const rect = els.stageContainer.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-  const oldZoom = state.zoom;
+
+  // Pinch-to-zoom (Ctrl/Cmd + Wheel) always zooms toward cursor
+  if (e.ctrlKey || e.metaKey) {
+    const zoomFactor = e.deltaMode === 0 && Math.abs(e.deltaY) < 40
+      ? Math.exp(-e.deltaY * 0.01)
+      : (e.deltaY < 0 ? 1.09 : 0.92);
+    zoomAtClientPoint(e.clientX, e.clientY, zoomFactor);
+    return;
+  }
+
+  const mode = state.settings.canvasWheelMode || 'zoom';
+  const isTrackpadPan = mode === 'auto' && e.deltaMode === 0 && (
+    Math.abs(e.deltaX) > 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 40
+  );
+
+  if (mode === 'pan' || isTrackpadPan) {
+    const scale = e.deltaMode === 1 ? 24 : 1;
+    state.pan.x = Math.round(state.pan.x - e.deltaX * scale);
+    state.pan.y = Math.round(state.pan.y - e.deltaY * scale);
+    applyStageTransform();
+    return;
+  }
+
   const factor = e.deltaY < 0 ? 1.09 : 0.92;
-  const nextZoom = Math.min(1.8, Math.max(0.35, Math.round(oldZoom * factor * 100) / 100));
-  if (nextZoom === oldZoom) return;
-  state.pan.x = Math.round(mx - (mx - state.pan.x) * (nextZoom / oldZoom));
-  state.pan.y = Math.round(my - (my - state.pan.y) * (nextZoom / oldZoom));
-  state.zoom = nextZoom;
-  applyStageTransform();
-  renderEdges();
+  zoomAtClientPoint(e.clientX, e.clientY, factor);
 }, { passive: false });
 
-window.addEventListener('mousemove', (e) => {
+window.addEventListener('pointermove', (e) => {
   if (state.activeView !== 'editor') return;
-  const stageRect = els.canvasStage.getBoundingClientRect();
-  state.mouseCanvas = {
-    x: (e.clientX - stageRect.left) / state.zoom,
-    y: (e.clientY - stageRect.top) / state.zoom
-  };
+  state.mouseCanvas = clientToCanvas(e.clientX, e.clientY);
 
-  if (state.draggingNode) {
-    const d = state.draggingNode;
-    let nx = Math.round(d.origX + (e.clientX - d.startMouseX) / state.zoom);
-    let ny = Math.round(d.origY + (e.clientY - d.startMouseY) / state.zoom);
-    if (state.settings.snapToGrid) { nx = Math.round(nx / 24) * 24; ny = Math.round(ny / 24) * 24; }
-    store.moveNode(d.nodeId, nx, ny, false);
-    d.cardEl.style.left = `${nx}px`;
-    d.cardEl.style.top = `${ny}px`;
+  if (state.draggingNodes) {
+    const d = state.draggingNodes;
+    if (!d.moved) {
+      const dist = Math.hypot(e.clientX - d.startClientX, e.clientY - d.startClientY);
+      if (dist < DRAG_THRESHOLD_PX) return;
+      d.moved = true;
+      for (const item of d.items) item.cardEl.classList.add('is-dragging');
+    }
+
+    const rawDx = (e.clientX - d.startClientX) / state.zoom;
+    const rawDy = (e.clientY - d.startClientY) / state.zoom;
+    let leaderX = Math.round(d.leaderOrigX + rawDx);
+    let leaderY = Math.round(d.leaderOrigY + rawDy);
+    if (state.settings.snapToGrid) {
+      leaderX = Math.round(leaderX / 24) * 24;
+      leaderY = Math.round(leaderY / 24) * 24;
+    }
+    const dx = leaderX - d.leaderOrigX;
+    const dy = leaderY - d.leaderOrigY;
+
+    const positions = {};
+    for (const item of d.items) {
+      const nx = item.origX + dx;
+      const ny = item.origY + dy;
+      positions[item.nodeId] = { x: nx, y: ny };
+      item.cardEl.style.left = `${nx}px`;
+      item.cardEl.style.top = `${ny}px`;
+    }
+    store.moveNodes(positions, false);
     renderEdges();
+  } else if (state.marquee) {
+    const m = state.marquee;
+    if (!m.active) {
+      const dist = Math.hypot(e.clientX - m.startClientX, e.clientY - m.startClientY);
+      if (dist < DRAG_THRESHOLD_PX) return;
+      m.active = true;
+      els.stageContainer.classList.add('is-marquee');
+      if (state.selectedEdgeId) selectEdge(null);
+      if (state.inlineEditNodeId) {
+        state.inlineEditNodeId = null;
+        renderCanvas();
+      }
+      els.inspectorDrawer.classList.add('closed');
+    }
+
+    const rect = computeMarqueeRect(m.startCanvas, state.mouseCanvas);
+    els.selectionMarquee.style.left = `${rect.x}px`;
+    els.selectionMarquee.style.top = `${rect.y}px`;
+    els.selectionMarquee.style.width = `${rect.width}px`;
+    els.selectionMarquee.style.height = `${rect.height}px`;
+    els.selectionMarquee.classList.remove('hidden');
+
+    if (store.workflow) {
+      const hits = hitTestMarquee(store.workflow.nodes, rect, getNodeDimensions, 'intersect');
+      state.selectedNodeIds = m.additive ? new Set([...m.baseSelection, ...hits]) : new Set(hits);
+      syncSelectionVisuals();
+      renderSelectionBar();
+    }
   } else if (state.draggingEdgeBend) {
     const bx = Math.round(state.mouseCanvas.x);
     const by = Math.round(state.mouseCanvas.y);
@@ -4771,25 +5385,12 @@ window.addEventListener('mousemove', (e) => {
   }
 });
 
-window.addEventListener('mouseup', () => {
-  if (state.draggingNode) {
-    state.draggingNode.cardEl.classList.remove('is-dragging');
-    store.commitSnapshot();
-    state.draggingNode = null;
-  }
-  if (state.draggingEdgeBend) {
-    store.commitSnapshot();
-    state.draggingEdgeBend = null;
-    renderEdgeCustomizer();
-  }
-  if (state.panning) {
-    els.stageContainer.classList.remove('is-panning');
-    state.panning = null;
-  }
-  if (state.connectingFrom) {
-    state.connectingFrom = null;
-    renderEdges();
-  }
+window.addEventListener('pointerup', (e) => {
+  finishActivePointerInteraction(e, false);
+});
+
+window.addEventListener('pointercancel', (e) => {
+  finishActivePointerInteraction(e, true);
 });
 
 window.addEventListener('resize', () => {
@@ -4803,16 +5404,45 @@ function setCtrlHeld(held) {
   syncDialogCtrlGuard();
 }
 
+function setSpacePanHeld(held) {
+  const next = Boolean(held);
+  if (state.spacePanHeld === next) return;
+  state.spacePanHeld = next;
+  syncCanvasToolMode();
+}
+
+function hasOpenModalOrMenu() {
+  return (
+    !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.exprRefBackdrop.classList.contains('hidden') ||
+    !els.nodeDetailBackdrop.classList.contains('hidden') ||
+    !els.settingsBackdrop.classList.contains('hidden') ||
+    !els.studioBackdrop.classList.contains('hidden') ||
+    !els.contextMenu.classList.contains('hidden') ||
+    !els.wfMenu.classList.contains('hidden') ||
+    !els.selAlignMenu.classList.contains('hidden')
+  );
+}
+
 window.addEventListener('keyup', (e) => {
   setCtrlHeld(e.ctrlKey);
+  if (e.code === 'Space' || e.key === ' ') {
+    setSpacePanHeld(false);
+  }
 });
 
 window.addEventListener('blur', () => {
   setCtrlHeld(false);
+  setSpacePanHeld(false);
+  finishActivePointerInteraction(null, true);
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) setCtrlHeld(false);
+  if (document.hidden) {
+    setCtrlHeld(false);
+    setSpacePanHeld(false);
+    finishActivePointerInteraction(null, true);
+  }
 });
 
 window.addEventListener('keydown', (e) => {
@@ -4830,14 +5460,17 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === 'Escape') {
     closeContextMenu();
+    closeAlignMenu();
     els.wfMenu.classList.add('hidden');
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
     if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
     if (!els.studioBackdrop.classList.contains('hidden')) { els.studioBackdrop.classList.add('hidden'); return; }
+    if (state.marquee || state.connectingFrom) { finishActivePointerInteraction(null, true); return; }
     if (state.selectedEdgeId) { selectEdge(null); return; }
     if (state.inlineEditNodeId) { state.inlineEditNodeId = null; renderCanvas(); return; }
+    if (state.selectedNodeIds.size > 0) { setSelectedNodes([], { openDrawer: false }); return; }
     return;
   }
 
@@ -4848,35 +5481,68 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (isEditableElement(e.target) || !els.dialogBackdrop.classList.contains('hidden') || !els.exprRefBackdrop.classList.contains('hidden') || !els.nodeDetailBackdrop.classList.contains('hidden') || !els.settingsBackdrop.classList.contains('hidden') || !els.studioBackdrop.classList.contains('hidden')) {
+  if (
+    isEditableElement(e.target) ||
+    isEditableElement(document.activeElement) ||
+    !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.exprRefBackdrop.classList.contains('hidden') ||
+    !els.nodeDetailBackdrop.classList.contains('hidden') ||
+    !els.settingsBackdrop.classList.contains('hidden') ||
+    !els.studioBackdrop.classList.contains('hidden')
+  ) {
     return;
   }
 
   if (state.activeView !== 'editor') return;
 
-  if (mod && e.key.toLowerCase() === 'z') {
+  // Space-to-pan (temporary Hand mode while Space is held)
+  if ((e.code === 'Space' || e.key === ' ') && !mod && !e.altKey) {
+    if (!hasOpenModalOrMenu()) {
+      e.preventDefault();
+      setSpacePanHeld(true);
+    }
+    return;
+  }
+
+  const keyLower = e.key.toLowerCase();
+
+  if (!mod && !e.altKey && !e.shiftKey && keyLower === 'v') {
+    e.preventDefault();
+    setCanvasTool('select');
+    return;
+  }
+  if (!mod && !e.altKey && !e.shiftKey && keyLower === 'h') {
+    e.preventDefault();
+    setCanvasTool('pan');
+    return;
+  }
+
+  if (mod && keyLower === 'a') {
+    e.preventDefault();
+    selectAllNodes();
+  } else if (mod && keyLower === 'z') {
     e.preventDefault();
     if (e.shiftKey) els.btnRedo.click();
     else els.btnUndo.click();
-  } else if (mod && e.key.toLowerCase() === 'y') {
+  } else if (mod && keyLower === 'y') {
     e.preventDefault();
     els.btnRedo.click();
-  } else if (mod && e.key.toLowerCase() === 'c' && state.selectedNodeId) {
+  } else if (mod && keyLower === 'c' && state.selectedNodeIds.size > 0) {
     e.preventDefault();
-    copySelectedNode();
-  } else if (mod && e.key.toLowerCase() === 'v' && state.clipboard) {
+    copySelectedNodes();
+  } else if (mod && keyLower === 'v' && state.clipboard) {
     e.preventDefault();
-    pasteClipboardNode();
-  } else if (mod && e.key.toLowerCase() === 'd' && state.selectedNodeId) {
+    pasteClipboardNodes();
+  } else if (mod && keyLower === 'd' && state.selectedNodeIds.size > 0) {
     e.preventDefault();
-    duplicateSelectedNode();
-  } else if ((e.key === 'Delete' || e.key === 'Backspace')) {
+    duplicateSelectedNodes();
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
     if (state.selectedEdgeId) {
       e.preventDefault();
       if (store.deleteEdge(state.selectedEdgeId)) { selectEdge(null); renderCanvas(); showToast('Disconnected wire'); }
-    } else if (state.selectedNodeId) {
+    } else if (state.selectedNodeIds.size > 0) {
       e.preventDefault();
-      if (store.deleteNode(state.selectedNodeId)) { selectNode(null, false); renderCanvas(); showToast('Deleted node'); }
+      deleteSelectedNodes();
     }
   }
 });
@@ -4886,6 +5552,7 @@ window.addEventListener('keydown', (e) => {
 // =============================================================================
 
 applyTheme(state.settings.theme);
+syncCanvasToolMode();
 renderDashboard();
 renderLogs();
 connect();

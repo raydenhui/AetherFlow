@@ -238,6 +238,7 @@
         <svg id="edge-layer" class="edge-layer"></svg>
         <div id="node-layer" class="node-layer"></div>
         <svg id="edge-overlay-layer" class="edge-overlay-layer"></svg>
+        <div id="selection-marquee" class="selection-marquee hidden" aria-hidden="true"></div>
       </div>
 
       <!-- Top-Left Canvas Floating Action Rail: Add Node + Variables + Game State -->
@@ -334,6 +335,34 @@
         <button id="btn-edge-close" class="btn btn-ghost btn-xs" type="button">Done</button>
       </div>
 
+      <!-- Floating Multi-Selection Action Bar -->
+      <div id="selection-bar" class="selection-bar hidden" role="toolbar" aria-label="Multi-node selection actions">
+        <span id="sel-bar-count" class="sel-bar-count tabular">2 selected</span>
+        <div class="dock-divider"></div>
+        <button id="btn-sel-copy" class="btn btn-ghost btn-xs" type="button" title="Copy selected nodes (Ctrl+C)">Copy</button>
+        <button id="btn-sel-dup" class="btn btn-ghost btn-xs" type="button" title="Duplicate selected nodes (Ctrl+D)">Duplicate</button>
+        <div class="menu-wrap">
+          <button id="btn-sel-align" class="btn btn-ghost btn-xs" type="button" aria-haspopup="menu" aria-expanded="false" title="Align or distribute selected nodes">Align ▾</button>
+          <div id="sel-align-menu" class="dropdown-menu sel-align-menu hidden" role="menu">
+            <button class="dropdown-item" data-align-mode="left" type="button"><span>Align Left</span></button>
+            <button class="dropdown-item" data-align-mode="centerX" type="button"><span>Align Center X</span></button>
+            <button class="dropdown-item" data-align-mode="right" type="button"><span>Align Right</span></button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" data-align-mode="top" type="button"><span>Align Top</span></button>
+            <button class="dropdown-item" data-align-mode="centerY" type="button"><span>Align Middle Y</span></button>
+            <button class="dropdown-item" data-align-mode="bottom" type="button"><span>Align Bottom</span></button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" data-align-mode="distributeH" type="button"><span>Distribute Horizontally</span></button>
+            <button class="dropdown-item" data-align-mode="distributeV" type="button"><span>Distribute Vertically</span></button>
+          </div>
+        </div>
+        <button id="btn-sel-tidy" class="btn btn-ghost btn-xs" type="button" title="Tidy selected subgraph without disturbing other nodes">Tidy Selection</button>
+        <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes">Disconnect</button>
+        <div id="selection-bar-ext-slot" class="sel-bar-ext-slot"></div>
+        <div class="dock-divider"></div>
+        <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)">Delete</button>
+      </div>
+
       <!-- Floating Right Node Settings Inspector Drawer -->
       <aside id="inspector-drawer" class="inspector-drawer closed" aria-label="Node settings">
         <div class="insp-header">
@@ -375,6 +404,11 @@
 
       <!-- Floating Bottom-Center Canvas Toolbar -->
       <div class="canvas-dock-bottom">
+        <div id="canvas-tool-tabs" class="seg-tabs tool-mode-tabs" role="tablist" aria-label="Canvas tool mode">
+          <button id="btn-tool-select" class="seg-tab active" data-canvas-tool="select" type="button" title="Select &amp; Marquee mode (V)">Select <span class="kbd-chip">V</span></button>
+          <button id="btn-tool-pan" class="seg-tab" data-canvas-tool="pan" type="button" title="Hand / Pan mode (H or hold Space)">Pan <span class="kbd-chip">H</span></button>
+        </div>
+        <div class="dock-divider"></div>
         <button id="btn-undo" class="btn btn-ghost btn-xs" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
         <button id="btn-redo" class="btn btn-ghost btn-xs" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
         <div class="dock-divider"></div>

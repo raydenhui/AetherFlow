@@ -77,6 +77,18 @@ public static class ConfigurationMigration
             changed = true;
         }
 
+        var normalizedWheelMode = config.CanvasWheelMode?.Trim().ToLowerInvariant() switch
+        {
+            "auto" => "auto",
+            "pan" => "pan",
+            _ => "zoom"
+        };
+        if (!string.Equals(config.CanvasWheelMode, normalizedWheelMode, StringComparison.Ordinal))
+        {
+            config.CanvasWheelMode = normalizedWheelMode;
+            changed = true;
+        }
+
         var normalizedLogLevel = config.LogLevel?.Trim().ToUpperInvariant() switch
         {
             "DEBUG" => "DEBUG",

@@ -46,7 +46,21 @@ public sealed class WebUiContractTests
             "expr-ref-group-pills",
             "gs-search",
             "btn-insp-help",
-            "btn-palette-open-guide"
+            "btn-palette-open-guide",
+            "selection-marquee",
+            "selection-bar",
+            "sel-bar-count",
+            "btn-sel-copy",
+            "btn-sel-dup",
+            "btn-sel-align",
+            "sel-align-menu",
+            "btn-sel-tidy",
+            "btn-sel-disconnect",
+            "selection-bar-ext-slot",
+            "btn-sel-delete",
+            "canvas-tool-tabs",
+            "btn-tool-select",
+            "btn-tool-pan"
         ];
 
         foreach (var id in requiredIds)
@@ -169,6 +183,58 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsMarqueeSelectionPanModesAndBulkActions()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        foreach (var symbol in new[]
+        {
+            "export function computeMarqueeRect(",
+            "export function hitTestMarquee(",
+            "export function computeSelectionBounds(",
+            "export function computeTidySelectionLayout(",
+            "moveNodes(",
+            "deleteNodes(",
+            "disconnectNodes(",
+            "alignNodes(",
+            "canvasWheelMode"
+        })
+        {
+            Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
+        }
+
+        foreach (var token in new[]
+        {
+            "selectedNodeIds",
+            "setPointerCapture(",
+            "spacePanHeld",
+            "canvasWheelMode",
+            "auxclick",
+            "pointerdown",
+            "pointercancel",
+            "renderSelectionBar("
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotMatch(@"\b(?:window\.)?(?:prompt|confirm)\s*\(", appJs);
+
+        foreach (var selector in new[]
+        {
+            ".selection-marquee",
+            ".selection-bar",
+            ".stage-container.is-hand-mode",
+            ".edge-group.is-in-selection"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
     {
         var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
@@ -180,6 +246,8 @@ public sealed class WebUiContractTests
         Assert.Contains("graph-store.js", md, StringComparison.Ordinal);
         Assert.Contains("LocalWebBridge", md, StringComparison.Ordinal);
         Assert.Contains("computeTidyLayout", md, StringComparison.Ordinal);
+        Assert.Contains("selection-bar", md, StringComparison.Ordinal);
+        Assert.Contains("canvasWheelMode", md, StringComparison.Ordinal);
     }
 
     [Fact]
