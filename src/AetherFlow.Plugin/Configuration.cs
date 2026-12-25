@@ -85,6 +85,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Maximum scoped log lines persisted per execution record (50-2000).</summary>
     public int MaxLogsPerRunRecord { get; set; } = 500;
 
+    /// <summary>Global master arming switch for automatic workflow triggers (default false).</summary>
+    public bool TriggersArmed { get; set; } = false;
+
+    /// <summary>Automatically disarm all workflow triggers when Emergency Stop or /af stop fires.</summary>
+    public bool DisarmTriggersOnEmergencyStop { get; set; } = true;
+
     /// <summary>Last selected workflow Id in the Runner HUD.</summary>
     public string? SelectedWorkflowId { get; set; }
 

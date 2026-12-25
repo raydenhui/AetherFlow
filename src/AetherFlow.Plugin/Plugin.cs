@@ -37,6 +37,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ExecutionHistoryStore _historyStore;
     private readonly ECommonsGameGateway _gateway;
     private readonly WorkflowRunner _runner;
+    private readonly WorkflowTriggerEngine _triggerEngine;
+    private readonly TriggerEventPump _triggerPump;
     private readonly GlobalSafetySupervisor _supervisor;
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly LocalWebBridge _webBridge;
@@ -81,9 +83,28 @@ public sealed class Plugin : IDalamudPlugin
             historyStore: _historyStore,
             maxLogsPerRun: _config.MaxLogsPerRunRecord,
             stuckWatchdogThreshold: _config.StuckWatchdogThreshold);
-        _supervisor = new GlobalSafetySupervisor(_config, KeyState, ChatGui, _runner);
         _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
         _settingsBridge.SettingsChanged += OnSettingsChanged;
+        _triggerEngine = new WorkflowTriggerEngine(
+            _runner,
+            _repository,
+            _registry,
+            _gateway,
+            settings: _settingsBridge,
+            onLog: (lvl, msg) =>
+            {
+                if (string.Equals(lvl, "WARN", StringComparison.OrdinalIgnoreCase))
+                    _log.Warning(msg, "Triggers");
+                else
+                    _log.Information(msg, "Triggers");
+            });
+        _triggerPump = new TriggerEventPump(ChatGui, KeyState, _triggerEngine);
+        _supervisor = new GlobalSafetySupervisor(
+            _config,
+            KeyState,
+            ChatGui,
+            _runner,
+            onEmergencyStop: reason => _triggerEngine.Disarm(reason));
         _webBridge = new LocalWebBridge(
             _runner,
             _repository,
@@ -91,7 +112,8 @@ public sealed class Plugin : IDalamudPlugin
             _gateway,
             ResolveWebAsset,
             _settingsBridge,
-            historyStore: _historyStore);
+            historyStore: _historyStore,
+            triggerEngine: _triggerEngine);
 
         if (_config.AutoStartWebServer)
         {
@@ -117,6 +139,7 @@ public sealed class Plugin : IDalamudPlugin
             _settingsBridge,
             _itemMetadataCache,
             _historyStore,
+            _triggerEngine,
             PluginInterface.UiBuilder,
             _miniHudWindow.ToggleManual,
             () => _miniHudWindow.IsOpen);
@@ -147,6 +170,7 @@ public sealed class Plugin : IDalamudPlugin
         // Strictly bounded (< 0.5ms): publishes lock-free GameStateSnapshot and drains <= 2 micro-ops.
         var snapshot = _gateway.TickMainThread();
         _supervisor.Check(snapshot);
+        _triggerPump.TickHotkeys();
 
         // Drain local-only chat feedback queued by off-thread slash command handlers.
         for (var i = 0; i < 8 && _pendingChatFeedback.TryDequeue(out var msg); i++)
@@ -226,14 +250,18 @@ public sealed class Plugin : IDalamudPlugin
                 return;
 
             case SlashCommandKind.Stop:
+                var disarmedTriggers = _config.DisarmTriggersOnEmergencyStop && _triggerEngine.IsArmed;
+                if (_config.DisarmTriggersOnEmergencyStop)
+                    _triggerEngine.Disarm("Stopped via /af stop");
+
                 if (_runner.LatestSnapshot.Status is RunStatus.Running or RunStatus.Paused)
                 {
                     _runner.Stop("Stopped via /af stop");
-                    PrintLocalChat(isError: false, "Stopping active workflow.");
+                    PrintLocalChat(isError: false, disarmedTriggers ? "Stopping active workflow and disarmed triggers." : "Stopping active workflow.");
                 }
                 else
                 {
-                    PrintLocalChat(isError: false, "No active workflow running.");
+                    PrintLocalChat(isError: false, disarmedTriggers ? "Disarmed triggers (no active workflow running)." : "No active workflow running.");
                 }
                 return;
 
@@ -350,6 +378,8 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
         SafeDispose(_webBridge.Dispose);
+        SafeDispose(_triggerPump.Dispose);
+        SafeDispose(_triggerEngine.Dispose);
         SafeDispose(_settingsBridge.Dispose);
         SafeDispose(_supervisor.Dispose);
         SafeDispose(_runner.Dispose);

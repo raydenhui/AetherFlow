@@ -15,19 +15,27 @@ public sealed class GlobalSafetySupervisor : IDisposable
     private readonly IKeyState _keyState;
     private readonly IChatGui _chatGui;
     private readonly WorkflowRunner _runner;
+    private readonly Action<string>? _onEmergencyStop;
     private readonly SafetyPolicy _policy = new();
 
     private SafetyPolicyOptions _cachedOptions;
     private long _incomingTellSeq;
     private long _gmChatSeq;
+    private bool _emergencyHotkeyLatch;
     private int _disposed;
 
-    public GlobalSafetySupervisor(Configuration config, IKeyState keyState, IChatGui chatGui, WorkflowRunner runner)
+    public GlobalSafetySupervisor(
+        Configuration config,
+        IKeyState keyState,
+        IChatGui chatGui,
+        WorkflowRunner runner,
+        Action<string>? onEmergencyStop = null)
     {
         _config = config;
         _keyState = keyState;
         _chatGui = chatGui;
         _runner = runner;
+        _onEmergencyStop = onEmergencyStop;
         _cachedOptions = BuildOptions();
 
         _chatGui.ChatMessage += OnChatMessage;
@@ -39,6 +47,20 @@ public sealed class GlobalSafetySupervisor : IDisposable
         var hotkeyPressed = _keyState[VirtualKey.CONTROL] &&
                             _keyState[VirtualKey.SHIFT] &&
                             _keyState[VirtualKey.BACK];
+
+        if (hotkeyPressed)
+        {
+            if (!_emergencyHotkeyLatch)
+            {
+                _emergencyHotkeyLatch = true;
+                if (_config.DisarmTriggersOnEmergencyStop)
+                    _onEmergencyStop?.Invoke("Emergency Stop hotkey triggered (Ctrl+Shift+Backspace)");
+            }
+        }
+        else
+        {
+            _emergencyHotkeyLatch = false;
+        }
 
         var signals = new SafetySignals(
             TellSeq: Volatile.Read(ref _incomingTellSeq),

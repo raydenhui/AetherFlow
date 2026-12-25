@@ -163,7 +163,9 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         WatchedItemIds = _config.WatchedItemIds ?? [],
         PersistExecutionHistory = _config.PersistExecutionHistory,
         MaxExecutionHistoryRecords = _config.MaxExecutionHistoryRecords,
-        MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord
+        MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord,
+        TriggersArmed = _config.TriggersArmed,
+        DisarmTriggersOnEmergencyStop = _config.DisarmTriggersOnEmergencyStop
     });
 
     private void ApplyLocked(PluginSettingsSnapshot snap)
@@ -194,6 +196,8 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.PersistExecutionHistory = snap.PersistExecutionHistory;
         _config.MaxExecutionHistoryRecords = snap.MaxExecutionHistoryRecords;
         _config.MaxLogsPerRunRecord = snap.MaxLogsPerRunRecord;
+        _config.TriggersArmed = snap.TriggersArmed;
+        _config.DisarmTriggersOnEmergencyStop = snap.DisarmTriggersOnEmergencyStop;
     }
 
     private void RaiseChanged(PluginSettingsSnapshot snapshot)
