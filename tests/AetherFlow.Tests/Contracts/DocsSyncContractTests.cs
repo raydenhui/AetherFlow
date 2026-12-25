@@ -116,7 +116,10 @@ public sealed class DocsSyncContractTests
 
         // Plugin gateway & supervisor must delegate to Core primitives
         Assert.Contains("MainThreadMicroDispatcher", gatewaySource, StringComparison.Ordinal);
+        Assert.Contains("\"ContentsFinderConfirm\"", gatewaySource, StringComparison.Ordinal);
         Assert.Contains("SafetyPolicy", supervisorSource, StringComparison.Ordinal);
+        Assert.Contains("ChatMessage", supervisorSource, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Increment", supervisorSource, StringComparison.Ordinal);
     }
 
     [Fact]

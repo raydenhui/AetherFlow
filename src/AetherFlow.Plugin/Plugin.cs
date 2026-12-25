@@ -23,6 +23,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] public static IGameGui GameGui { get; private set; } = null!;
     [PluginService] public static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
     [PluginService] public static IKeyState KeyState { get; private set; } = null!;
+    [PluginService] public static IChatGui ChatGui { get; private set; } = null!;
     [PluginService] public static IDataManager DataManager { get; private set; } = null!;
     [PluginService] public static IPluginLog Log { get; private set; } = null!;
 
@@ -39,6 +40,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GlobalSafetySupervisor _supervisor;
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly LocalWebBridge _webBridge;
+    private readonly MiniHudWindow _miniHudWindow;
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
     private long _lastGameStatusPushTimestamp;
@@ -76,9 +78,11 @@ public sealed class Plugin : IDalamudPlugin
             _gateway,
             workflowResolver: _repository,
             historyStore: _historyStore,
-            maxLogsPerRun: _config.MaxLogsPerRunRecord);
-        _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
+            maxLogsPerRun: _config.MaxLogsPerRunRecord,
+            stuckWatchdogThreshold: _config.StuckWatchdogThreshold);
+        _supervisor = new GlobalSafetySupervisor(_config, KeyState, ChatGui, _runner);
         _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
+        _settingsBridge.SettingsChanged += OnSettingsChanged;
         _webBridge = new LocalWebBridge(
             _runner,
             _repository,
@@ -101,6 +105,7 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
 
+        _miniHudWindow = new MiniHudWindow(_config, _runner, OpenFullHud);
         _hudWindow = new RunnerHudWindow(
             _config,
             _repository,
@@ -111,8 +116,11 @@ public sealed class Plugin : IDalamudPlugin
             _settingsBridge,
             _itemMetadataCache,
             _historyStore,
-            PluginInterface.UiBuilder);
+            PluginInterface.UiBuilder,
+            _miniHudWindow.ToggleManual,
+            () => _miniHudWindow.IsOpen);
         _windowSystem.AddWindow(_hudWindow);
+        _windowSystem.AddWindow(_miniHudWindow);
 
         PluginInterface.UiBuilder.Draw += DrawUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleHud;
@@ -121,11 +129,14 @@ public sealed class Plugin : IDalamudPlugin
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af stop, /af web"
+            HelpMessage = "Toggle AetherFlow Runner HUD. Subcommands: /af mini, /af stop, /af web"
         };
         CommandManager.AddHandler(PrimaryCommand, cmdInfo);
         CommandManager.AddHandler(AliasCommand, cmdInfo);
     }
+
+    private void OnSettingsChanged(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)
+        => _runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;
 
     private void OnFrameworkUpdate(IFramework framework)
         => _frameGuard.Run("Framework.Update", this, static self => self.OnFrameworkUpdateCore());
@@ -146,9 +157,15 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void DrawUi()
-        => _frameGuard.Run("UiBuilder.Draw", this, static self => self._windowSystem.Draw());
+        => _frameGuard.Run("UiBuilder.Draw", this, static self =>
+        {
+            self._miniHudWindow.SyncAutoVisibility();
+            self._windowSystem.Draw();
+        });
 
     private void ToggleHud() => _hudWindow.Toggle();
+
+    private void OpenFullHud() => _hudWindow.IsOpen = true;
 
     private void OnCommand(string command, string args)
     {
@@ -156,6 +173,12 @@ public sealed class Plugin : IDalamudPlugin
         if (trimmed == "stop")
         {
             _runner.Stop("Stopped via /af stop");
+            return;
+        }
+
+        if (trimmed == "mini")
+        {
+            _miniHudWindow.ToggleManual();
             return;
         }
 
@@ -213,11 +236,13 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(() => PluginInterface.UiBuilder.Draw -= DrawUi);
         SafeDispose(() => PluginInterface.UiBuilder.OpenMainUi -= ToggleHud);
         SafeDispose(() => PluginInterface.UiBuilder.OpenConfigUi -= ToggleHud);
+        SafeDispose(() => _settingsBridge.SettingsChanged -= OnSettingsChanged);
 
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
         SafeDispose(_webBridge.Dispose);
         SafeDispose(_settingsBridge.Dispose);
+        SafeDispose(_supervisor.Dispose);
         SafeDispose(_runner.Dispose);
         SafeDispose(_historyStore.Dispose);
         SafeDispose(_gateway.Dispose);

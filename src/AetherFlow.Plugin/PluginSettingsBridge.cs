@@ -141,6 +141,12 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         AbortOnLogout = _config.AbortOnLogout,
         PauseOnDeath = _config.PauseOnDeath,
         PauseOnZoneChange = _config.PauseOnZoneChange,
+        PauseOnCutscene = _config.PauseOnCutscene,
+        PauseOnDutyPop = _config.PauseOnDutyPop,
+        PauseOnTell = _config.PauseOnTell,
+        PauseOnGmChat = _config.PauseOnGmChat,
+        StuckWatchdogThreshold = _config.StuckWatchdogThreshold,
+        ShowMiniHudWhenRunning = _config.ShowMiniHudWhenRunning,
         EmergencyStopHotkey = "Ctrl+Shift+Backspace",
         DefaultNodeTimeoutMs = _config.DefaultNodeTimeoutMs,
         DefaultMaxRetries = _config.DefaultMaxRetries,
@@ -166,6 +172,12 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.AbortOnLogout = snap.AbortOnLogout;
         _config.PauseOnDeath = snap.PauseOnDeath;
         _config.PauseOnZoneChange = snap.PauseOnZoneChange;
+        _config.PauseOnCutscene = snap.PauseOnCutscene;
+        _config.PauseOnDutyPop = snap.PauseOnDutyPop;
+        _config.PauseOnTell = snap.PauseOnTell;
+        _config.PauseOnGmChat = snap.PauseOnGmChat;
+        _config.StuckWatchdogThreshold = snap.StuckWatchdogThreshold;
+        _config.ShowMiniHudWhenRunning = snap.ShowMiniHudWhenRunning;
         _config.DefaultNodeTimeoutMs = snap.DefaultNodeTimeoutMs;
         _config.DefaultMaxRetries = snap.DefaultMaxRetries;
         _config.StudioTheme = snap.Theme;

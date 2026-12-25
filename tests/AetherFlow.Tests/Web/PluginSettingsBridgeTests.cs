@@ -85,6 +85,21 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal(20, high.DefaultMaxRetries);
     }
 
+    [Theory]
+    [InlineData(-5, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1, 5)]
+    [InlineData(4, 5)]
+    [InlineData(5, 5)]
+    [InlineData(30, 30)]
+    [InlineData(100, 100)]
+    [InlineData(250, 100)]
+    public void Normalize_ClampsStuckWatchdogThresholdToZeroOrRange5To100(int raw, int expected)
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot { StuckWatchdogThreshold = raw });
+        Assert.Equal(expected, snap.StuckWatchdogThreshold);
+    }
+
     [Fact]
     public void InMemorySettingsStore_UpdateAndResetEmitEventsAndIsolateFaultingSubscribers()
     {
@@ -101,7 +116,13 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             DefaultEdgeStyle = "step",
             SnapToGrid = true,
             CanvasWheelMode = "auto",
-            AbortOnLogout = false
+            AbortOnLogout = false,
+            PauseOnCutscene = false,
+            PauseOnDutyPop = false,
+            PauseOnTell = true,
+            PauseOnGmChat = false,
+            StuckWatchdogThreshold = 15,
+            ShowMiniHudWhenRunning = true
         });
 
         Assert.Equal(40000, updated.WebServerPort);
@@ -110,6 +131,12 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.True(updated.SnapToGrid);
         Assert.Equal("auto", updated.CanvasWheelMode);
         Assert.False(updated.AbortOnLogout);
+        Assert.False(updated.PauseOnCutscene);
+        Assert.False(updated.PauseOnDutyPop);
+        Assert.True(updated.PauseOnTell);
+        Assert.False(updated.PauseOnGmChat);
+        Assert.Equal(15, updated.StuckWatchdogThreshold);
+        Assert.True(updated.ShowMiniHudWhenRunning);
         Assert.Equal("/tmp/a.log", updated.SessionLogPath);
         Assert.Single(received);
 
@@ -120,6 +147,12 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.False(reset.SnapToGrid);
         Assert.Equal("zoom", reset.CanvasWheelMode);
         Assert.True(reset.AbortOnLogout);
+        Assert.True(reset.PauseOnCutscene);
+        Assert.True(reset.PauseOnDutyPop);
+        Assert.False(reset.PauseOnTell);
+        Assert.True(reset.PauseOnGmChat);
+        Assert.Equal(0, reset.StuckWatchdogThreshold);
+        Assert.False(reset.ShowMiniHudWhenRunning);
         Assert.Equal("/tmp/a.log", reset.SessionLogPath);
         Assert.Equal(2, received.Count);
     }
@@ -143,13 +176,32 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         using (var getDoc = await RpcAsync(ws1, "s1", "settings.get"))
         {
             Assert.True(getDoc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal("dark", getDoc.RootElement.GetProperty("result").GetProperty("theme").GetString());
+            var res = getDoc.RootElement.GetProperty("result");
+            Assert.Equal("dark", res.GetProperty("theme").GetString());
+            Assert.True(res.GetProperty("pauseOnCutscene").GetBoolean());
+            Assert.True(res.GetProperty("pauseOnDutyPop").GetBoolean());
+            Assert.False(res.GetProperty("pauseOnTell").GetBoolean());
+            Assert.True(res.GetProperty("pauseOnGmChat").GetBoolean());
+            Assert.Equal(0, res.GetProperty("stuckWatchdogThreshold").GetInt32());
+            Assert.False(res.GetProperty("showMiniHudWhenRunning").GetBoolean());
         }
 
         // Update settings via ws1
         using (var updDoc = await RpcAsync(ws1, "s2", "settings.update", new
         {
-            settings = new { theme = "light", defaultEdgeStyle = "step", pauseOnDeath = false, snapToGrid = true }
+            settings = new
+            {
+                theme = "light",
+                defaultEdgeStyle = "step",
+                pauseOnDeath = false,
+                pauseOnCutscene = false,
+                pauseOnDutyPop = false,
+                pauseOnTell = true,
+                pauseOnGmChat = false,
+                stuckWatchdogThreshold = 12,
+                showMiniHudWhenRunning = true,
+                snapToGrid = true
+            }
         }))
         {
             Assert.True(updDoc.RootElement.GetProperty("ok").GetBoolean());
@@ -157,6 +209,12 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             Assert.Equal("light", res.GetProperty("theme").GetString());
             Assert.Equal("step", res.GetProperty("defaultEdgeStyle").GetString());
             Assert.False(res.GetProperty("pauseOnDeath").GetBoolean());
+            Assert.False(res.GetProperty("pauseOnCutscene").GetBoolean());
+            Assert.False(res.GetProperty("pauseOnDutyPop").GetBoolean());
+            Assert.True(res.GetProperty("pauseOnTell").GetBoolean());
+            Assert.False(res.GetProperty("pauseOnGmChat").GetBoolean());
+            Assert.Equal(12, res.GetProperty("stuckWatchdogThreshold").GetInt32());
+            Assert.True(res.GetProperty("showMiniHudWhenRunning").GetBoolean());
             Assert.True(res.GetProperty("snapToGrid").GetBoolean());
         }
 
@@ -167,6 +225,9 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             var payload = pushDoc.RootElement.GetProperty("payload");
             Assert.Equal("light", payload.GetProperty("theme").GetString());
             Assert.Equal("step", payload.GetProperty("defaultEdgeStyle").GetString());
+            Assert.True(payload.GetProperty("pauseOnTell").GetBoolean());
+            Assert.Equal(12, payload.GetProperty("stuckWatchdogThreshold").GetInt32());
+            Assert.True(payload.GetProperty("showMiniHudWhenRunning").GetBoolean());
             Assert.True(payload.GetProperty("snapToGrid").GetBoolean());
         }
 

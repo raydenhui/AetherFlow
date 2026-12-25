@@ -29,6 +29,9 @@ public sealed record GameStateSnapshot
     public bool IsInCombat { get; init; }
     public bool IsMounted { get; init; }
     public bool IsOccupied { get; init; }
+    public bool IsInCutscene { get; init; }
+    public bool IsBoundByDuty { get; init; }
+    public bool IsDutyPopped { get; init; }
     public uint TerritoryType { get; init; }
     public Vec3 PlayerPosition { get; init; }
     public long Gil { get; init; }

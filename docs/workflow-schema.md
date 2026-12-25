@@ -93,10 +93,12 @@ All 20 legacy flat functions remain permanently supported as first-class aliases
 | :--- | :--- | :--- | :--- | :--- |
 | **Character** | `character.gil` | `gil()` | Lock-free `LatestSnapshot` | Current Gil (`int`). |
 | | `character.isLoggedIn` / `character.isDead` / `character.isInCombat` / `character.isMounted` / `character.isOccupied` | `isLoggedIn()` / `isDead()` / `isInCombat()` / `isMounted()` / `isOccupied()` | Lock-free `LatestSnapshot` | Character state flags (`bool`). |
+| | `character.isInCutscene` | — | Lock-free `LatestSnapshot` | True while watching or occupied in a cutscene (`bool`). |
 | | `character.pos.x` / `character.pos.y` / `character.pos.z` | — | Lock-free `LatestSnapshot` | Player world coordinates (`double`). |
 | | `character.hasCondition(flagName)` | `hasCondition(flagName)` | Lock-free `LatestSnapshot` | Whether condition flag is active (`bool`). |
 | **World** | `world.territoryId` | `territoryId()` | Lock-free `LatestSnapshot` | Current `TerritoryType` ID (`int`). |
 | | `world.isBetweenAreas` | `isBetweenAreas()` | Lock-free `LatestSnapshot` | True during loading screens (`bool`). |
+| | `world.isBoundByDuty` | — | Lock-free `LatestSnapshot` | True while inside an instanced duty (`bool`). |
 | | `world.distanceTo(x, y, z)` | `distanceTo(x, y, z)` | Lock-free `LatestSnapshot` | 3D distance from player to `(x, y, z)` (`double`). |
 | **Target** | `target.dataId` / `target.name` / `target.distance` | `targetDataId()` / `targetName()` | Lock-free `LatestSnapshot` | Current target `BaseId`, name, or 3D distance (`int`/`string`/`double`). |
 | **Inventory** | `inventory.count(itemId[, hqOnly])` | `itemCount(itemId[, hqOnly])` | Micro-dispatched via `IGameGateway` | Total or HQ-only inventory count (`int`). |
@@ -104,6 +106,7 @@ All 20 legacy flat functions remain permanently supported as first-class aliases
 | | `inventory.has(itemId[, minQty[, hqOnly]])` | — | Micro-dispatched via `IGameGateway` | True if inventory holds at least `minQty` (`bool`). |
 | **Leves** | `leves.allowances` / `leves.accepted` | `leveAllowances()` / `acceptedLeves()` | Lock-free `LatestSnapshot` | Remaining allowances or accepted leve count (`int`). |
 | **UI** | `ui.addonVisible(name)` | `addonVisible(name)` | Lock-free `LatestSnapshot` | Whether tracked addon `name` is currently visible (`bool`). |
+| | `ui.isDutyPopped` | — | Lock-free `LatestSnapshot` | True while Duty Finder confirmation (`ContentsFinderConfirm`) is open (`bool`). |
 | **Crafting** | `crafting.isCrafting` | — | Lock-free `LatestSnapshot` | True when the `Crafting` condition flag is active (`bool`). |
 | **Extensions** | `ext.<plugin>.<field>` | — | Lock-free `LatestSnapshot` | Dynamic third-party addon state (`GameStateSnapshot.ExtensionValues`). |
 | **Utilities** | `len(value)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | — | Pure off-thread | Global string, JSON, and math helpers. |

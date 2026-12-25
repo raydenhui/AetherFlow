@@ -139,6 +139,16 @@ public sealed class ExpressionCatalog
             LegacyAlias: "isOccupied",
             SnapshotKey: "isOccupied"),
         new(
+            Id: "character.isInCutscene",
+            Group: "Character",
+            Kind: "property",
+            Signature: "character.isInCutscene",
+            ReturnType: "bool",
+            ThreadingMode: "Snapshot",
+            Description: "True while watching or occupied in a cutscene.",
+            Example: "!character.isInCutscene",
+            SnapshotKey: "isInCutscene"),
+        new(
             Id: "character.pos.x",
             Group: "Character",
             Kind: "property",
@@ -202,6 +212,16 @@ public sealed class ExpressionCatalog
             Example: "!world.isBetweenAreas",
             LegacyAlias: "isBetweenAreas",
             SnapshotKey: "isBetweenAreas"),
+        new(
+            Id: "world.isBoundByDuty",
+            Group: "World",
+            Kind: "property",
+            Signature: "world.isBoundByDuty",
+            ReturnType: "bool",
+            ThreadingMode: "Snapshot",
+            Description: "True while inside an instanced duty.",
+            Example: "!world.isBoundByDuty",
+            SnapshotKey: "isBoundByDuty"),
         new(
             Id: "world.distanceTo",
             Group: "World",
@@ -321,6 +341,16 @@ public sealed class ExpressionCatalog
             Description: "True if tracked UI addon is open.",
             Example: "ui.addonVisible(\"SelectString\")",
             LegacyAlias: "addonVisible"),
+        new(
+            Id: "ui.isDutyPopped",
+            Group: "UI",
+            Kind: "property",
+            Signature: "ui.isDutyPopped",
+            ReturnType: "bool",
+            ThreadingMode: "Snapshot",
+            Description: "True while the Duty Finder confirmation popup (ContentsFinderConfirm) is open.",
+            Example: "!ui.isDutyPopped",
+            SnapshotKey: "isDutyPopped"),
 
         // Crafting
         new(

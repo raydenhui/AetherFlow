@@ -39,7 +39,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         "JournalResult",
         "JournalAccept",
         "Shop",
-        "GrandCompanySupplyList"
+        "GrandCompanySupplyList",
+        "ContentsFinderConfirm"
     ];
 
     private readonly IClientState _clientState;
@@ -177,11 +178,18 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             addonsCopy = new HashSet<string>(_visibleAddons, StringComparer.OrdinalIgnoreCase);
 
         var isMounted = IsPlayerMounted();
+        var isInCutscene = _condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+                           _condition[ConditionFlag.WatchingCutscene] ||
+                           _condition[ConditionFlag.WatchingCutscene78];
+        var isBoundByDuty = _condition[ConditionFlag.BoundByDuty];
+        var isDutyPopped = addonsCopy.Contains("ContentsFinderConfirm");
         var activeConditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (_condition[ConditionFlag.InCombat]) activeConditions.Add("InCombat");
         if (isMounted) activeConditions.Add("Mounted");
         if (_condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51]) activeConditions.Add("BetweenAreas");
         if (_condition[ConditionFlag.OccupiedInQuestEvent] || _condition[ConditionFlag.OccupiedInEvent]) activeConditions.Add("Occupied");
+        if (isInCutscene) activeConditions.Add("WatchingCutscene");
+        if (isBoundByDuty) activeConditions.Add("BoundByDuty");
         if (_condition[ConditionFlag.Crafting]) activeConditions.Add("Crafting");
         if (_condition[ConditionFlag.Gathering]) activeConditions.Add("Gathering");
 
@@ -194,6 +202,9 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             IsInCombat = _condition[ConditionFlag.InCombat],
             IsMounted = isMounted,
             IsOccupied = _condition[ConditionFlag.OccupiedInQuestEvent] || _condition[ConditionFlag.OccupiedInEvent] || _condition[ConditionFlag.OccupiedInCutSceneEvent],
+            IsInCutscene = isInCutscene,
+            IsBoundByDuty = isBoundByDuty,
+            IsDutyPopped = isDutyPopped,
             TerritoryType = _clientState.TerritoryType,
             PlayerPosition = new Vec3(pos.X, pos.Y, pos.Z),
             Gil = gil,

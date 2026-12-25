@@ -886,6 +886,10 @@ public sealed class ExpressionEvaluator
                         value = WorkflowValue.FromBool(snap.IsOccupied);
                         consumedSteps = 1;
                         return true;
+                    case "isincutscene":
+                        value = WorkflowValue.FromBool(snap.IsInCutscene);
+                        consumedSteps = 1;
+                        return true;
                     case "pos":
                         if (keys.Count >= 2)
                         {
@@ -929,6 +933,10 @@ public sealed class ExpressionEvaluator
                         value = WorkflowValue.FromBool(snap.IsBetweenAreas);
                         consumedSteps = 1;
                         return true;
+                    case "isboundbyduty":
+                        value = WorkflowValue.FromBool(snap.IsBoundByDuty);
+                        consumedSteps = 1;
+                        return true;
                     default:
                         return false;
                 }
@@ -966,6 +974,15 @@ public sealed class ExpressionEvaluator
                     default:
                         return false;
                 }
+
+            case "ui":
+                if (first == "isdutypopped")
+                {
+                    value = WorkflowValue.FromBool(snap.IsDutyPopped);
+                    consumedSteps = 1;
+                    return true;
+                }
+                return false;
 
             case "crafting":
                 if (first == "iscrafting")
