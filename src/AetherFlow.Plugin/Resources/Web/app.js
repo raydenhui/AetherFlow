@@ -1,14 +1,17 @@
 import {
+  ANNOTATION_COLORS,
   COMPLETION_PRESETS,
   DEFAULT_COMPLETION_CONFIG,
   DEFAULT_STUDIO_SETTINGS,
   GraphStore,
   KEYBOARD_SHORTCUTS,
   MAX_WATCHED_ITEMS,
+  buildCommandPaletteItems,
   computeBackEdgeIds,
   computeEdgeGeometry,
   computeExecutionStats,
   computeMarqueeRect,
+  computeMinimapLayout,
   computeSelectionBounds,
   computeTidyLayout,
   computeTidySelectionLayout,
@@ -23,12 +26,14 @@ import {
   getConnectableTargets,
   getExpressionCompletions,
   getLowSettleHint,
+  getNodesInsideFrame,
   hitTestMarquee,
   indexValidationIssuesByNode,
   inferGhostPorts,
   isEdgePinnedAbove,
   isParameterVisible,
   mergeValidationIssues,
+  minimapPointToPan,
   normalizeItemId,
   normalizeSettings,
   parseConfigValue,
@@ -170,6 +175,12 @@ const state = {
   bendEditEdgeId: null,
   quickPicker: null,
   activeCtxPort: null,
+  draggingAnnotation: null,
+  resizingAnnotation: null,
+  editingAnnotationId: null,
+  cmdPalette: null,
+  minimapLayout: null,
+  draggingMinimap: null,
   panning: null,
   marquee: null,
   connectingFrom: null,
@@ -284,10 +295,13 @@ const els = {
 
   stageContainer: $('stage-container'),
   canvasStage: $('canvas-stage'),
+  annotationLayer: $('annotation-layer'),
   edgeLayer: $('edge-layer'),
   edgeOverlayLayer: $('edge-overlay-layer'),
   nodeLayer: $('node-layer'),
   selectionMarquee: $('selection-marquee'),
+  canvasMinimap: $('canvas-minimap'),
+  minimapSvg: $('minimap-svg'),
   leftDock: $('left-dock'),
   dockReopenBar: $('dock-reopen-bar'),
   btnDockOpen: $('btn-dock-open'),
@@ -353,6 +367,8 @@ const els = {
   btnFit: $('btn-fit'),
   btnAutoLayout: $('btn-auto-layout'),
   btnShortcuts: $('btn-shortcuts'),
+  btnMinimap: $('btn-minimap'),
+  btnCmdPalette: $('btn-cmd-palette'),
 
   consolePill: $('console-pill'),
   consoleStepCount: $('console-step-count'),
@@ -418,6 +434,9 @@ const els = {
   shortcutsBackdrop: $('shortcuts-backdrop'),
   shortcutsBody: $('shortcuts-body'),
   btnShortcutsClose: $('btn-shortcuts-close'),
+  cmdPaletteBackdrop: $('cmd-palette-backdrop'),
+  cmdPaletteInput: $('cmd-palette-input'),
+  cmdPaletteList: $('cmd-palette-list'),
   toastStack: $('toast-stack')
 };
 
@@ -576,6 +595,7 @@ function applyNodeSchemas(schemas) {
 function applyServerSettings(raw) {
   state.settings = normalizeSettings(raw, DEFAULT_STUDIO_SETTINGS);
   applyTheme(state.settings.theme);
+  syncMinimapVisibility();
   els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
   if (state.activeView === 'editor') {
     renderEdgeCustomizer();
@@ -3197,6 +3217,472 @@ function applyStageTransform() {
   if (els.stageContainer.scrollTop !== 0) els.stageContainer.scrollTop = 0;
   els.canvasStage.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  renderMinimap();
+}
+
+const ANNOTATION_SWATCH_HEX = {
+  amber: '#f59e0b',
+  indigo: '#6366f1',
+  emerald: '#10b981',
+  rose: '#f43f5e',
+  slate: '#94a3b8'
+};
+
+function addAnnotationAt(kind = 'note', customPos = null) {
+  if (!store.workflow) return null;
+  const rect = els.stageContainer.getBoundingClientRect();
+  const defaultW = kind === 'frame' ? 460 : 240;
+  const defaultH = kind === 'frame' ? 280 : 140;
+  let pos = customPos || {
+    x: (rect.width / 2 - state.pan.x) / state.zoom - defaultW / 2,
+    y: (rect.height / 2 - state.pan.y) / state.zoom - defaultH / 2
+  };
+  if (state.settings.snapToGrid) {
+    pos = { x: Math.round(pos.x / 24) * 24, y: Math.round(pos.y / 24) * 24 };
+  }
+  const created = store.addAnnotation({
+    kind,
+    title: kind === 'frame' ? 'Group Frame' : 'Sticky Note',
+    text: kind === 'frame' ? '' : 'Double-click to edit note…',
+    position: pos,
+    width: defaultW,
+    height: defaultH,
+    color: kind === 'frame' ? 'indigo' : 'amber'
+  });
+  if (created) {
+    state.editingAnnotationId = created.id;
+    renderCanvas();
+    showToast(kind === 'frame' ? 'Added Group Frame' : 'Added Sticky Note');
+  }
+  return created;
+}
+
+function renderAnnotations() {
+  if (!els.annotationLayer) return;
+  els.annotationLayer.innerHTML = '';
+  const wf = store.workflow;
+  if (!wf || !Array.isArray(wf.annotations) || wf.annotations.length === 0) return;
+
+  // Render frames first, sticky notes on top
+  const sorted = [...wf.annotations].sort((a, b) => {
+    const ka = a.kind === 'frame' ? 0 : 1;
+    const kb = b.kind === 'frame' ? 0 : 1;
+    return ka - kb;
+  });
+
+  for (const ann of sorted) {
+    if (!ann || typeof ann.id !== 'string') continue;
+    const kind = ann.kind === 'frame' ? 'frame' : 'note';
+    const color = ANNOTATION_COLORS.includes(ann.color) ? ann.color : (kind === 'frame' ? 'indigo' : 'amber');
+    const isEditing = state.editingAnnotationId === ann.id;
+
+    const el = document.createElement('div');
+    el.className = `annotation-card kind-${kind} color-${color}${isEditing ? ' is-editing' : ''}`;
+    el.dataset.annotationId = ann.id;
+    el.style.left = `${ann.position ? ann.position.x : 0}px`;
+    el.style.top = `${ann.position ? ann.position.y : 0}px`;
+    el.style.width = `${ann.width || (kind === 'frame' ? 460 : 240)}px`;
+    el.style.height = `${ann.height || (kind === 'frame' ? 280 : 140)}px`;
+
+    const colorDotsHtml = ANNOTATION_COLORS.map((c) => `
+      <button type="button" class="ann-color-dot${c === color ? ' is-active' : ''}" data-ann-color="${c}" title="Color: ${c}" style="background:${ANNOTATION_SWATCH_HEX[c]};"></button>
+    `).join('');
+
+    el.innerHTML = `
+      <div class="annotation-head">
+        ${isEditing
+          ? `<input type="text" class="input annotation-title-input" value="${escapeHtml(ann.title || '')}" placeholder="Title" />`
+          : `<span class="annotation-title">${escapeHtml(ann.title || (kind === 'frame' ? 'Group Frame' : 'Note'))}</span>`
+        }
+        <div class="annotation-controls">
+          ${colorDotsHtml}
+          <button type="button" class="ann-del-btn" title="Delete ${kind}">×</button>
+        </div>
+      </div>
+      <div class="annotation-body">
+        ${isEditing
+          ? `<textarea class="input annotation-text-input" placeholder="Notes…">${escapeHtml(ann.text || '')}</textarea>`
+          : escapeHtml(ann.text || '')
+        }
+      </div>
+      <div class="annotation-resize-handle" title="Drag to resize"></div>
+    `;
+
+    const head = el.querySelector('.annotation-head');
+    const body = el.querySelector('.annotation-body');
+    const resizeHandle = el.querySelector('.annotation-resize-handle');
+
+    el.querySelectorAll('[data-ann-color]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        store.updateAnnotation(ann.id, { color: btn.dataset.annColor });
+        renderAnnotations();
+        renderMinimap();
+      });
+    });
+
+    const delBtn = el.querySelector('.ann-del-btn');
+    delBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.editingAnnotationId === ann.id) state.editingAnnotationId = null;
+      if (store.deleteAnnotation(ann.id)) {
+        renderAnnotations();
+        renderMinimap();
+        showToast(kind === 'frame' ? 'Deleted Group Frame' : 'Deleted Sticky Note');
+      }
+    });
+
+    if (isEditing) {
+      const titleInput = el.querySelector('.annotation-title-input');
+      const textInput = el.querySelector('.annotation-text-input');
+      const commitEdit = () => {
+        if (state.editingAnnotationId !== ann.id) return;
+        const nextTitle = titleInput ? titleInput.value : ann.title;
+        const nextText = textInput ? textInput.value : ann.text;
+        state.editingAnnotationId = null;
+        store.updateAnnotation(ann.id, { title: nextTitle, text: nextText });
+        renderAnnotations();
+      };
+      [titleInput, textInput].forEach((inp) => {
+        if (!inp) return;
+        inp.addEventListener('pointerdown', (e) => e.stopPropagation());
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape' || (e.key === 'Enter' && inp === titleInput)) {
+            e.preventDefault();
+            commitEdit();
+          }
+        });
+        inp.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (!el.contains(document.activeElement)) commitEdit();
+          }, 0);
+        });
+      });
+      requestAnimationFrame(() => {
+        if (titleInput) titleInput.focus();
+      });
+    } else {
+      const enterEdit = (e) => {
+        e.stopPropagation();
+        state.editingAnnotationId = ann.id;
+        renderAnnotations();
+      };
+      head.addEventListener('dblclick', enterEdit);
+      if (kind === 'note') body.addEventListener('dblclick', enterEdit);
+    }
+
+    head.addEventListener('pointerdown', (e) => {
+      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+      if (e.button !== 0 || isEditing) return;
+      const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+      if (targetEl && targetEl.closest('button, input, textarea')) return;
+      e.stopPropagation();
+      closeContextMenu();
+      closeAlignMenu();
+      closeQuickNodePicker();
+
+      const memberItems = [];
+      if (kind === 'frame' && store.workflow) {
+        const insideIds = getNodesInsideFrame(ann, store.workflow.nodes, getNodeDimensions);
+        for (const nid of insideIds) {
+          const n = store.getNode(nid);
+          const cardEl = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(nid)}"]`);
+          if (n && cardEl) {
+            memberItems.push({ nodeId: nid, origX: n.position.x, origY: n.position.y, cardEl });
+          }
+        }
+      }
+
+      state.draggingAnnotation = {
+        pointerId: e.pointerId,
+        id: ann.id,
+        kind,
+        el,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: ann.position ? ann.position.x : 0,
+        origY: ann.position ? ann.position.y : 0,
+        memberItems
+      };
+      captureStagePointer(e.pointerId);
+    });
+
+    resizeHandle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || isHandModeActive()) return;
+      e.stopPropagation();
+      closeContextMenu();
+      closeAlignMenu();
+      closeQuickNodePicker();
+      state.resizingAnnotation = {
+        pointerId: e.pointerId,
+        id: ann.id,
+        el,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origW: ann.width || (kind === 'frame' ? 460 : 240),
+        origH: ann.height || (kind === 'frame' ? 280 : 140)
+      };
+      captureStagePointer(e.pointerId);
+    });
+
+    els.annotationLayer.appendChild(el);
+  }
+}
+
+function syncMinimapVisibility() {
+  const show = state.settings.showMinimap !== false;
+  if (els.canvasMinimap) els.canvasMinimap.classList.toggle('hidden', !show);
+  if (els.btnMinimap) els.btnMinimap.classList.toggle('active', show);
+  if (show && state.activeView === 'editor') renderMinimap();
+}
+
+async function toggleMinimap() {
+  const next = state.settings.showMinimap === false;
+  state.settings.showMinimap = next;
+  syncMinimapVisibility();
+  showToast(next ? 'Minimap shown' : 'Minimap hidden');
+  if (state.connected) {
+    try {
+      await rpc('settings.update', { showMinimap: next });
+    } catch {
+      // Non-fatal if bridge is reconnecting.
+    }
+  }
+}
+
+function renderMinimap() {
+  if (!els.minimapSvg || !els.canvasMinimap || state.settings.showMinimap === false) return;
+  if (state.activeView !== 'editor') return;
+
+  const rect = els.stageContainer.getBoundingClientRect();
+  const vp = { width: Math.max(1, rect.width || 800), height: Math.max(1, rect.height || 600) };
+  const wf = store.workflow;
+  const nodes = wf ? wf.nodes : [];
+  const annotations = wf && Array.isArray(wf.annotations) ? wf.annotations : [];
+
+  const layout = computeMinimapLayout(nodes, annotations, vp, state.pan, state.zoom, { width: 196, height: 128 });
+  state.minimapLayout = layout;
+
+  const ns = 'http://www.w3.org/2000/svg';
+  els.minimapSvg.innerHTML = '';
+
+  for (const f of layout.frameRects) {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('class', 'minimap-frame');
+    r.setAttribute('x', String(f.x));
+    r.setAttribute('y', String(f.y));
+    r.setAttribute('width', String(f.width));
+    r.setAttribute('height', String(f.height));
+    const col = ANNOTATION_SWATCH_HEX[f.color] || '#6366f1';
+    r.style.stroke = col;
+    els.minimapSvg.appendChild(r);
+  }
+
+  const activeNodeId = state.run && state.run.activeNodeId;
+  for (const n of layout.nodeRects) {
+    const r = document.createElementNS(ns, 'rect');
+    const pin = getEffectivePin(n.id);
+    let cls = 'minimap-node';
+    if (activeNodeId === n.id || (pin && pin.status === 'running')) cls += ' is-running';
+    else if (pin && pin.status === 'faulted') cls += ' is-faulted';
+    r.setAttribute('class', cls);
+    r.setAttribute('x', String(n.x));
+    r.setAttribute('y', String(n.y));
+    r.setAttribute('width', String(n.width));
+    r.setAttribute('height', String(n.height));
+    if (cls === 'minimap-node') {
+      const schema = state.schemaById.get(n.type);
+      r.style.fill = schema ? (schema.accentColor || '#6366f1') : '#f59e0b';
+    }
+    els.minimapSvg.appendChild(r);
+  }
+
+  const vpR = document.createElementNS(ns, 'rect');
+  vpR.setAttribute('class', 'minimap-viewport');
+  vpR.setAttribute('x', String(layout.viewportRect.x));
+  vpR.setAttribute('y', String(layout.viewportRect.y));
+  vpR.setAttribute('width', String(layout.viewportRect.width));
+  vpR.setAttribute('height', String(layout.viewportRect.height));
+  els.minimapSvg.appendChild(vpR);
+}
+
+function panFromMinimapClientPoint(clientX, clientY) {
+  if (!state.minimapLayout || !els.minimapSvg) return;
+  const svgRect = els.minimapSvg.getBoundingClientRect();
+  const stageRect = els.stageContainer.getBoundingClientRect();
+  const mx = clientX - svgRect.left;
+  const my = clientY - svgRect.top;
+  const nextPan = minimapPointToPan(
+    mx,
+    my,
+    state.minimapLayout,
+    { width: stageRect.width || 800, height: stageRect.height || 600 },
+    state.zoom
+  );
+  state.pan.x = nextPan.x;
+  state.pan.y = nextPan.y;
+  applyStageTransform();
+}
+
+function openCommandPalette() {
+  closeContextMenu();
+  closeAlignMenu();
+  closeQuickNodePicker();
+  els.wfMenu.classList.add('hidden');
+  state.cmdPalette = { activeIndex: 0, flatItems: [] };
+  els.cmdPaletteInput.value = '';
+  renderCommandPaletteList();
+  els.cmdPaletteBackdrop.classList.remove('hidden');
+  els.cmdPaletteInput.focus();
+}
+
+function closeCommandPalette() {
+  state.cmdPalette = null;
+  els.cmdPaletteBackdrop.classList.add('hidden');
+  els.cmdPaletteList.innerHTML = '';
+}
+
+function setCommandPaletteActiveIndex(nextIndex) {
+  const cp = state.cmdPalette;
+  if (!cp || cp.flatItems.length === 0) return;
+  const len = cp.flatItems.length;
+  cp.activeIndex = ((nextIndex % len) + len) % len;
+  const rows = els.cmdPaletteList.querySelectorAll('.cmd-palette-row');
+  rows.forEach((row, i) => {
+    const active = i === cp.activeIndex;
+    row.classList.toggle('is-active', active);
+    row.setAttribute('aria-selected', String(active));
+    if (active) row.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+async function executeCommandPaletteItem(item) {
+  if (!item) return;
+  closeCommandPalette();
+
+  if (item.kind === 'jump-node') {
+    if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+    focusNode(item.nodeId);
+    return;
+  }
+
+  if (item.kind === 'add-node') {
+    const schema = state.schemaById.get(item.typeId);
+    if (!schema) return;
+    if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+    addNodeCentered(schema);
+    return;
+  }
+
+  if (item.kind === 'switch-workflow') {
+    await showView('editor', item.workflowId);
+    return;
+  }
+
+  if (item.kind === 'action') {
+    switch (item.actionId) {
+      case 'run':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        await startRun(false);
+        break;
+      case 'pause-resume':
+        if (state.run && state.run.status === 'paused') await rpc('run.resume');
+        else await rpc('run.pause');
+        break;
+      case 'step':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        await startRun(true);
+        break;
+      case 'stop':
+        await rpc('run.stop');
+        break;
+      case 'save':
+        await saveWorkflow();
+        break;
+      case 'tidy':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        autoLayout();
+        break;
+      case 'fit':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        fitView();
+        break;
+      case 'add-note':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        addAnnotationAt('note');
+        break;
+      case 'add-frame':
+        if (state.activeView !== 'editor') await showView('editor', state.activeWorkflowId);
+        addAnnotationAt('frame');
+        break;
+      case 'toggle-minimap':
+        await toggleMinimap();
+        break;
+      case 'settings':
+        openSettingsModal();
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function renderCommandPaletteList() {
+  const cp = state.cmdPalette;
+  if (!cp) return;
+  const res = buildCommandPaletteItems({
+    view: state.activeView,
+    workflow: store.workflow,
+    workflows: state.workflows,
+    schemas: state.schemas,
+    query: els.cmdPaletteInput.value
+  });
+
+  els.cmdPaletteList.innerHTML = '';
+  cp.flatItems = [];
+
+  if (res.groups.length === 0) {
+    els.cmdPaletteList.innerHTML = '<div class="quick-picker-empty">No matching nodes, actions, or workflows.</div>';
+    cp.activeIndex = 0;
+    return;
+  }
+
+  let rowIdx = 0;
+  for (const grp of res.groups) {
+    const gEl = document.createElement('div');
+    gEl.className = 'cmd-palette-group';
+    gEl.textContent = grp.title;
+    els.cmdPaletteList.appendChild(gEl);
+
+    for (const item of grp.items) {
+      const myIdx = rowIdx++;
+      cp.flatItems.push(item);
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `cmd-palette-row${myIdx === 0 ? ' is-active' : ''}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(myIdx === 0));
+      row.innerHTML = `
+        <span class="cmd-palette-main">
+          <span class="cmd-palette-title">${escapeHtml(item.title)}</span>
+          <span class="cmd-palette-sub">${escapeHtml(item.subtitle || '')}</span>
+        </span>
+        ${item.shortcut ? `<span class="kbd-chip">${escapeHtml(item.shortcut)}</span>` : ''}
+      `;
+      row.addEventListener('mouseenter', () => setCommandPaletteActiveIndex(myIdx));
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        executeCommandPaletteItem(item);
+      });
+      els.cmdPaletteList.appendChild(row);
+    }
+  }
+
+  cp.activeIndex = 0;
 }
 
 function getEffectivePin(nodeId) {
@@ -3439,11 +3925,14 @@ function renderCanvas() {
   els.nodeLayer.innerHTML = '';
   const wf = store.workflow;
   if (!wf) {
+    if (els.annotationLayer) els.annotationLayer.innerHTML = '';
     els.edgeLayer.innerHTML = '';
     els.edgeOverlayLayer.innerHTML = '';
     renderSelectionBar();
+    renderMinimap();
     return;
   }
+  renderAnnotations();
 
   const connectedIn = new Set(wf.edges.map((e) => `${e.toNode}::${e.toPort}`));
   const connectedOut = new Set(wf.edges.map((e) => `${e.fromNode}::${e.fromPort}`));
@@ -4748,6 +5237,8 @@ function openCanvasContextMenu(clientX, clientY, canvasPos) {
     }
     menu.appendChild(quickGrid);
     addCtxItem(menu, 'Browse All Nodes…', () => openLeftDock('nodes'));
+    addCtxItem(menu, 'Add Sticky Note Here', () => addAnnotationAt('note', { x: canvasPos.x - 120, y: canvasPos.y - 70 }));
+    addCtxItem(menu, 'Add Group Frame Here', () => addAnnotationAt('frame', { x: canvasPos.x - 230, y: canvasPos.y - 140 }));
 
     addCtxSep(menu);
     addCtxItem(menu, pasteLabel, () => pasteClipboardNodes(canvasPos), { shortcut: 'Ctrl+V', disabled: clipCount === 0 });
@@ -6044,6 +6535,9 @@ function renderSettingsModal() {
       <div class="field-group">
         <label class="switch-row"><span class="field-label">Auto-Fit View on Workflow Open</span><span class="switch"><input id="set-autofit" type="checkbox" ${d.autoFitOnOpen ? 'checked' : ''} /><span class="switch-track"></span></span></label>
       </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Show Canvas Minimap (M)</span><span class="switch"><input id="set-minimap" type="checkbox" ${d.showMinimap !== false ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      </div>
     `;
     c.querySelector('#set-theme').addEventListener('change', (e) => { d.theme = e.target.value; });
     c.querySelector('#set-edge-style').addEventListener('change', (e) => { d.defaultEdgeStyle = e.target.value; });
@@ -6052,6 +6546,7 @@ function renderSettingsModal() {
     c.querySelector('#set-arrows').addEventListener('change', (e) => { d.showEdgeArrows = e.target.checked; });
     c.querySelector('#set-snap').addEventListener('change', (e) => { d.snapToGrid = e.target.checked; });
     c.querySelector('#set-autofit').addEventListener('change', (e) => { d.autoFitOnOpen = e.target.checked; });
+    c.querySelector('#set-minimap').addEventListener('change', (e) => { d.showMinimap = e.target.checked; });
   } else {
     const presetValues = [50, 100, 250, 500, 1000];
     const presetChipsHtml = presetValues
@@ -6246,6 +6741,7 @@ function applyRunStateIncremental() {
     if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(singleId);
   }
   patchVariablesLiveWatch();
+  renderMinimap();
 }
 
 function buildSeededNodeOutputs() {
@@ -7968,6 +8464,33 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     releaseStagePointer(p.pointerId);
   }
 
+  if (state.draggingAnnotation) {
+    const a = state.draggingAnnotation;
+    state.draggingAnnotation = null;
+    releaseStagePointer(a.pointerId);
+    store.commitSnapshot();
+    renderAnnotations();
+    renderEdges();
+    renderMinimap();
+  }
+
+  if (state.resizingAnnotation) {
+    const r = state.resizingAnnotation;
+    state.resizingAnnotation = null;
+    releaseStagePointer(r.pointerId);
+    store.commitSnapshot();
+    renderAnnotations();
+    renderMinimap();
+  }
+
+  if (state.draggingMinimap) {
+    const dm = state.draggingMinimap;
+    state.draggingMinimap = null;
+    if (els.minimapSvg && els.minimapSvg.hasPointerCapture && els.minimapSvg.hasPointerCapture(dm.pointerId)) {
+      els.minimapSvg.releasePointerCapture(dm.pointerId);
+    }
+  }
+
   if (state.connectingFrom) {
     const src = state.connectingFrom;
     state.connectingFrom = null;
@@ -8000,6 +8523,7 @@ function syncAfterHistoryJump() {
   if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) state.selectedEdgeId = null;
   if (state.bendEditEdgeId && !store.getEdge(state.bendEditEdgeId)) state.bendEditEdgeId = null;
   if (state.inlineEditNodeId && !store.getNode(state.inlineEditNodeId)) state.inlineEditNodeId = null;
+  if (state.editingAnnotationId && !store.getAnnotation(state.editingAnnotationId)) state.editingAnnotationId = null;
   renderVariables();
   renderCanvas();
   if (state.selectedNodeIds.size === 1 && !els.inspectorDrawer.classList.contains('closed')) {
@@ -8018,6 +8542,46 @@ els.btnZoomIn.addEventListener('click', () => { state.zoom = Math.min(1.8, Math.
 els.btnZoomOut.addEventListener('click', () => { state.zoom = Math.max(0.35, Math.round((state.zoom - 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
 els.btnFit.addEventListener('click', fitView);
 els.btnAutoLayout.addEventListener('click', autoLayout);
+els.btnMinimap.addEventListener('click', () => toggleMinimap());
+els.btnCmdPalette.addEventListener('click', () => openCommandPalette());
+
+// SVG Minimap Pointer Navigation
+els.minimapSvg.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeContextMenu();
+  closeAlignMenu();
+  closeQuickNodePicker();
+  state.draggingMinimap = { pointerId: e.pointerId };
+  if (els.minimapSvg.setPointerCapture) {
+    try { els.minimapSvg.setPointerCapture(e.pointerId); } catch {}
+  }
+  panFromMinimapClientPoint(e.clientX, e.clientY);
+});
+
+// Ctrl+K Command Palette Modal Listeners
+els.cmdPaletteBackdrop.addEventListener('mousedown', (e) => {
+  if (e.target === els.cmdPaletteBackdrop) closeCommandPalette();
+});
+els.cmdPaletteInput.addEventListener('input', () => renderCommandPaletteList());
+els.cmdPaletteInput.addEventListener('keydown', (e) => {
+  if (!state.cmdPalette) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    setCommandPaletteActiveIndex(state.cmdPalette.activeIndex + 1);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    setCommandPaletteActiveIndex(state.cmdPalette.activeIndex - 1);
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const active = state.cmdPalette.flatItems[state.cmdPalette.activeIndex];
+    if (active) executeCommandPaletteItem(active);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeCommandPalette();
+  }
+});
 
 // Canvas Interactions
 els.stageContainer.addEventListener('scroll', () => {
@@ -8045,7 +8609,7 @@ els.stageContainer.addEventListener('drop', (e) => {
   });
 });
 
-const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .context-menu, .quick-picker, .modal-backdrop, .dropdown-menu';
+const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .canvas-minimap, .context-menu, .quick-picker, .modal-backdrop, .dropdown-menu';
 
 els.stageContainer.addEventListener('contextmenu', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
@@ -8225,6 +8789,49 @@ window.addEventListener('pointermove', (e) => {
       syncSelectionVisuals();
       renderSelectionBar();
     }
+  } else if (state.draggingAnnotation) {
+    const a = state.draggingAnnotation;
+    const rawDx = (e.clientX - a.startClientX) / state.zoom;
+    const rawDy = (e.clientY - a.startClientY) / state.zoom;
+    let nx = Math.round(a.origX + rawDx);
+    let ny = Math.round(a.origY + rawDy);
+    if (state.settings.snapToGrid) {
+      nx = Math.round(nx / 24) * 24;
+      ny = Math.round(ny / 24) * 24;
+    }
+    const dx = nx - a.origX;
+    const dy = ny - a.origY;
+    a.el.style.left = `${nx}px`;
+    a.el.style.top = `${ny}px`;
+    if (a.kind === 'frame' && a.memberItems.length > 0) {
+      const positions = {};
+      for (const m of a.memberItems) {
+        const mx = m.origX + dx;
+        const my = m.origY + dy;
+        positions[m.nodeId] = { x: mx, y: my };
+        m.cardEl.style.left = `${mx}px`;
+        m.cardEl.style.top = `${my}px`;
+      }
+      store.moveAnnotationWithNodes(a.id, nx, ny, positions, false);
+      renderEdges();
+    } else {
+      store.moveAnnotation(a.id, nx, ny, false);
+    }
+    renderMinimap();
+  } else if (state.resizingAnnotation) {
+    const r = state.resizingAnnotation;
+    let nw = Math.max(140, Math.round(r.origW + (e.clientX - r.startClientX) / state.zoom));
+    let nh = Math.max(80, Math.round(r.origH + (e.clientY - r.startClientY) / state.zoom));
+    if (state.settings.snapToGrid) {
+      nw = Math.max(140, Math.round(nw / 24) * 24);
+      nh = Math.max(80, Math.round(nh / 24) * 24);
+    }
+    r.el.style.width = `${nw}px`;
+    r.el.style.height = `${nh}px`;
+    store.resizeAnnotation(r.id, nw, nh, false);
+    renderMinimap();
+  } else if (state.draggingMinimap) {
+    panFromMinimapClientPoint(e.clientX, e.clientY);
   } else if (state.draggingEdgeBend) {
     const bx = Math.round(state.mouseCanvas.x);
     const by = Math.round(state.mouseCanvas.y);
@@ -8249,7 +8856,10 @@ window.addEventListener('pointercancel', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  if (state.activeView === 'editor') positionEdgeCustomizer();
+  if (state.activeView === 'editor') {
+    positionEdgeCustomizer();
+    renderMinimap();
+  }
 });
 
 function setCtrlHeld(held) {
@@ -8269,6 +8879,7 @@ function setSpacePanHeld(held) {
 function hasOpenModalOrMenu() {
   return (
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.shortcutsBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
@@ -8321,6 +8932,7 @@ window.addEventListener('keydown', (e) => {
     closeContextMenu();
     closeAlignMenu();
     els.wfMenu.classList.add('hidden');
+    if (!els.cmdPaletteBackdrop.classList.contains('hidden')) { closeCommandPalette(); return; }
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
@@ -8337,6 +8949,24 @@ window.addEventListener('keydown', (e) => {
   }
 
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'k') {
+    const otherModalOpen = (
+      !els.dialogBackdrop.classList.contains('hidden') ||
+      !els.livePickerBackdrop.classList.contains('hidden') ||
+      !els.shortcutsBackdrop.classList.contains('hidden') ||
+      !els.exprRefBackdrop.classList.contains('hidden') ||
+      !els.nodeDetailBackdrop.classList.contains('hidden') ||
+      !els.settingsBackdrop.classList.contains('hidden') ||
+      !els.studioBackdrop.classList.contains('hidden')
+    );
+    if (!otherModalOpen) {
+      e.preventDefault();
+      if (els.cmdPaletteBackdrop.classList.contains('hidden')) openCommandPalette();
+      else closeCommandPalette();
+    }
+    return;
+  }
+
   if (mod && e.key.toLowerCase() === 's' && state.activeView === 'editor') {
     e.preventDefault();
     saveWorkflow();
@@ -8346,6 +8976,7 @@ window.addEventListener('keydown', (e) => {
   if (
     isEditableElement(e.target) ||
     isEditableElement(document.activeElement) ||
+    !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
@@ -8376,6 +9007,12 @@ window.addEventListener('keydown', (e) => {
   }
 
   const keyLower = e.key.toLowerCase();
+
+  if (!mod && !e.altKey && !e.shiftKey && keyLower === 'm') {
+    e.preventDefault();
+    toggleMinimap();
+    return;
+  }
 
   if (!mod && !e.altKey && !e.shiftKey && keyLower === 'v') {
     e.preventDefault();
