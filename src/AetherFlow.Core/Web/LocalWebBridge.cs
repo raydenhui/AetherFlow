@@ -958,18 +958,6 @@ public sealed class LocalWebBridge : IDisposable
         return null;
     }
 
-    private static int? GetOptionalInt(JsonElement? p, string name)
-    {
-        if (p is { ValueKind: JsonValueKind.Object } obj &&
-            obj.TryGetProperty(name, out var prop) &&
-            prop.ValueKind == JsonValueKind.Number &&
-            prop.TryGetInt32(out var val))
-        {
-            return val;
-        }
-        return null;
-    }
-
     private void OnSnapshotChanged(RunSnapshot snapshot) => Broadcast(new ServerPushEvent("run.state", snapshot));
 
     private void OnLogAdded(RunLogEntry entry) => Broadcast(new ServerPushEvent("run.log", entry));

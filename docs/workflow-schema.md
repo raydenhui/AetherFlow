@@ -138,3 +138,11 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | **Quests & Turn-In** | `game.leveAction` | `exec.out`, `exec.error` | Waits for `GuildLeve` and accepts a levequest by ID or title (default `550 ms`). |
 | | `game.handOverItem` | `exec.out`, `exec.error` | Hands over HQ/NQ items in `Request` addon via `AgentNpcTrade` and settles (default `600 ms`). |
 | | `game.completeTurnIn` | `exec.out`, `exec.error` | Waits for `JournalResult` or `JournalAccept` and clicks Complete, Accept, or Decline (default `600 ms`). |
+
+## Persisted Execution History (`ExecutionHistoryStore`)
+
+Completed, faulted, and aborted runs persist off-thread under `<PluginConfigDir>/history/`:
+- `history/index.json` stores a newest-first JSON array of `RunSummary` records (`runId`, `workflowId`, `workflowName`, `status`, `statusReason`, `stepsExecuted`, `startedAtUtc`, `finishedAtUtc`, `durationMs`, plus optional `triggerSource`, `triggerId`, `failedNodeId`, `errorCode`, `nodeCount`, `logCount`, `logsTruncated`, and `traceTruncated`).
+- `history/runs/<runId>.json` stores the full `RunHistoryDetail` (`summary`, chronological `trace` of `ExecutionStepTrace` with nesting `depth`, run-scoped `logs`, `nodePins`, `finalVariables`, and `callStack`).
+- **Bounds & retention:** Per-run traces cap at `500` steps (first 50 + rolling tail 450), per-run logs cap at `MaxLogsPerRunRecord` (`50–2000`, default `500`), individual string/JSON values truncate at `4096` chars, and disk storage enforces both `MaxExecutionHistoryRecords` (`10–1000`, default `200`) and a `25 MiB` total safety cap on `runs/`.
+- **Crash recovery:** Every write uses atomic temp-file replacement. Corrupt `index.json` files are quarantined as `index.corrupt.<utc>.json` and rebuilt from valid `runs/*.json` files. Unwritable directories fail open to an in-memory ring buffer.
