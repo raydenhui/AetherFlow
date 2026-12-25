@@ -23,7 +23,10 @@ public sealed class StartNodeHandler : INodeHandler
     {
         var outputs = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
         {
-            ["startedAtUtc"] = WorkflowValue.FromString(ctx.Time.GetUtcNow().ToString("O"))
+            ["startedAtUtc"] = WorkflowValue.FromString(ctx.Time.GetUtcNow().ToString("O")),
+            ["trigger"] = ctx.TriggerValue is { Kind: not WorkflowValueKind.Null } tv
+                ? tv
+                : WorkflowValue.FromJson("""{"source":"manual"}""")
         };
         return Task.FromResult(NodeResult.Next("exec.out", outputs));
     }

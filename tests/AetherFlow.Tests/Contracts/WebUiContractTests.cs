@@ -617,4 +617,21 @@ public sealed class WebUiContractTests
         Assert.Contains(".node-card.is-muted", css, StringComparison.Ordinal);
         Assert.Contains(".dry-run-pill", css, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TriggersUi_WiresGlobalArmingModalAndRpcs()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+
+        foreach (var id in new[] { "dash-triggers-armed", "btn-triggers-armed", "btn-open-triggers", "triggers-backdrop", "trig-wf-enabled" })
+            Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
+
+        foreach (var token in new[] { "triggers.status", "triggers.setArmed", "triggers.setWorkflowEnabled", "triggers.state", "triggers.fired", "set-disarm-triggers" })
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+
+        foreach (var token in new[] { "normalizeTrigger", "validateTriggerHotkey", "setTriggersEnabled", "addTrigger", "disarmTriggersOnEmergencyStop" })
+            Assert.Contains(token, storeJs, StringComparison.Ordinal);
+    }
 }

@@ -44,6 +44,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly ItemMetadataCache _itemMetadataCache;
     private readonly IExecutionHistoryStore _historyStore;
+    private readonly ITriggerEngine _triggerEngine;
     private readonly IUiBuilder _uiBuilder;
     private readonly Action _toggleMiniHud;
     private readonly Func<bool> _isMiniHudOpen;
@@ -94,6 +95,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         PluginSettingsBridge settingsBridge,
         ItemMetadataCache itemMetadataCache,
         IExecutionHistoryStore historyStore,
+        ITriggerEngine triggerEngine,
         IUiBuilder uiBuilder,
         Action toggleMiniHud,
         Func<bool> isMiniHudOpen)
@@ -108,6 +110,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _settingsBridge = settingsBridge;
         _itemMetadataCache = itemMetadataCache;
         _historyStore = historyStore;
+        _triggerEngine = triggerEngine;
         _uiBuilder = uiBuilder;
         _toggleMiniHud = toggleMiniHud;
         _isMiniHudOpen = isMiniHudOpen;
@@ -157,6 +160,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         var snap = _runner.LatestSnapshot;
         var workflows = Volatile.Read(ref _cachedWorkflows);
         var historyCount = _historyStore.GetSummaries().Count;
+        var trigSnap = _triggerEngine.GetStatusSnapshot();
 
         ImGui.TextColored(UiTheme.SectionColor, "AetherFlow");
         UiTheme.DrawStatusPill(StatusColor(snap.Status), snap.Status.ToString());
@@ -165,6 +169,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         UiTheme.DrawStatusPill(
             _webBridge.IsRunning ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
             _webBridge.IsRunning ? $"Bridge :{_webBridge.BoundPort}" : "Bridge Stopped");
+        UiTheme.DrawStatusPill(
+            trigSnap.Armed ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
+            trigSnap.Armed ? $"Triggers Armed ({trigSnap.ArmedWorkflowCount})" : "Triggers Disarmed");
 
         ImGui.Spacing();
         ImGui.Separator();

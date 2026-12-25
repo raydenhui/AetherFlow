@@ -17,7 +17,8 @@ public sealed class ExecutionFrame
         int depth,
         long startedTimestamp,
         string? callingNodeId = null,
-        IReadOnlyDictionary<string, string>? outputBindings = null)
+        IReadOnlyDictionary<string, string>? outputBindings = null,
+        WorkflowValue? triggerValue = null)
     {
         Graph = graph;
         Variables = variables;
@@ -28,6 +29,7 @@ public sealed class ExecutionFrame
         StartedTimestamp = startedTimestamp;
         CallingNodeId = callingNodeId;
         OutputBindings = outputBindings ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        TriggerValue = triggerValue;
         NodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
         LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
         LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -48,6 +50,7 @@ public sealed class ExecutionFrame
     public long StartedTimestamp { get; }
     public string? CallingNodeId { get; }
     public IReadOnlyDictionary<string, string> OutputBindings { get; }
+    public WorkflowValue? TriggerValue { get; }
 
     public ExecutionFrameSnapshot ToSnapshot()
         => new(Graph.Id, Graph.Name, CurrentNode?.Id, Depth);
@@ -60,7 +63,8 @@ public sealed class ExecutionFrame
         string? callingNodeId = null,
         IReadOnlyDictionary<string, string>? outputBindings = null,
         string? startFromNodeId = null,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededNodeOutputs = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededNodeOutputs = null,
+        WorkflowValue? triggerValue = null)
     {
         var variables = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
         foreach (var (k, v) in graph.Variables)
@@ -96,7 +100,8 @@ public sealed class ExecutionFrame
             depth,
             startedTimestamp,
             callingNodeId,
-            outputBindings);
+            outputBindings,
+            triggerValue);
 
         if (seededNodeOutputs is not null)
         {

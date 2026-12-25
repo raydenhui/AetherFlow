@@ -15,6 +15,7 @@ public sealed class NodeExecutionContext
     private readonly Action<WorkflowValue?, long?>? _setCurrentItem;
     private WorkflowValue? _currentItem;
     private long? _currentIndex;
+    private readonly WorkflowValue? _triggerValue;
 
     public NodeExecutionContext(
         WorkflowNode node,
@@ -29,7 +30,8 @@ public sealed class NodeExecutionContext
         IReadOnlyDictionary<string, WorkflowValue>? lastNodeOutputs = null,
         WorkflowValue? currentItem = null,
         long? currentIndex = null,
-        Action<WorkflowValue?, long?>? setCurrentItem = null)
+        Action<WorkflowValue?, long?>? setCurrentItem = null,
+        WorkflowValue? triggerValue = null)
     {
         Node = node;
         Game = game;
@@ -44,6 +46,7 @@ public sealed class NodeExecutionContext
         _currentItem = currentItem;
         _currentIndex = currentIndex;
         _setCurrentItem = setCurrentItem;
+        _triggerValue = triggerValue;
     }
 
     public WorkflowNode Node { get; }
@@ -53,6 +56,7 @@ public sealed class NodeExecutionContext
     public IReadOnlyDictionary<string, WorkflowValue> Variables => _variables;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs => _nodeOutputs;
     public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs => _lastNodeOutputs;
+    public WorkflowValue? TriggerValue => _triggerValue;
 
     public ExpressionContext CreateExpressionContext(
         WorkflowValue? before = null,
@@ -65,7 +69,8 @@ public sealed class NodeExecutionContext
             before,
             _lastNodeOutputs,
             itemOverride ?? _currentItem,
-            indexOverride ?? _currentIndex);
+            indexOverride ?? _currentIndex,
+            _triggerValue);
 
     public async ValueTask<WorkflowValue> GetParamAsync(string key, WorkflowValue fallback, CancellationToken ct)
     {

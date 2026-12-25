@@ -109,6 +109,53 @@ public sealed partial class RunnerHudWindow
             ImGui.TextDisabled("Emergency Stop: Ctrl + Shift + Backspace or /af stop");
         }, FontAwesomeIcon.Play);
 
+        ImGui.Spacing();
+        var trigStatus = _triggerEngine.GetStatusSnapshot();
+        UiTheme.DrawCard(IconFont, "runnerTriggersCard", $"Automatic Triggers ({trigStatus.ArmedWorkflowCount} armed · {trigStatus.ActiveTriggerCount} active)", () =>
+        {
+            if (trigStatus.Armed)
+            {
+                if (UiTheme.DrawDangerButton("Disarm All Triggers###hudDisarmTriggers"))
+                {
+                    _triggerEngine.Disarm("Disarmed from Runner HUD");
+                    SetFeedback("Disarmed automatic workflow triggers.", isError: false);
+                }
+            }
+            else
+            {
+                if (UiTheme.DrawSuccessButton("Arm Triggers###hudArmTriggers"))
+                {
+                    _triggerEngine.SetArmed(true);
+                    SetFeedback("Armed automatic workflow triggers.", isError: false);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(trigStatus.DisarmReason))
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(UiTheme.WarningColor, $"({trigStatus.DisarmReason})");
+            }
+
+            if (selected is not null)
+            {
+                ImGui.SameLine();
+                var wfEnabled = selected.TriggersEnabled;
+                var trigCount = selected.Triggers?.Count ?? 0;
+                if (ImGui.Checkbox($"Enable triggers for '{selected.Name}' ({trigCount})###hudWfTrig", ref wfEnabled))
+                {
+                    var targetId = selected.Id;
+                    var nextEnabled = wfEnabled;
+                    RunBackgroundIo(() =>
+                    {
+                        _triggerEngine.SetWorkflowEnabled(targetId, nextEnabled);
+                        return nextEnabled
+                            ? $"Enabled automatic triggers for '{targetId}'."
+                            : $"Disabled automatic triggers for '{targetId}'.";
+                    });
+                }
+            }
+        }, FontAwesomeIcon.Bolt);
+
         if (selected is not null)
         {
             var exposed = selected.Variables.Where(static kv => kv.Value.Exposed).ToList();
@@ -1110,6 +1157,10 @@ public sealed partial class RunnerHudWindow
             var pauseGmChat = snap.PauseOnGmChat;
             if (ImGui.Checkbox("Abort active workflow immediately on GM chat", ref pauseGmChat))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnGmChat = pauseGmChat });
+
+            var disarmTriggers = snap.DisarmTriggersOnEmergencyStop;
+            if (ImGui.Checkbox("Auto-disarm workflow triggers on Emergency Stop / /af stop", ref disarmTriggers))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { DisarmTriggersOnEmergencyStop = disarmTriggers });
 
             ImGui.Spacing();
             var watchdog = snap.StuckWatchdogThreshold;

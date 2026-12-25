@@ -4555,6 +4555,96 @@ textarea.input {
 }
 .minimap-viewport:active { cursor: grabbing; }
 
+/* ============================================================================
+   Workflow Triggers (Arming Switch, Start Badge & Editor Modal)
+   ============================================================================ */
+.triggers-armed-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.triggers-armed-btn .chip-dot {
+  color: var(--muted);
+}
+.triggers-armed-btn.is-armed {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.triggers-armed-btn.is-armed .chip-dot {
+  color: var(--success);
+}
+.triggers-armed-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.start-trigger-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.start-trigger-badge.is-armed {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.start-trigger-badge:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.triggers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trigger-item-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--node-bg);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.trigger-item-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.trigger-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   .nodes-main,

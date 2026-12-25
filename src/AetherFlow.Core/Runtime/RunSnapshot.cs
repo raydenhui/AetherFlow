@@ -58,7 +58,8 @@ public sealed record RunStartOptions(
     bool DryRun = false,
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? SeededNodeOutputs = null,
     string? TriggerSource = null,
-    string? TriggerId = null);
+    string? TriggerId = null,
+    TriggerFireContext? TriggerContext = null);
 
 public sealed record RunSnapshot(
     string? RunId,

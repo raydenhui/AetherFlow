@@ -52,6 +52,8 @@ public sealed record PluginSettingsSnapshot
     public bool PersistExecutionHistory { get; init; } = true;
     public int MaxExecutionHistoryRecords { get; init; } = DefaultMaxExecutionHistoryRecords;
     public int MaxLogsPerRunRecord { get; init; } = DefaultMaxLogsPerRunRecord;
+    public bool TriggersArmed { get; init; } = false;
+    public bool DisarmTriggersOnEmergencyStop { get; init; } = true;
 
     public static PluginSettingsSnapshot Default { get; } = new();
 
@@ -158,6 +160,8 @@ public sealed record PluginSettingsUpdate
     public bool? PersistExecutionHistory { get; init; }
     public int? MaxExecutionHistoryRecords { get; init; }
     public int? MaxLogsPerRunRecord { get; init; }
+    public bool? TriggersArmed { get; init; }
+    public bool? DisarmTriggersOnEmergencyStop { get; init; }
 
     public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
     {
@@ -190,7 +194,9 @@ public sealed record PluginSettingsUpdate
             WatchedItemIds = WatchedItemIds ?? current.WatchedItemIds,
             PersistExecutionHistory = PersistExecutionHistory ?? current.PersistExecutionHistory,
             MaxExecutionHistoryRecords = MaxExecutionHistoryRecords ?? current.MaxExecutionHistoryRecords,
-            MaxLogsPerRunRecord = MaxLogsPerRunRecord ?? current.MaxLogsPerRunRecord
+            MaxLogsPerRunRecord = MaxLogsPerRunRecord ?? current.MaxLogsPerRunRecord,
+            TriggersArmed = TriggersArmed ?? current.TriggersArmed,
+            DisarmTriggersOnEmergencyStop = DisarmTriggersOnEmergencyStop ?? current.DisarmTriggersOnEmergencyStop
         });
     }
 }

@@ -14,7 +14,8 @@ public sealed record ExpressionContext(
     WorkflowValue? Before = null,
     IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs = null,
     WorkflowValue? CurrentItem = null,
-    long? CurrentIndex = null);
+    long? CurrentIndex = null,
+    WorkflowValue? Trigger = null);
 
 public sealed class ExpressionException(string message) : Exception(message);
 
@@ -248,6 +249,39 @@ public sealed class ExpressionEvaluator
                 break;
         }
     }
+
+    /// <summary>
+    /// Returns true when the expression invokes any micro-dispatched IGameGateway function
+    /// (itemCount / inventory.*), allowing triggers to enforce a safer poll floor when not served from WatchedItems.
+    /// </summary>
+    public static bool UsesGatewayDispatch(string? expression)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return false;
+
+        try
+        {
+            var ast = new Parser(expression).Parse();
+            return AstContainsGatewayDispatch(ast);
+        }
+        catch (ExpressionException)
+        {
+            return false;
+        }
+    }
+
+    private static bool AstContainsGatewayDispatch(ExprNode node) => node switch
+    {
+        InvokeExpr invoke =>
+            (TryExtractDottedName(invoke.Target, out var segs) && IsInventoryCall(segs))
+            || AstContainsGatewayDispatch(invoke.Target)
+            || invoke.Args.Any(AstContainsGatewayDispatch),
+        UnaryExpr unary => AstContainsGatewayDispatch(unary.Operand),
+        BinaryExpr binary => AstContainsGatewayDispatch(binary.Left) || AstContainsGatewayDispatch(binary.Right),
+        MemberExpr member => AstContainsGatewayDispatch(member.Target),
+        IndexExpr idx => AstContainsGatewayDispatch(idx.Target) || AstContainsGatewayDispatch(idx.Index),
+        _ => false
+    };
 
     private static bool IsInventoryCall(IReadOnlyList<string> segments)
     {
@@ -897,7 +931,15 @@ public sealed class ExpressionEvaluator
                         : await TraverseJsonAsync(beforeVal, steps, 0, ctx, ct).ConfigureAwait(false);
                 }
 
-                // Reserved future workflow roots ($trigger).
+                if (string.Equals(rootName, "$trigger", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.Trigger is not { } trigVal || trigVal.Kind == WorkflowValueKind.Null)
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 0
+                        ? trigVal
+                        : await TraverseJsonAsync(trigVal, steps, 0, ctx, ct).ConfigureAwait(false);
+                }
                 return WorkflowValue.Null;
             }
 

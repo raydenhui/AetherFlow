@@ -69,6 +69,8 @@ public sealed partial record WorkflowGraph
     public Dictionary<string, WorkflowVariable> Variables { get; init; } = new(StringComparer.Ordinal);
     public List<WorkflowNode> Nodes { get; init; } = [];
     public List<WorkflowEdge> Edges { get; init; } = [];
+    public bool TriggersEnabled { get; init; } = false;
+    public List<WorkflowTrigger>? Triggers { get; init; }
 
     public List<WorkflowAnnotation>? Annotations
     {

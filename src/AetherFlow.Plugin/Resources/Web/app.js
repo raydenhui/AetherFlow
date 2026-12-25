@@ -36,10 +36,12 @@ import {
   minimapPointToPan,
   normalizeItemId,
   normalizeSettings,
+  normalizeTrigger,
   parseConfigValue,
   resolveCompletionPresetExpression,
   slugifyWorkflowId,
-  togglePinnedItemId
+  togglePinnedItemId,
+  validateTriggerHotkey
 } from './graph-store.js';
 import {
   EXPRESSION_CATALOG_DEFAULTS,
@@ -131,6 +133,7 @@ const state = {
   settingsTab: 'safety',
 
   run: null,
+  triggersStatus: null,
   history: [],
   historyTotalCount: 0,
   historyMaxRecords: 200,
@@ -257,6 +260,18 @@ const els = {
   btnCloseExprRef: $('btn-close-expr-ref'),
   dashBridgeStatus: $('dash-bridge-status'),
   dashBridgePort: $('dash-bridge-port'),
+  dashTriggersArmed: $('dash-triggers-armed'),
+  dashTriggersArmedLabel: $('dash-triggers-armed-label'),
+  btnTriggersArmed: $('btn-triggers-armed'),
+  btnTriggersArmedLabel: $('btn-triggers-armed-label'),
+  btnOpenTriggers: $('btn-open-triggers'),
+  btnTriggersCount: $('btn-triggers-count'),
+  triggersBackdrop: $('triggers-backdrop'),
+  btnCloseTriggers: $('btn-close-triggers'),
+  btnTriggersDone: $('btn-triggers-done'),
+  trigWfEnabled: $('trig-wf-enabled'),
+  btnAddTrigger: $('btn-add-trigger'),
+  triggersList: $('triggers-list'),
   btnThemeDash: $('btn-theme-dash'),
   dashBtnRefresh: $('dash-btn-refresh'),
   dashBtnImport: $('dash-btn-import'),
@@ -690,16 +705,18 @@ function connect() {
     state.reconnectDelayMs = BACKOFF_MIN_MS;
     setBridgeStatus('online');
     try {
-      const [schemas, exprCatalog, settings, logs, history] = await Promise.all([
+      const [schemas, exprCatalog, settings, logs, history, trigStatus] = await Promise.all([
         rpc('registry.getNodeSchemas'),
         rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
         rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
         rpc('run.logs').catch(() => []),
-        rpc('run.history').catch(() => [])
+        rpc('run.history').catch(() => []),
+        rpc('triggers.status').catch(() => null)
       ]);
       applyNodeSchemas(schemas);
       applyExpressionCatalog(exprCatalog);
       applyServerSettings(settings);
+      applyTriggersStatus(trigStatus);
 
       state.logs = [];
       if (Array.isArray(logs)) {
@@ -783,6 +800,10 @@ function connect() {
       handleRemoteWorkflowChanged(msg.payload);
     } else if (msg.event === 'history.changed') {
       handleRemoteHistoryChanged(msg.payload);
+    } else if (msg.event === 'triggers.state') {
+      applyTriggersStatus(msg.payload);
+    } else if (msg.event === 'triggers.fired') {
+      handleRemoteTriggerFired(msg.payload);
     } else if (msg.event === 'settings.changed') {
       applyServerSettings(msg.payload);
       state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
@@ -3971,6 +3992,8 @@ function renderCanvas() {
       badgeHtml = `<span class="node-run-badge ${escapeHtml(pin.status)}">${escapeHtml(txt)}</span>`;
     }
 
+    const startTriggerBadgeHtml = node.type === 'core.start' ? buildStartTriggerBadgeHtml(wf) : '';
+
     card.innerHTML = `
       <div class="node-accent-bar" style="background:${escapeHtml(accent)};"></div>
       <div class="node-head">
@@ -3989,6 +4012,7 @@ function renderCanvas() {
             <button type="button" class="node-more-trigger" title="Node menu (or right-click)">⋯</button>
           </div>
         </div>
+        ${startTriggerBadgeHtml}
       </div>
       ${isInlineEditing ? '' : buildInlineParamsHtml(node, schema, isGhost)}
       <div class="node-ports">
@@ -6442,6 +6466,10 @@ function renderSettingsModal() {
         <label class="switch-row"><span class="field-label">Abort Workflow Immediately on GM Chat</span><span class="switch"><input id="set-gmchat" type="checkbox" ${d.pauseOnGmChat ? 'checked' : ''} /><span class="switch-track"></span></span></label>
         <div class="field-help">Immediately stops execution if any GM chat message arrives (<code>PauseOnGmChat</code>).</div>
       </div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Auto-Disarm Triggers on Emergency Stop</span><span class="switch"><input id="set-disarm-triggers" type="checkbox" ${d.disarmTriggersOnEmergencyStop ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Automatically disarms all workflow triggers when Emergency Stop or <code>/af stop</code> fires (<code>DisarmTriggersOnEmergencyStop</code>).</div>
+      </div>
       <div class="section-label">Stuck Loop Watchdog &amp; Compact Mini-HUD</div>
       <div class="field-group">
         <div class="field-label-row"><label class="field-label">Stuck Loop Watchdog Threshold</label><span class="mono" style="font-size:10.5px;color:var(--muted);">0 = off, or 5 – 100</span></div>
@@ -6468,6 +6496,7 @@ function renderSettingsModal() {
     c.querySelector('#set-dutypop').addEventListener('change', (e) => { d.pauseOnDutyPop = e.target.checked; });
     c.querySelector('#set-tell').addEventListener('change', (e) => { d.pauseOnTell = e.target.checked; });
     c.querySelector('#set-gmchat').addEventListener('change', (e) => { d.pauseOnGmChat = e.target.checked; });
+    c.querySelector('#set-disarm-triggers').addEventListener('change', (e) => { d.disarmTriggersOnEmergencyStop = e.target.checked; });
     c.querySelector('#set-watchdog').addEventListener('input', (e) => {
       const parsed = parseInt(e.target.value, 10);
       d.stuckWatchdogThreshold = Number.isFinite(parsed) && parsed > 0 ? Math.min(100, Math.max(5, parsed)) : 0;
@@ -8886,6 +8915,7 @@ function hasOpenModalOrMenu() {
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
     !els.studioBackdrop.classList.contains('hidden') ||
+    (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
     !els.contextMenu.classList.contains('hidden') ||
     !els.quickNodePicker.classList.contains('hidden') ||
     !els.wfMenu.classList.contains('hidden') ||
@@ -8937,6 +8967,7 @@ window.addEventListener('keydown', (e) => {
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
+    if (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) { closeTriggersModal(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
     if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
@@ -8954,6 +8985,7 @@ window.addEventListener('keydown', (e) => {
       !els.dialogBackdrop.classList.contains('hidden') ||
       !els.livePickerBackdrop.classList.contains('hidden') ||
       !els.shortcutsBackdrop.classList.contains('hidden') ||
+      (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
       !els.exprRefBackdrop.classList.contains('hidden') ||
       !els.nodeDetailBackdrop.classList.contains('hidden') ||
       !els.settingsBackdrop.classList.contains('hidden') ||
@@ -8979,6 +9011,7 @@ window.addEventListener('keydown', (e) => {
     !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
+    (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||
@@ -9057,6 +9090,276 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       deleteSelectedNodes();
     }
+  }
+});
+
+// =============================================================================
+// 15B. Workflow Triggers (Global Arming, Start Badge & Editor Modal)
+// =============================================================================
+
+function buildStartTriggerBadgeHtml(wf) {
+  const triggers = Array.isArray(wf && wf.triggers) ? wf.triggers : [];
+  const enabledCount = triggers.filter((t) => t && t.enabled !== false).length;
+  const globalArmed = Boolean(state.triggersStatus && state.triggersStatus.armed);
+  const wfArmed = Boolean(wf && wf.triggersEnabled) && enabledCount > 0;
+  const isLive = globalArmed && wfArmed;
+  if (els.btnTriggersCount) els.btnTriggersCount.textContent = String(triggers.length);
+  const label = triggers.length === 0
+    ? '+ Triggers'
+    : (isLive ? `${enabledCount} trigger${enabledCount === 1 ? '' : 's'} · Armed` : `${triggers.length} trigger${triggers.length === 1 ? '' : 's'}${wf && wf.triggersEnabled ? ' (Standby)' : ' (Off)'}`);
+  return `<button type="button" class="start-trigger-badge${isLive ? ' is-armed' : ''}" data-open-triggers="1" title="Configure automatic triggers for this workflow">${escapeHtml(label)}</button>`;
+}
+
+function applyTriggersStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  state.triggersStatus = status;
+  const armed = Boolean(status.armed);
+  const wfCount = Number(status.armedWorkflowCount) || 0;
+  const trigCount = Number(status.activeTriggerCount) || 0;
+
+  if (els.dashTriggersArmed) {
+    els.dashTriggersArmed.classList.toggle('is-armed', armed);
+    els.dashTriggersArmedLabel.textContent = armed
+      ? `Triggers: Armed (${wfCount})`
+      : 'Triggers: Disarmed';
+  }
+  if (els.btnTriggersArmed) {
+    els.btnTriggersArmed.classList.toggle('is-armed', armed);
+    els.btnTriggersArmedLabel.textContent = armed
+      ? `Triggers: Armed (${trigCount})`
+      : 'Triggers: Off';
+  }
+  if (state.activeView === 'editor' && store.workflow) {
+    renderCanvas();
+  }
+}
+
+function handleRemoteTriggerFired(evt) {
+  if (!evt || typeof evt !== 'object') return;
+  const msg = `Trigger "${evt.triggerId}" (${evt.kind}) on "${evt.workflowName || evt.workflowId}": ${evt.outcome}${evt.detail ? ` — ${evt.detail}` : ''}`;
+  addLocalLog(evt.outcome === 'started' ? 'INFO' : 'WARN', msg);
+  if (evt.outcome === 'started') {
+    showToast(`Triggered "${evt.workflowName || evt.workflowId}"`);
+  }
+}
+
+async function toggleGlobalTriggersArmed() {
+  const currentlyArmed = Boolean(state.triggersStatus && state.triggersStatus.armed);
+  const nextArmed = !currentlyArmed;
+  if (!state.connected) {
+    applyTriggersStatus({ armed: nextArmed, armedWorkflowCount: 0, activeTriggerCount: 0, workflows: [] });
+    return;
+  }
+  try {
+    const res = await rpc('triggers.setArmed', { armed: nextArmed, reason: nextArmed ? null : 'Disarmed from Web Studio' });
+    applyTriggersStatus(res);
+    showToast(nextArmed ? 'Automatic triggers ARMED' : 'Automatic triggers DISARMED');
+  } catch (err) {
+    showToast(`Failed to toggle triggers: ${err.message}`);
+  }
+}
+
+function openTriggersModal() {
+  if (!store.workflow) {
+    showToast('Open a workflow first to configure triggers.');
+    return;
+  }
+  renderTriggersModal();
+  els.triggersBackdrop.classList.remove('hidden');
+}
+
+function closeTriggersModal() {
+  els.triggersBackdrop.classList.add('hidden');
+}
+
+function describeTriggerSummary(t) {
+  if (t.kind === 'gameState') return `When: ${t.condition || '(empty)'} · hold ${t.holdMs ?? 250}ms`;
+  if (t.kind === 'interval') return `Every ${Math.round((t.intervalMs || 60000) / 1000)}s${t.onlyWhenIdle !== false ? ' (idle only)' : ''}`;
+  if (t.kind === 'chat') return `Chat /${t.chatPattern || ''}/${t.senderFilter ? ` from "${t.senderFilter}"` : ''}`;
+  if (t.kind === 'hotkey') return `Hotkey: ${t.hotkey || '(unbound)'}`;
+  return t.kind;
+}
+
+function renderTriggersModal() {
+  const wf = store.workflow;
+  if (!wf) return;
+  els.trigWfEnabled.checked = Boolean(wf.triggersEnabled);
+  const triggers = Array.isArray(wf.triggers) ? wf.triggers : [];
+  if (els.btnTriggersCount) els.btnTriggersCount.textContent = String(triggers.length);
+
+  els.triggersList.innerHTML = '';
+  if (triggers.length === 0) {
+    els.triggersList.innerHTML = '<div class="empty-note">No triggers configured yet. Click "+ Add Trigger" to automate this workflow.</div>';
+    return;
+  }
+
+  for (const t of triggers) {
+    const card = document.createElement('div');
+    card.className = 'trigger-item-card';
+    card.innerHTML = `
+      <div class="trigger-item-meta">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="trigger-kind-pill">${escapeHtml(t.kind)}</span>
+          <strong>${escapeHtml(t.label || t.id)}</strong>
+          <span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(t.id)}</span>
+          <span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(t.conflictPolicy || 'skip')} · cd ${t.cooldownMs ?? 5000}ms</span>
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--text-secondary);">${escapeHtml(describeTriggerSummary(t))}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <label class="switch" title="Enable or disable this trigger"><input type="checkbox" class="trig-toggle" ${t.enabled !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
+        <button type="button" class="btn btn-xs btn-trig-edit">Edit</button>
+        <button type="button" class="btn btn-ghost btn-xs btn-trig-del">Delete</button>
+      </div>
+    `;
+    card.querySelector('.trig-toggle').addEventListener('change', (e) => {
+      store.updateTrigger(t.id, { enabled: e.target.checked });
+      renderTriggersModal();
+      renderCanvas();
+      scheduleValidation();
+    });
+    card.querySelector('.btn-trig-edit').addEventListener('click', () => openTriggerEditDialog(t));
+    card.querySelector('.btn-trig-del').addEventListener('click', () => {
+      store.removeTrigger(t.id);
+      renderTriggersModal();
+      renderCanvas();
+      scheduleValidation();
+    });
+    els.triggersList.appendChild(card);
+  }
+}
+
+function openTriggerEditDialog(existing = null) {
+  const cur = existing ? normalizeTrigger(existing) : normalizeTrigger({ kind: 'gameState', condition: 'world.territoryId == 962 && !character.isInCombat' });
+  openDialog({
+    title: existing ? `Edit Trigger "${cur.id}"` : 'Add Workflow Trigger',
+    confirmLabel: existing ? 'Save Trigger' : 'Add Trigger',
+    bodyHtml: `
+      <div><label class="field-label" style="display:block;margin-bottom:4px;">Trigger Kind</label>
+        <select id="d-tkind" class="input">
+          <option value="gameState" ${cur.kind === 'gameState' ? 'selected' : ''}>GameState (Expression Rising Edge)</option>
+          <option value="interval" ${cur.kind === 'interval' ? 'selected' : ''}>Interval (Schedule)</option>
+          <option value="chat" ${cur.kind === 'chat' ? 'selected' : ''}>Chat (Regex / Sender)</option>
+          <option value="hotkey" ${cur.kind === 'hotkey' ? 'selected' : ''}>Hotkey (Custom Chord)</option>
+        </select>
+      </div>
+      <div><label class="field-label" style="display:block;margin-bottom:4px;">Label (Optional)</label><input id="d-tlabel" class="input" value="${escapeHtml(cur.label || '')}" placeholder="e.g. Enter Old Sharlayan" /></div>
+      <div id="d-t-gamestate">
+        <label class="field-label" style="display:block;margin-bottom:4px;">Condition Expression</label>
+        <input id="d-tcond" class="input mono" value="${escapeHtml(cur.condition || '')}" placeholder="world.territoryId == 962 && !character.isInCombat" />
+        <div class="resilience-grid" style="margin-top:6px;">
+          <div><label class="field-label" style="font-size:11px;">Poll (ms)</label><input id="d-tpoll" class="input tabular" type="number" min="50" value="${cur.pollIntervalMs ?? 250}" /></div>
+          <div><label class="field-label" style="font-size:11px;">Hold Debounce (ms)</label><input id="d-thold" class="input tabular" type="number" min="0" value="${cur.holdMs ?? 250}" /></div>
+        </div>
+      </div>
+      <div id="d-t-interval" class="hidden">
+        <label class="field-label" style="display:block;margin-bottom:4px;">Interval (ms, min 1000)</label>
+        <input id="d-tint" class="input tabular" type="number" min="1000" step="1000" value="${cur.intervalMs ?? 60000}" />
+        <label class="switch-row" style="margin-top:6px;"><span>Only When Idle</span><span class="switch"><input id="d-tidle" type="checkbox" ${cur.onlyWhenIdle !== false ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      </div>
+      <div id="d-t-chat" class="hidden">
+        <label class="field-label" style="display:block;margin-bottom:4px;">Chat Pattern (Regex)</label>
+        <input id="d-tpat" class="input mono" value="${escapeHtml(cur.chatPattern || '')}" placeholder="Levequest completed" />
+        <div class="resilience-grid" style="margin-top:6px;">
+          <div><label class="field-label" style="font-size:11px;">Chat Types (comma)</label><input id="d-ttypes" class="input mono" value="${escapeHtml((cur.chatTypes || []).join(', '))}" placeholder="Echo, System, TellIncoming" /></div>
+          <div><label class="field-label" style="font-size:11px;">Sender Filter</label><input id="d-tsender" class="input" value="${escapeHtml(cur.senderFilter || '')}" placeholder="Optional sender" /></div>
+        </div>
+      </div>
+      <div id="d-t-hotkey" class="hidden">
+        <label class="field-label" style="display:block;margin-bottom:4px;">Hotkey Chord (e.g. Ctrl+Alt+1 or F9)</label>
+        <input id="d-thk" class="input mono" value="${escapeHtml(cur.hotkey || '')}" placeholder="Ctrl+Alt+1" />
+      </div>
+      <div class="resilience-grid">
+        <div><label class="field-label" style="font-size:11px;">Cooldown (ms, min 500)</label><input id="d-tcd" class="input tabular" type="number" min="500" step="500" value="${cur.cooldownMs ?? 5000}" /></div>
+        <div><label class="field-label" style="font-size:11px;">Conflict Policy</label>
+          <select id="d-tpol" class="input">
+            <option value="skip" ${cur.conflictPolicy === 'skip' ? 'selected' : ''}>Skip if busy</option>
+            <option value="queueOne" ${cur.conflictPolicy === 'queueOne' ? 'selected' : ''}>Queue One</option>
+            <option value="preempt" ${cur.conflictPolicy === 'preempt' ? 'selected' : ''}>Preempt (Stop current)</option>
+          </select>
+        </div>
+      </div>
+    `,
+    onOpen: (root) => {
+      const kindSel = root.querySelector('#d-tkind');
+      const syncFields = () => {
+        const k = kindSel.value;
+        root.querySelector('#d-t-gamestate').classList.toggle('hidden', k !== 'gameState' && k !== 'interval');
+        root.querySelector('#d-t-interval').classList.toggle('hidden', k !== 'interval');
+        root.querySelector('#d-t-chat').classList.toggle('hidden', k !== 'chat');
+        root.querySelector('#d-t-hotkey').classList.toggle('hidden', k !== 'hotkey');
+      };
+      kindSel.addEventListener('change', syncFields);
+      syncFields();
+    },
+    onSubmit: (root) => {
+      const kind = root.querySelector('#d-tkind').value;
+      const patch = {
+        kind,
+        label: root.querySelector('#d-tlabel').value.trim(),
+        cooldownMs: parseInt(root.querySelector('#d-tcd').value, 10) || 5000,
+        conflictPolicy: root.querySelector('#d-tpol').value
+      };
+      if (kind === 'gameState') {
+        const cond = root.querySelector('#d-tcond').value.trim();
+        if (!cond) throw new Error('Condition expression is required.');
+        patch.condition = cond;
+        patch.pollIntervalMs = parseInt(root.querySelector('#d-tpoll').value, 10) || 250;
+        patch.holdMs = parseInt(root.querySelector('#d-thold').value, 10) || 0;
+      } else if (kind === 'interval') {
+        patch.intervalMs = parseInt(root.querySelector('#d-tint').value, 10) || 60000;
+        patch.onlyWhenIdle = root.querySelector('#d-tidle').checked;
+        patch.condition = root.querySelector('#d-tcond').value.trim();
+      } else if (kind === 'chat') {
+        const pat = root.querySelector('#d-tpat').value.trim();
+        if (!pat) throw new Error('Chat pattern is required.');
+        patch.chatPattern = pat;
+        patch.chatTypes = root.querySelector('#d-ttypes').value.split(',').map((s) => s.trim()).filter(Boolean);
+        patch.senderFilter = root.querySelector('#d-tsender').value.trim();
+      } else if (kind === 'hotkey') {
+        const hk = root.querySelector('#d-thk').value.trim();
+        const check = validateTriggerHotkey(hk);
+        if (!check.ok) throw new Error(check.error);
+        patch.hotkey = hk;
+      }
+
+      if (existing) store.updateTrigger(existing.id, patch);
+      else store.addTrigger(patch);
+
+      renderTriggersModal();
+      renderCanvas();
+      scheduleValidation();
+      showToast(existing ? `Updated trigger "${existing.id}"` : 'Added trigger');
+    }
+  });
+}
+
+if (els.dashTriggersArmed) els.dashTriggersArmed.addEventListener('click', toggleGlobalTriggersArmed);
+if (els.btnTriggersArmed) els.btnTriggersArmed.addEventListener('click', toggleGlobalTriggersArmed);
+if (els.btnOpenTriggers) els.btnOpenTriggers.addEventListener('click', openTriggersModal);
+if (els.btnCloseTriggers) els.btnCloseTriggers.addEventListener('click', closeTriggersModal);
+if (els.btnTriggersDone) els.btnTriggersDone.addEventListener('click', closeTriggersModal);
+if (els.triggersBackdrop) {
+  els.triggersBackdrop.addEventListener('click', (e) => {
+    if (e.target === els.triggersBackdrop) closeTriggersModal();
+  });
+}
+if (els.trigWfEnabled) {
+  els.trigWfEnabled.addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    store.setTriggersEnabled(enabled);
+    renderCanvas();
+    if (state.connected && store.workflow && !store.isDirty) {
+      rpc('triggers.setWorkflowEnabled', { workflowId: store.workflow.id, enabled }).catch(() => {});
+    }
+  });
+}
+if (els.btnAddTrigger) els.btnAddTrigger.addEventListener('click', () => openTriggerEditDialog(null));
+els.nodeLayer.addEventListener('click', (e) => {
+  const badge = e.target.closest('.start-trigger-badge[data-open-triggers]');
+  if (badge) {
+    e.stopPropagation();
+    openTriggersModal();
   }
 });
 
