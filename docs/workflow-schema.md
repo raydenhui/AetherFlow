@@ -108,6 +108,13 @@ All 20 legacy flat functions remain permanently supported as first-class aliases
 | **Extensions** | `ext.<plugin>.<field>` | — | Lock-free `LatestSnapshot` | Dynamic third-party addon state (`GameStateSnapshot.ExtensionValues`). |
 | **Utilities** | `len(value)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | — | Pure off-thread | Global string, JSON, and math helpers. |
 
+### Watched Inventory Auto-Discovery (`WorkflowItemExtractor`)
+
+Live `GameStateSnapshot.WatchedItems` tracks up to 64 items across player bags (`Inventory1..4`) and `Crystals` for inspection in Web Studio and the ImGui Game State tab:
+- **Auto-discovery:** `WorkflowItemExtractor` scans the active or edited `WorkflowGraph` for `ParameterFieldType.ItemPicker` parameters (for example `game.handOverItem.itemId`) and expression AST calls to `itemCount(...)`, `inventory.count(...)`, `inventory.nq(...)`, `inventory.hq(...)`, and `inventory.has(...)` whose first argument is an integer literal or `vars.<name>` with an integer default.
+- **Normalization & priority:** FFXIV HQ ID offsets (`>= 1_000_000`) normalize to `itemId % 1_000_000`, item `0` is ignored, duplicates are merged, and user-pinned IDs (`Configuration.WatchedItemIds`) take strict priority within the 64-item cap.
+- **Authoritative runtime reads:** Workflow execution still evaluates `itemCount(...)` and `inventory.*(...)` via micro-dispatched `IGameGateway.GetItemCountAsync` so branch conditions always read exact authoritative counts.
+
 ## Built-In MVP Node Catalog (17 Nodes)
 
 All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode. All 8 `game.*` nodes set `supportsCompletionCondition: true`, clamp `settleMs` up to `10000 ms`, and ship safer real-game settle defaults (`400–600 ms`) while honoring explicit `settleMs` values saved in existing v1 workflows.

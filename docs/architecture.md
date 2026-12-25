@@ -6,8 +6,8 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 
 | Path | Target | Role |
 | :--- | :--- | :--- |
-| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue`, `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, and JSON serialization. |
-| `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
+| `src/AetherFlow.Core/Model/` | `net10.0` | `WorkflowGraph` (with optional `NodeCompletionConfig` and wire visual metadata), `WorkflowValue`, `NodeDefinition` (with `SupportsCompletionCondition` and `NodeCompletionPresets`), `WorkflowValidator`, `ValidationIssue`, `WorkflowGraphEditor`, `WorkflowItemExtractor`, and JSON serialization. |
+| `src/AetherFlow.Core/Abstractions/` | `net10.0` | `GameStateSnapshot` (including `WatchedItemSnapshot`), `ItemSearchEntry`, `IWorkflowResolver`, `IPluginSettingsStore`, and the async `IGameGateway` contract. |
 | `src/AetherFlow.Core/Expressions/` | `net10.0` | Pure-C# Pratt `ExpressionEvaluator` (`ParsePostfix()`, 3-tier root precedence with `$before`, and cached ASTs), `{{ ... }}` templating, and thread-safe `ExpressionCatalog`. |
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, post-action completion polling, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 17 standalone MVP nodes. |
@@ -16,8 +16,8 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Core/Web/` | `net10.0` | Wine-safe `LocalWebBridge` (`TcpListener` + `WebSocket.CreateFromStream`) and JSON-RPC DTOs. |
 | `src/AetherFlow.Plugin/` | `net10.0-windows7.0` | `Plugin`, `Configuration`, `ConfigurationMigration`, and `PluginSettingsBridge`. |
 | `src/AetherFlow.Plugin/Diagnostics/` | `net10.0-windows7.0` | `AetherFlowLog` (`IPluginLog` + dev `SessionLogFile`) and rate-limited fail-open `FrameGuard`. |
-| `src/AetherFlow.Plugin/Game/` | `net10.0-windows7.0` | `ECommonsGameGateway` (using `MainThreadMicroDispatcher`) and `GlobalSafetySupervisor` (thin adapter over `SafetyPolicy`). |
-| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, standalone list-structured Workflow Editor (edit/import/export without browser), Game State viewer, History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
+| `src/AetherFlow.Plugin/Game/` | `net10.0-windows7.0` | `ECommonsGameGateway` (using `MainThreadMicroDispatcher` and 4 Hz single-pass watched inventory polling), `ItemMetadataCache` (off-thread Lumina `Item` cache), and `GlobalSafetySupervisor` (thin adapter over `SafetyPolicy`). |
+| `src/AetherFlow.Plugin/UI/` | `net10.0-windows7.0` | Sinophone-aligned ImGui `RunnerHudWindow` (`/af`) + `UiTheme` with Runner HUD, standalone list-structured Workflow Editor (edit/import/export without browser), Game State viewer (with live Watched Inventory), History, Logs, and live-synced Settings; zero synchronous disk I/O in `Draw()`. |
 | `src/AetherFlow.Plugin/Resources/Web/` | Embedded | Zero-CDN visual studio (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `favicon.svg`) embedded inside `AetherFlow.dll`. See [docs/web-editor.md](web-editor.md). |
 | `tests/AetherFlow.Tests/` | `net10.0` | Offline xUnit unit, property, contract, stress, and loopback WebSocket security tests. |
 | `tests/web/` | Node 22 | Zero-npm `node --test` unit and seeded property suites for `graph-store.js` and `node-catalog.js`. |
@@ -61,6 +61,7 @@ flowchart LR
 ### 2. FFXIV Main Thread (`IFramework.Update`)
 - `Plugin.OnFrameworkUpdate` and `Plugin.DrawUi` run inside `FrameGuard`, which catches unhandled exceptions fail-open with rate-limited error logging so a bad frame never crashes the game or spams `/xllog`.
 - `ECommonsGameGateway.TickMainThread()` publishes an immutable `GameStateSnapshot` at most every `50 ms` (20 Hz) via `Volatile.Write`. Background expressions read `LatestSnapshot` with zero locks.
+- Watched inventory counts (up to 64 items, combining user-pinned IDs from `Configuration.WatchedItemIds` and workflow auto-discovered IDs from `WorkflowItemExtractor`) are polled at `250 ms` (4 Hz) or immediately after watch-spec updates and `HandOverItemAsync`. `ECommonsGameGateway` scans `Inventory1..4` and `Crystals` in single passes into reusable buffers and reuses the exact same `WatchedItems` instance when counts are unchanged (0 B steady-state allocation). Lumina item name resolution and catalog search run strictly off-thread inside `ItemMetadataCache`.
 - `MainThreadMicroDispatcher` drains at most `2` queued micro-operations or `0.5 ms` per frame. Cancelled operations are evicted without burning frame budget, and every `TaskCompletionSource<T>` uses `TaskCreationOptions.RunContinuationsAsynchronously` so awaiting nodes resume on the thread pool and never hijack the game thread.
 - `GlobalSafetySupervisor` delegates `Ctrl+Shift+Backspace`, logout, unconsciousness, and unexpected `TerritoryType` checks to `SafetyPolicy` and immediately cancels or pauses the background runner.
 - `RunnerHudWindow.Draw()` performs zero synchronous disk I/O; workflow lists refresh asynchronously on startup, `WorkflowRepository.Changed`, and Refresh clicks via `Volatile.Write` snapshot swaps, while in-game workflow edits, saves, deletes, and `.json` file imports/exports run via background `Task.Run` helpers (`RunBackgroundIo`).
@@ -96,6 +97,7 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | `logs.clear` | Clears `WorkflowRunner`'s structured log ring buffer. |
 | `debug.setBreakpoints` | Updates active breakpoint node IDs. |
 | `capture.targetNpc` / `capture.openAddons` / `game.status` | Live game pickers and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
+| `game.searchItems` / `game.setWatchedItems` / `game.watchWorkflow` | Searches cached Lumina items off-thread, persists pinned watched item IDs (`Configuration.WatchedItemIds`), and updates workflow auto-discovered watched items via `WorkflowItemExtractor`. |
 | `settings.get` / `settings.update` / `settings.reset` | Reads, persists, and resets plugin & studio settings via `IPluginSettingsStore` (`PluginSettingsBridge`). |
 
 Server push events follow `{ "event": "<name>", "payload": ... }`:

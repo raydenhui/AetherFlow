@@ -155,6 +155,9 @@ public sealed class WebUiContractTests
             "capture.targetNpc",
             "capture.openAddons",
             "game.status",
+            "game.searchItems",
+            "game.setWatchedItems",
+            "game.watchWorkflow",
             "settings.get",
             "settings.update",
             "settings.reset"
@@ -261,6 +264,7 @@ public sealed class WebUiContractTests
         Assert.DoesNotMatch(@"list\.innerHTML\s*=\s*['""]\s*['""]", body);
         Assert.Contains("ensureGameStateDom(list)", body, StringComparison.Ordinal);
         Assert.Contains("reconcileChipList(", body, StringComparison.Ordinal);
+        Assert.Contains("reconcileWatchedInventory(", body, StringComparison.Ordinal);
     }
 
     [Fact]
