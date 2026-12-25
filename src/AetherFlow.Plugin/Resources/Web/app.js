@@ -17,9 +17,11 @@ import {
   filterAndSortExecutions,
   filterAndSortWorkflows,
   formatDurationMs,
+  formatEvalPreview,
   formatLoopProgress,
   formatRelativeTime,
   getConnectableTargets,
+  getExpressionCompletions,
   getLowSettleHint,
   hitTestMarquee,
   indexValidationIssuesByNode,
@@ -2334,11 +2336,13 @@ function renderVariables() {
   const entries = Object.entries(wf.variables || {});
   if (entries.length === 0) {
     els.varList.innerHTML = '<div class="empty-note">No workflow variables yet. Add one to parameterize nodes or expose controls in the Runner HUD.</div>';
+    patchVariablesLiveWatch();
     return;
   }
   for (const [key, def] of entries) {
     const card = document.createElement('div');
     card.className = 'var-card';
+    card.dataset.varKey = key;
     const t = def.type || 'string';
     card.innerHTML = `
       <div class="var-card-head">
@@ -2348,12 +2352,14 @@ function renderVariables() {
           <button type="button" class="btn btn-danger-soft btn-xs var-del">Del</button>
         </div>
       </div>
+      <div class="var-live-badge hidden"></div>
       <div class="var-grid">
         <select class="input var-type" style="height:28px;font-size:11.5px;">
           <option value="string" ${t === 'string' ? 'selected' : ''}>string</option>
           <option value="int" ${t === 'int' ? 'selected' : ''}>int</option>
           <option value="float" ${t === 'float' ? 'selected' : ''}>float</option>
           <option value="bool" ${t === 'bool' ? 'selected' : ''}>bool</option>
+          <option value="json" ${t === 'json' ? 'selected' : ''}>json</option>
         </select>
         ${t === 'bool'
           ? `<label class="switch-row" style="justify-content:flex-start;">
@@ -2377,6 +2383,111 @@ function renderVariables() {
     card.querySelector('.var-edit').addEventListener('click', () => openVariableDialog(key));
     card.querySelector('.var-del').addEventListener('click', () => { store.deleteVariable(key); refreshAfterVariableChange(); showToast(`Deleted variable "${key}"`); });
     els.varList.appendChild(card);
+  }
+  patchVariablesLiveWatch();
+}
+
+function formatLiveVarDisplay(val) {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'object') {
+    try {
+      const json = JSON.stringify(val);
+      return json.length > 48 ? `${json.slice(0, 45)}...` : json;
+    } catch {
+      return String(val);
+    }
+  }
+  const s = String(val);
+  return s.length > 48 ? `${s.slice(0, 45)}...` : s;
+}
+
+function patchVariablesLiveWatch() {
+  if (!els.varList) return;
+  const wf = store.workflow;
+  const run = state.run;
+  const status = String((run && run.status) || 'idle').toLowerCase();
+  const isLive = Boolean(
+    wf &&
+    run &&
+    (status === 'running' || status === 'paused') &&
+    run.workflowId === wf.id &&
+    run.variables &&
+    typeof run.variables === 'object'
+  );
+
+  const declaredVars = (wf && wf.variables) || {};
+  const liveVars = isLive ? run.variables : {};
+
+  // Patch declared variable cards in place without touching focused inputs
+  const cards = els.varList.querySelectorAll('.var-card[data-var-key]');
+  for (const card of cards) {
+    const key = card.dataset.varKey;
+    const badge = card.querySelector('.var-live-badge');
+    if (!badge) continue;
+
+    if (!isLive || !Object.prototype.hasOwnProperty.call(liveVars, key)) {
+      badge.classList.add('hidden');
+      badge.classList.remove('is-changed');
+      badge.textContent = '';
+      continue;
+    }
+
+    const liveVal = liveVars[key];
+    const defVal = declaredVars[key] ? declaredVars[key].default : undefined;
+    const liveStr = formatLiveVarDisplay(liveVal);
+    const defStr = formatLiveVarDisplay(defVal);
+    const changed = liveStr !== defStr;
+
+    badge.classList.remove('hidden');
+    badge.classList.toggle('is-changed', changed);
+    const nextText = `Live: ${liveStr}`;
+    if (badge.textContent !== nextText) badge.textContent = nextText;
+    badge.title = changed
+      ? `Live runtime value differs from default (${defStr})`
+      : 'Live runtime value matches default';
+  }
+
+  // Render/patch dynamic runtime variables (not declared in wf.variables)
+  const dynamicEntries = isLive
+    ? Object.entries(liveVars).filter(([k]) => !Object.prototype.hasOwnProperty.call(declaredVars, k))
+    : [];
+
+  let rtSec = els.varList.querySelector('#runtime-vars-section');
+  if (dynamicEntries.length === 0) {
+    if (rtSec) rtSec.remove();
+    return;
+  }
+
+  if (!rtSec) {
+    rtSec = document.createElement('div');
+    rtSec.id = 'runtime-vars-section';
+    rtSec.className = 'runtime-vars-section';
+    rtSec.innerHTML = '<div class="runtime-vars-title">Runtime Variables</div><div class="runtime-vars-rows"></div>';
+    els.varList.appendChild(rtSec);
+  }
+
+  const rowsWrap = rtSec.querySelector('.runtime-vars-rows');
+  if (!rowsWrap) return;
+  const keepKeys = new Set();
+  for (const [k, v] of dynamicEntries) {
+    keepKeys.add(k);
+    let row = rowsWrap.querySelector(`.runtime-var-row[data-rt-key="${cssEscape(k)}"]`);
+    const valStr = formatLiveVarDisplay(v);
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'runtime-var-row';
+      row.dataset.rtKey = k;
+      row.innerHTML = `<span class="runtime-var-key">${escapeHtml(k)}</span><span class="runtime-var-val"></span>`;
+      rowsWrap.appendChild(row);
+    }
+    const valEl = row.querySelector('.runtime-var-val');
+    if (valEl && valEl.textContent !== valStr) {
+      valEl.textContent = valStr;
+      valEl.title = `${k} = ${valStr}`;
+    }
+  }
+  for (const existing of rowsWrap.querySelectorAll('.runtime-var-row[data-rt-key]')) {
+    if (!keepKeys.has(existing.dataset.rtKey)) existing.remove();
   }
 }
 
@@ -4907,6 +5018,201 @@ async function toggleBreakpoint(nodeId) {
   }
 }
 
+let exprAcState = null;
+let exprAcEl = null;
+
+function ensureExprAcPopover() {
+  if (exprAcEl) return exprAcEl;
+  const el = document.createElement('div');
+  el.id = 'expr-ac-popover';
+  el.className = 'expr-ac-popover hidden';
+  el.setAttribute('role', 'listbox');
+  document.body.appendChild(el);
+  exprAcEl = el;
+  return el;
+}
+
+function closeExprAutocomplete() {
+  exprAcState = null;
+  if (exprAcEl) {
+    exprAcEl.classList.add('hidden');
+    exprAcEl.innerHTML = '';
+  }
+}
+
+function getPriorNodesForCompletion(currentNodeId) {
+  const wf = store.workflow;
+  if (!wf || !Array.isArray(wf.nodes)) return [];
+  const pins = (state.run && state.run.nodePins) || {};
+  const list = [];
+  for (const n of wf.nodes) {
+    if (!n || n.id === currentNodeId) continue;
+    const pin = pins[n.id] || state.testPins[n.id];
+    const outputs = pin && pin.outputs && typeof pin.outputs === 'object'
+      ? Object.keys(pin.outputs)
+      : [];
+    list.push({ id: n.id, label: n.label || n.type, type: n.type, outputs });
+  }
+  return list;
+}
+
+function applyExprAutocompleteSelection(index) {
+  if (!exprAcState || !exprAcState.items || index < 0 || index >= exprAcState.items.length) return;
+  const { input, replaceStart, replaceEnd, items } = exprAcState;
+  const chosen = items[index];
+  const val = input.value;
+  const nextVal = val.slice(0, replaceStart) + chosen.insertText + val.slice(replaceEnd);
+  const nextPos = replaceStart + chosen.insertText.length;
+  input.value = nextVal;
+  input.setSelectionRange(nextPos, nextPos);
+  closeExprAutocomplete();
+  input.dispatchEvent(new Event('input'));
+  input.focus();
+}
+
+function renderExprAutocompletePopover() {
+  if (!exprAcState || !exprAcState.items.length) {
+    closeExprAutocomplete();
+    return;
+  }
+  const pop = ensureExprAcPopover();
+  const { input, items, activeIndex } = exprAcState;
+  pop.innerHTML = '';
+  items.forEach((item, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `expr-ac-item${idx === activeIndex ? ' is-active' : ''}`;
+    btn.setAttribute('role', 'option');
+    btn.innerHTML = `<span class="expr-ac-label">${escapeHtml(item.label)}</span><span class="expr-ac-detail">${escapeHtml(item.detail || item.group || '')}</span>`;
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      applyExprAutocompleteSelection(idx);
+    });
+    pop.appendChild(btn);
+  });
+
+  const rect = input.getBoundingClientRect();
+  pop.classList.remove('hidden');
+  const popW = Math.min(380, Math.max(240, rect.width));
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  const top = spaceBelow >= 160 ? rect.bottom + 4 : Math.max(8, rect.top - 244);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+  pop.style.width = `${popW}px`;
+}
+
+function refreshExprAutocomplete(input, nodeId, isRawExpression, explicit = false) {
+  const wf = store.workflow;
+  const pos = input.selectionStart ?? input.value.length;
+  const isTemplate = !isRawExpression;
+  const comp = getExpressionCompletions(input.value, pos, {
+    variables: (wf && wf.variables) || {},
+    priorNodes: getPriorNodesForCompletion(nodeId),
+    catalog: state.expressionCatalog || [],
+    isTemplate,
+    explicit
+  });
+  if (!comp.active) {
+    closeExprAutocomplete();
+    return;
+  }
+  exprAcState = {
+    input,
+    nodeId,
+    isRawExpression,
+    replaceStart: comp.replaceStart,
+    replaceEnd: comp.replaceEnd,
+    items: comp.items,
+    activeIndex: 0
+  };
+  renderExprAutocompletePopover();
+}
+
+function attachExprAutocompleteAndPreview(input, { nodeId, isRawExpression, previewRow, previewPill, evalBtn }) {
+  let evalSeq = 0;
+  let blurTimer = null;
+
+  const runLiveEval = async () => {
+    if (!previewPill || !state.connected) return;
+    const raw = input.value;
+    const isTemplate = !isRawExpression;
+    if (!isRawExpression && !raw.includes('{{')) return;
+    const seq = ++evalSeq;
+    previewPill.className = 'expr-preview-pill';
+    previewPill.textContent = 'Evaluating...';
+    try {
+      const res = await rpc('expression.eval', {
+        expression: raw,
+        isTemplate,
+        workflow: store.workflow || undefined
+      });
+      if (seq !== evalSeq) return;
+      const formatted = formatEvalPreview(res);
+      previewPill.className = `expr-preview-pill ${formatted.ok ? 'is-ok' : 'is-error'}`;
+      previewPill.textContent = formatted.text;
+      previewPill.title = formatted.text;
+    } catch (err) {
+      if (seq !== evalSeq) return;
+      previewPill.className = 'expr-preview-pill is-error';
+      previewPill.textContent = `Error: ${err.message}`;
+      previewPill.title = err.message;
+    }
+  };
+
+  if (evalBtn) {
+    evalBtn.addEventListener('click', () => runLiveEval());
+  }
+
+  input.addEventListener('input', () => {
+    refreshExprAutocomplete(input, nodeId, isRawExpression, false);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      closeExprAutocomplete();
+      runLiveEval();
+      return;
+    }
+    if (e.ctrlKey && e.code === 'Space') {
+      e.preventDefault();
+      refreshExprAutocomplete(input, nodeId, isRawExpression, true);
+      return;
+    }
+    if (!exprAcState || exprAcState.input !== input) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      exprAcState.activeIndex = (exprAcState.activeIndex + 1) % exprAcState.items.length;
+      renderExprAutocompletePopover();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      exprAcState.activeIndex = (exprAcState.activeIndex - 1 + exprAcState.items.length) % exprAcState.items.length;
+      renderExprAutocompletePopover();
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      applyExprAutocompleteSelection(exprAcState.activeIndex);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeExprAutocomplete();
+    }
+  });
+
+  input.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (exprAcState && exprAcState.input === input) closeExprAutocomplete();
+    }, 120);
+    if (blurTimer) clearTimeout(blurTimer);
+    if (previewRow && !previewRow.classList.contains('hidden')) {
+      blurTimer = setTimeout(() => {
+        blurTimer = null;
+        runLiveEval();
+      }, 300);
+    }
+  });
+}
+
 function buildParameterFormControls(container, node, schema, { onAnyChange, showQuickVarChips = true, onRefreshForm = null, onOpenCompletion = null }) {
   const wfVars = Object.keys((store.workflow && store.workflow.variables) || {});
   const isGhost = !schema;
@@ -5050,6 +5356,10 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       const itemBadgeHtml = p.fieldType === 'itemPicker'
         ? `<div class="picker-value-badge hidden"></div>`
         : '';
+      const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
+      const previewRowHtml = supportsLiveExpr
+        ? `<div class="expr-preview-row${isExprMode ? '' : ' hidden'}"><button type="button" class="btn btn-xs btn-expr-eval" title="Evaluate against live game state (Ctrl+Enter)">Evaluate</button><span class="expr-preview-pill">Ctrl+Enter to preview</span></div>`
+        : '';
       const varChipsHtml = (showQuickVarChips && p.allowExpression && wfVars.length > 0)
         ? `<div class="quick-vars${isExprMode ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
         : '';
@@ -5058,6 +5368,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         <div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label>${modeToggle}</div>
         <div class="field-input-row"><input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />${actionBtnHtml}</div>
         ${itemBadgeHtml}
+        ${previewRowHtml}
         ${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}
         ${varChipsHtml}
       `;
@@ -5075,12 +5386,25 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         }
       };
       syncItemBadge(val);
+      const previewRowEl = group.querySelector('.expr-preview-row');
+      const previewPillEl = group.querySelector('.expr-preview-pill');
+      const evalBtnEl = group.querySelector('.btn-expr-eval');
       const syncExprUI = (rawStr) => {
         const exprNow = p.fieldType === 'expression' || String(rawStr).includes('{{');
         inp.classList.toggle('is-expression', exprNow);
         group.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === (exprNow ? 'expr' : 'fixed')));
         group.querySelector('.quick-vars')?.classList.toggle('hidden', !exprNow);
+        if (previewRowEl) previewRowEl.classList.toggle('hidden', !exprNow);
       };
+      if (supportsLiveExpr) {
+        attachExprAutocompleteAndPreview(inp, {
+          nodeId: node.id,
+          isRawExpression: p.fieldType === 'expression',
+          previewRow: previewRowEl,
+          previewPill: previewPillEl,
+          evalBtn: evalBtnEl
+        });
+      }
       inp.addEventListener('focus', () => { state.activeInputEl = { input: inp, nodeId: node.id, key: p.key, fieldType: p.fieldType }; });
       inp.addEventListener('input', (e) => {
         store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
@@ -5921,6 +6245,7 @@ function applyRunStateIncremental() {
     }
     if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(singleId);
   }
+  patchVariablesLiveWatch();
 }
 
 function buildSeededNodeOutputs() {
@@ -7992,6 +8317,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    closeExprAutocomplete();
     closeContextMenu();
     closeAlignMenu();
     els.wfMenu.classList.add('hidden');

@@ -2073,6 +2073,317 @@ export function formatRelativeTime(isoOrDate, nowMs = Date.now()) {
   return `${diffDays}d ago`;
 }
 
+const FALLBACK_EXPR_CATALOG = [
+  { id: 'character.gil', group: 'Character', kind: 'property', signature: 'character.gil', returnType: 'int', description: 'Player Gil balance', legacyAlias: 'gil' },
+  { id: 'character.isLoggedIn', group: 'Character', kind: 'property', signature: 'character.isLoggedIn', returnType: 'bool', description: 'Logged into a character', legacyAlias: 'isLoggedIn' },
+  { id: 'character.isDead', group: 'Character', kind: 'property', signature: 'character.isDead', returnType: 'bool', description: 'True while KO', legacyAlias: 'isDead' },
+  { id: 'character.isInCombat', group: 'Character', kind: 'property', signature: 'character.isInCombat', returnType: 'bool', description: 'True in combat', legacyAlias: 'isInCombat' },
+  { id: 'character.isOccupied', group: 'Character', kind: 'property', signature: 'character.isOccupied', returnType: 'bool', description: 'True while occupied', legacyAlias: 'isOccupied' },
+  { id: 'character.isInCutscene', group: 'Character', kind: 'property', signature: 'character.isInCutscene', returnType: 'bool', description: 'True in cutscene' },
+  { id: 'world.territoryId', group: 'World', kind: 'property', signature: 'world.territoryId', returnType: 'int', description: 'Current zone territory ID', legacyAlias: 'territoryId' },
+  { id: 'world.isBoundByDuty', group: 'World', kind: 'property', signature: 'world.isBoundByDuty', returnType: 'bool', description: 'True inside an instanced duty' },
+  { id: 'target.hasTarget', group: 'Target', kind: 'property', signature: 'target.hasTarget', returnType: 'bool', description: 'True when a target is selected' },
+  { id: 'target.dataId', group: 'Target', kind: 'property', signature: 'target.dataId', returnType: 'int', description: 'Target BaseId / DataId', legacyAlias: 'targetDataId' },
+  { id: 'inventory.freeSlots', group: 'Inventory', kind: 'property', signature: 'inventory.freeSlots', returnType: 'int', description: 'Empty bag slots', legacyAlias: 'freeInventorySlots' },
+  { id: 'inventory.count', group: 'Inventory', kind: 'function', signature: 'inventory.count(itemId, hqOnly)', returnType: 'int', description: 'Count matching item in bags', legacyAlias: 'itemCount' },
+  { id: 'inventory.hq', group: 'Inventory', kind: 'function', signature: 'inventory.hq(itemId)', returnType: 'int', description: 'Count HQ item in bags' },
+  { id: 'inventory.has', group: 'Inventory', kind: 'function', signature: 'inventory.has(itemId, minQty, hqOnly)', returnType: 'bool', description: 'True if at least minQty in bags' },
+  { id: 'leves.allowances', group: 'Leves', kind: 'property', signature: 'leves.allowances', returnType: 'int', description: 'Remaining leve allowances', legacyAlias: 'leveAllowances' },
+  { id: 'leves.accepted', group: 'Leves', kind: 'property', signature: 'leves.accepted', returnType: 'int', description: 'Active accepted levequests', legacyAlias: 'acceptedLeves' },
+  { id: 'ui.isAddonReady', group: 'UI', kind: 'function', signature: 'ui.isAddonReady("Talk")', returnType: 'bool', description: 'True when addon is open & ready', legacyAlias: 'addonReady' },
+  { id: 'ui.isDutyPopped', group: 'UI', kind: 'property', signature: 'ui.isDutyPopped', returnType: 'bool', description: 'True when Duty Finder pop is visible' },
+  { id: 'crafting.isCrafting', group: 'Crafting', kind: 'property', signature: 'crafting.isCrafting', returnType: 'bool', description: 'True while crafting' },
+  { id: 'len', group: 'Utilities', kind: 'function', signature: 'len(value)', returnType: 'int', description: 'Length of string, array, or object' },
+  { id: 'min', group: 'Utilities', kind: 'function', signature: 'min(a, b)', returnType: 'number', description: 'Minimum of numbers' },
+  { id: 'max', group: 'Utilities', kind: 'function', signature: 'max(a, b)', returnType: 'number', description: 'Maximum of numbers' },
+  { id: 'coalesce', group: 'Utilities', kind: 'function', signature: 'coalesce(a, b)', returnType: 'any', description: 'First non-null value' },
+  { id: 'jsonParse', group: 'Utilities', kind: 'function', signature: 'jsonParse(text)', returnType: 'json', description: 'Parse JSON string' }
+];
+
+const BEFORE_ROOT_FIELDS = [
+  { key: 'leveAllowances', type: 'int', detail: 'Leve allowances before node action' },
+  { key: 'acceptedLeves', type: 'int', detail: 'Accepted leves before node action' },
+  { key: 'gil', type: 'int', detail: 'Gil balance before node action' },
+  { key: 'territoryId', type: 'int', detail: 'Territory ID before node action' },
+  { key: 'isOccupied', type: 'bool', detail: 'Occupied state before node action' },
+  { key: 'targetDataId', type: 'int', detail: 'Target DataId before node action' },
+  { key: 'visibleAddons', type: 'json', detail: 'Open addons array before node action' }
+];
+
+const EXPR_NAMESPACE_ROOTS = [
+  { insertText: 'vars.', detail: 'Workflow variables', group: 'Workflow' },
+  { insertText: 'nodes.', detail: 'Prior node outputs by ID', group: 'Workflow' },
+  { insertText: '$prev.', detail: 'Previous node output object', group: 'Workflow' },
+  { insertText: '$json.', detail: 'Alias for previous node output', group: 'Workflow' },
+  { insertText: '$before.', detail: 'Pre-action GameState baseline', group: 'Workflow' },
+  { insertText: '$item', detail: 'Current core.forEach item', group: 'Workflow' },
+  { insertText: '$index', detail: 'Current core.forEach index', group: 'Workflow' },
+  { insertText: 'character.', detail: 'Character snapshot properties', group: 'Character' },
+  { insertText: 'world.', detail: 'World / zone / duty properties', group: 'World' },
+  { insertText: 'target.', detail: 'Current target properties', group: 'Target' },
+  { insertText: 'inventory.', detail: 'Bag slots and item count helpers', group: 'Inventory' },
+  { insertText: 'leves.', detail: 'Levequest allowances & counts', group: 'Leves' },
+  { insertText: 'ui.', detail: 'Open UI addon helpers', group: 'UI' },
+  { insertText: 'crafting.', detail: 'Crafting state properties', group: 'Crafting' },
+  { insertText: 'ext.', detail: 'Extension-registered symbols', group: 'Extensions' }
+];
+
+/**
+ * Pure zero-DOM autocomplete engine for raw Expression inputs and `{{ ... }}` template fields.
+ */
+export function getExpressionCompletions(text, cursorPos, options = {}) {
+  const src = String(text ?? '');
+  const pos = Math.max(0, Math.min(src.length, Number.isFinite(cursorPos) ? Math.trunc(cursorPos) : src.length));
+  const isTemplate = Boolean(options.isTemplate);
+  const explicit = Boolean(options.explicit);
+  const before = src.slice(0, pos);
+
+  let exprOrigin = 0;
+  let insideTemplate = false;
+  if (isTemplate) {
+    const lastOpen = before.lastIndexOf('{{');
+    if (lastOpen < 0 || before.indexOf('}}', lastOpen + 2) !== -1) {
+      return { active: false, replaceStart: pos, replaceEnd: pos, token: '', items: [] };
+    }
+    exprOrigin = lastOpen + 2;
+    insideTemplate = true;
+  }
+
+  const exprSlice = before.slice(exprOrigin);
+  const match = exprSlice.match(/[\$A-Za-z_][A-Za-z0-9_.]*$/);
+  const token = match ? match[0] : '';
+  const replaceStart = pos - token.length;
+  const replaceEnd = pos;
+
+  if (!insideTemplate && !explicit && token.length === 0) {
+    return { active: false, replaceStart, replaceEnd, token, items: [] };
+  }
+
+  const varsInput = options.variables || {};
+  const varEntries = Array.isArray(varsInput)
+    ? varsInput.map((k) => [String(k), { type: 'any', default: '' }])
+    : Object.entries(varsInput);
+  const priorNodes = Array.isArray(options.priorNodes) ? options.priorNodes : [];
+  const catalog = Array.isArray(options.catalog) && options.catalog.length > 0
+    ? options.catalog
+    : FALLBACK_EXPR_CATALOG;
+
+  const tokenLower = token.toLowerCase();
+  const candidates = [];
+  const seen = new Set();
+  const pushItem = (item) => {
+    if (!item || !item.insertText || seen.has(item.insertText)) return;
+    seen.add(item.insertText);
+    candidates.push(item);
+  };
+
+  if (tokenLower.startsWith('vars.') || tokenLower.startsWith('$vars.')) {
+    const prefixRoot = token.startsWith('$') ? '$vars.' : 'vars.';
+    const memberQ = tokenLower.slice(prefixRoot.length);
+    for (const [k, def] of varEntries) {
+      if (!memberQ || k.toLowerCase().includes(memberQ)) {
+        const typeStr = (def && def.type) || 'any';
+        const label = (def && def.label) ? `${def.label} (${typeStr})` : typeStr;
+        pushItem({
+          label: `${prefixRoot}${k}`,
+          insertText: `${prefixRoot}${k}`,
+          kind: 'variable',
+          detail: label,
+          group: 'Variables',
+          rank: k.toLowerCase().startsWith(memberQ) ? 0 : 1
+        });
+      }
+    }
+  } else if (tokenLower.startsWith('nodes.') || tokenLower.startsWith('$nodes.')) {
+    const prefixRoot = token.startsWith('$') ? '$nodes.' : 'nodes.';
+    const rest = token.slice(prefixRoot.length);
+    const dotIdx = rest.indexOf('.');
+    if (dotIdx < 0) {
+      const idQ = rest.toLowerCase();
+      for (const n of priorNodes) {
+        if (!n || !n.id) continue;
+        const nid = String(n.id);
+        const nLabel = String(n.label || n.type || '');
+        if (!idQ || nid.toLowerCase().includes(idQ) || nLabel.toLowerCase().includes(idQ)) {
+          pushItem({
+            label: `${prefixRoot}${nid}`,
+            insertText: `${prefixRoot}${nid}.`,
+            kind: 'node',
+            detail: nLabel || 'node',
+            group: 'Nodes',
+            rank: nid.toLowerCase().startsWith(idQ) ? 0 : 1
+          });
+        }
+      }
+    } else {
+      const targetNodeId = rest.slice(0, dotIdx);
+      const keyQ = rest.slice(dotIdx + 1).toLowerCase();
+      const targetNode = priorNodes.find((n) => n && String(n.id) === targetNodeId);
+      const outputs = targetNode && Array.isArray(targetNode.outputs) ? targetNode.outputs : [];
+      for (const outKey of outputs) {
+        const keyStr = String(outKey);
+        if (!keyQ || keyStr.toLowerCase().includes(keyQ)) {
+          pushItem({
+            label: `${prefixRoot}${targetNodeId}.${keyStr}`,
+            insertText: `${prefixRoot}${targetNodeId}.${keyStr}`,
+            kind: 'output',
+            detail: `Output of ${targetNode.label || targetNodeId}`,
+            group: 'Node Outputs',
+            rank: keyStr.toLowerCase().startsWith(keyQ) ? 0 : 1
+          });
+        }
+      }
+    }
+  } else if (tokenLower.startsWith('$before.')) {
+    const memberQ = tokenLower.slice('$before.'.length);
+    for (const f of BEFORE_ROOT_FIELDS) {
+      if (!memberQ || f.key.toLowerCase().includes(memberQ)) {
+        pushItem({
+          label: `$before.${f.key}`,
+          insertText: `$before.${f.key}`,
+          kind: 'property',
+          detail: `${f.type} · ${f.detail}`,
+          group: 'Baseline',
+          rank: f.key.toLowerCase().startsWith(memberQ) ? 0 : 1
+        });
+      }
+    }
+  } else if (tokenLower.startsWith('$prev.') || tokenLower.startsWith('$json.')) {
+    const prefixRoot = tokenLower.startsWith('$prev.') ? '$prev.' : '$json.';
+    const memberQ = tokenLower.slice(prefixRoot.length);
+    const lastPrior = priorNodes.length > 0 ? priorNodes[priorNodes.length - 1] : null;
+    const outputs = lastPrior && Array.isArray(lastPrior.outputs) ? lastPrior.outputs : [];
+    for (const outKey of outputs) {
+      const keyStr = String(outKey);
+      if (!keyQMatches(keyStr, memberQ)) continue;
+      pushItem({
+        label: `${prefixRoot}${keyStr}`,
+        insertText: `${prefixRoot}${keyStr}`,
+        kind: 'output',
+        detail: `From ${lastPrior.label || lastPrior.id}`,
+        group: 'Previous Output',
+        rank: keyStr.toLowerCase().startsWith(memberQ) ? 0 : 1
+      });
+    }
+  } else if (token.includes('.')) {
+    const dotIdx = token.indexOf('.');
+    const nsPrefix = tokenLower.slice(0, dotIdx + 1);
+    const memberQ = tokenLower.slice(dotIdx + 1);
+    for (const sym of catalog) {
+      if (!sym || !sym.id) continue;
+      const idLower = String(sym.id).toLowerCase();
+      if (!idLower.startsWith(nsPrefix)) continue;
+      const member = idLower.slice(nsPrefix.length);
+      if (!memberQ || member.includes(memberQ)) {
+        const isFn = String(sym.kind || '').toLowerCase() === 'function';
+        pushItem({
+          label: sym.signature || sym.id,
+          insertText: isFn ? (sym.signature || sym.id) : sym.id,
+          kind: isFn ? 'function' : 'property',
+          detail: `${sym.returnType || 'any'} · ${sym.description || ''}`.trim(),
+          group: sym.group || 'Expression',
+          rank: member.startsWith(memberQ) ? 0 : 1
+        });
+      }
+    }
+  } else {
+    for (const r of EXPR_NAMESPACE_ROOTS) {
+      if (!tokenLower || r.insertText.toLowerCase().includes(tokenLower)) {
+        pushItem({
+          label: r.insertText,
+          insertText: r.insertText,
+          kind: 'namespace',
+          detail: r.detail,
+          group: r.group,
+          rank: r.insertText.toLowerCase().startsWith(tokenLower) ? 0 : 2
+        });
+      }
+    }
+
+    for (const [k, def] of varEntries) {
+      const full = `vars.${k}`;
+      if (!tokenLower || k.toLowerCase().includes(tokenLower) || full.toLowerCase().includes(tokenLower)) {
+        pushItem({
+          label: full,
+          insertText: full,
+          kind: 'variable',
+          detail: (def && def.type) || 'any',
+          group: 'Variables',
+          rank: k.toLowerCase().startsWith(tokenLower) ? 0 : 2
+        });
+      }
+    }
+
+    for (const sym of catalog) {
+      if (!sym || !sym.id) continue;
+      const idStr = String(sym.id);
+      const sigStr = String(sym.signature || idStr);
+      const aliasStr = sym.legacyAlias ? String(sym.legacyAlias) : '';
+      const idLow = idStr.toLowerCase();
+      const aliasLow = aliasStr.toLowerCase();
+      if (!tokenLower || idLow.includes(tokenLower) || aliasLow.includes(tokenLower)) {
+        const isFn = String(sym.kind || '').toLowerCase() === 'function';
+        const starts = idLow.startsWith(tokenLower) || (aliasLow && aliasLow.startsWith(tokenLower));
+        pushItem({
+          label: sigStr,
+          insertText: isFn ? sigStr : idStr,
+          kind: isFn ? 'function' : 'property',
+          detail: `${sym.returnType || 'any'} · ${sym.description || ''}`.trim(),
+          group: sym.group || 'Expression',
+          rank: starts ? 1 : 3
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => (a.rank - b.rank) || a.label.localeCompare(b.label));
+  const items = candidates.slice(0, 25).map(({ rank, ...rest }) => rest);
+
+  return {
+    active: items.length > 0,
+    replaceStart,
+    replaceEnd,
+    token,
+    items
+  };
+}
+
+function keyQMatches(keyStr, memberQ) {
+  return !memberQ || keyStr.toLowerCase().includes(memberQ);
+}
+
+/**
+ * Format an `expression.eval` RPC response into a compact inline preview string.
+ */
+export function formatEvalPreview(result) {
+  if (!result || typeof result !== 'object') {
+    return { ok: false, text: 'Error: Empty response' };
+  }
+  if (!result.ok) {
+    return { ok: false, text: `Error: ${result.error || 'Evaluation failed'}` };
+  }
+  if (typeof result.rendered === 'string') {
+    return { ok: true, text: `-> "${result.rendered}" (template)` };
+  }
+  const typeTag = result.valueType || typeof result.value;
+  let formatted;
+  if (result.value === null || result.value === undefined) {
+    formatted = 'null';
+  } else if (typeof result.value === 'string') {
+    formatted = `"${result.value}"`;
+  } else if (typeof result.value === 'object') {
+    try {
+      const s = JSON.stringify(result.value);
+      formatted = s.length > 64 ? `${s.slice(0, 61)}...` : s;
+    } catch {
+      formatted = String(result.value);
+    }
+  } else {
+    formatted = String(result.value);
+  }
+  return { ok: true, text: `-> ${formatted} (${typeTag})` };
+}
+
 export class GraphStore {
   constructor(initialOrOptions = {}, maybeOptions = {}) {
     const hasInitialWorkflow =
