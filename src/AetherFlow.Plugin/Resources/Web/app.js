@@ -6,11 +6,14 @@ import {
   MAX_WATCHED_ITEMS,
   computeBackEdgeIds,
   computeEdgeGeometry,
+  computeExecutionStats,
   computeMarqueeRect,
   computeSelectionBounds,
   computeTidyLayout,
   computeTidySelectionLayout,
+  filterAndSortExecutions,
   filterAndSortWorkflows,
+  formatDurationMs,
   formatRelativeTime,
   getLowSettleHint,
   hitTestMarquee,
@@ -86,7 +89,7 @@ const state = {
   reconnectDelayMs: BACKOFF_MIN_MS,
   reconnectTimer: null,
 
-  activeView: 'dashboard', // 'dashboard' | 'nodes' | 'editor'
+  activeView: 'dashboard', // 'dashboard' | 'executions' | 'nodes' | 'editor'
   activeWorkflowId: null,
   schemas: [],
   schemaById: new Map(),
@@ -116,6 +119,19 @@ const state = {
 
   run: null,
   history: [],
+  historyTotalCount: 0,
+  historyMaxRecords: 200,
+  historyPersistEnabled: true,
+  historyDetailsById: new Map(),
+  historyLoadingIds: new Set(),
+  historyErrorById: new Map(),
+  execSearch: '',
+  execStatusFilter: 'all',
+  execWorkflowFilter: '',
+  execPageLimit: 50,
+  expandedRunIds: new Set(),
+  execDetailTabByRun: new Map(),
+  execLogFilterByRun: new Map(),
   game: null,
   logs: [],
   validation: null,
@@ -172,14 +188,30 @@ const $ = (id) => document.getElementById(id);
 const els = {
   viewDashboard: $('view-dashboard'),
   dashPaneWorkflows: $('dash-pane-workflows'),
+  dashPaneExecutions: $('dash-pane-executions'),
   dashPaneNodes: $('dash-pane-nodes'),
   viewEditor: $('view-editor'),
   navDashWorkflows: $('nav-dash-workflows'),
+  navDashExecutions: $('nav-dash-executions'),
   navDashNodes: $('nav-dash-nodes'),
   navDashEditor: $('nav-dash-editor'),
   navDashSettings: $('nav-dash-settings'),
   navWfCount: $('nav-wf-count'),
+  navExecCount: $('nav-exec-count'),
   navNodesCount: $('nav-nodes-count'),
+  execBtnRefresh: $('exec-btn-refresh'),
+  execBtnClear: $('exec-btn-clear'),
+  execStatStrip: $('exec-stat-strip'),
+  execStatTotal: $('exec-stat-total'),
+  execStatCompleted: $('exec-stat-completed'),
+  execStatFaulted: $('exec-stat-faulted'),
+  execStatAborted: $('exec-stat-aborted'),
+  execSearch: $('exec-search'),
+  execWfFilter: $('exec-wf-filter'),
+  execRetentionPill: $('exec-retention-pill'),
+  execList: $('exec-list'),
+  execLoadMoreWrap: $('exec-load-more-wrap'),
+  execBtnLoadMore: $('exec-btn-load-more'),
   nodesTotalPill: $('nodes-total-pill'),
   nodesSearch: $('nodes-search'),
   nodesCatPills: $('nodes-cat-pills'),
@@ -621,7 +653,12 @@ function connect() {
         for (const entry of logs) appendLogEntry(entry);
       }
       state.history = Array.isArray(history) ? history : [];
+      state.historyTotalCount = state.history.length;
+      state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
+      state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
+      updateExecutionBadge();
       renderHistoryPane();
+      refreshExecutionHistory().catch(() => {});
 
       await refreshWorkflowList();
       if (state.activeView === 'editor') {
@@ -662,10 +699,7 @@ function connect() {
       applyRunStateIncremental();
       const st = String((state.run && state.run.status) || '').toLowerCase();
       if (st === 'completed' || st === 'faulted' || st === 'aborted') {
-        rpc('run.history').then((h) => {
-          state.history = Array.isArray(h) ? h : [];
-          renderHistoryPane();
-        }).catch(() => {});
+        refreshExecutionHistory().catch(() => {});
       }
     } else if (msg.event === 'run.log') {
       appendLogEntry(msg.payload);
@@ -689,8 +723,13 @@ function connect() {
       addLocalLog('INFO', `Expression catalog updated (${state.expressionCatalog.length} symbols).`);
     } else if (msg.event === 'workflow.changed') {
       handleRemoteWorkflowChanged(msg.payload);
+    } else if (msg.event === 'history.changed') {
+      handleRemoteHistoryChanged(msg.payload);
     } else if (msg.event === 'settings.changed') {
       applyServerSettings(msg.payload);
+      state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
+      state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
+      if (state.activeView === 'executions') renderExecutionsView();
     }
   };
 
@@ -857,14 +896,145 @@ function renderLogs() {
   }
 }
 
+function updateExecutionBadge() {
+  if (els.navExecCount) {
+    els.navExecCount.textContent = String(state.historyTotalCount || state.history.length || 0);
+  }
+}
+
+async function refreshExecutionHistory() {
+  if (!state.connected) return;
+  try {
+    const res = await rpc('history.list', { limit: 1000, offset: 0 });
+    if (res && Array.isArray(res.items)) {
+      state.history = res.items;
+      state.historyTotalCount = Number.isFinite(res.totalCount) ? res.totalCount : res.items.length;
+      if (Number.isFinite(res.maxRecords)) state.historyMaxRecords = res.maxRecords;
+      if (typeof res.persistEnabled === 'boolean') state.historyPersistEnabled = res.persistEnabled;
+    } else if (Array.isArray(res)) {
+      state.history = res;
+      state.historyTotalCount = res.length;
+    }
+    updateExecutionBadge();
+    renderHistoryPane();
+    if (state.activeView === 'executions') renderExecutionsView();
+  } catch (err) {
+    addLocalLog('WARN', `Failed to load execution history: ${err.message}`);
+  }
+}
+
+function handleRemoteHistoryChanged(evt) {
+  if (evt && typeof evt.totalCount === 'number') {
+    state.historyTotalCount = evt.totalCount;
+    updateExecutionBadge();
+  }
+  if (evt && evt.kind === 'deleted' && evt.runId) {
+    state.historyDetailsById.delete(evt.runId);
+    state.expandedRunIds.delete(evt.runId);
+  } else if (evt && (evt.kind === 'cleared' || evt.kind === 'pruned')) {
+    state.historyDetailsById.clear();
+    if (evt.kind === 'cleared') state.expandedRunIds.clear();
+  }
+  refreshExecutionHistory().catch(() => {});
+}
+
+async function loadExecutionDetail(runId) {
+  if (!runId || state.historyDetailsById.has(runId) || state.historyLoadingIds.has(runId)) return;
+  state.historyLoadingIds.add(runId);
+  state.historyErrorById.delete(runId);
+  if (state.activeView === 'executions') renderExecutionsView();
+  try {
+    const detail = await rpc('history.get', { runId });
+    state.historyDetailsById.set(runId, detail);
+  } catch (err) {
+    state.historyErrorById.set(runId, err.message || 'Record expired');
+    refreshExecutionHistory().catch(() => {});
+  } finally {
+    state.historyLoadingIds.delete(runId);
+    if (state.activeView === 'executions') renderExecutionsView();
+  }
+}
+
+async function deleteExecutionRecord(runId) {
+  try {
+    await rpc('history.delete', { runId });
+    state.historyDetailsById.delete(runId);
+    state.historyErrorById.delete(runId);
+    state.expandedRunIds.delete(runId);
+    await refreshExecutionHistory();
+    showToast(`Deleted execution ${runId}`);
+  } catch (err) {
+    showToast(`Delete failed: ${err.message}`);
+  }
+}
+
+async function exportExecutionJson(runId) {
+  try {
+    const res = await rpc('history.export', { runId });
+    const json = (res && res.json) || '';
+    if (!json) {
+      showToast('Execution record expired or unavailable.');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `execution-${runId}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported execution-${runId}.json`);
+  } catch (err) {
+    showToast(`Export failed: ${err.message}`);
+  }
+}
+
+function requestClearHistory(workflowId = '') {
+  const wfFilter = String(workflowId || '').trim();
+  const scopeLabel = wfFilter ? `all stored runs for "${wfFilter}"` : 'all stored execution history records';
+  openDialog({
+    title: 'Clear Execution History',
+    confirmLabel: 'Clear History',
+    danger: true,
+    requireCtrl: true,
+    contentHtml: `<div class="field-group"><p style="margin:0;font-size:12.5px;line-height:1.5;color:var(--text-secondary);">Permanently delete <strong>${escapeHtml(scopeLabel)}</strong> from disk? Hold <strong>Ctrl</strong> and click Clear History to confirm.</p></div>`,
+    onSubmit: async () => {
+      const payload = wfFilter ? { workflowId: wfFilter } : {};
+      const res = await rpc('history.clear', payload);
+      state.historyDetailsById.clear();
+      state.historyErrorById.clear();
+      state.expandedRunIds.clear();
+      await refreshExecutionHistory();
+      showToast(`Cleared ${(res && res.deletedCount) || 0} execution record(s)`);
+    }
+  });
+}
+
 function renderHistoryPane() {
   els.consoleHistoryPane.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'console-history-head';
+  head.innerHTML = `
+    <span class="mono" style="font-size:11px;color:var(--muted);">${state.history.length} recent run(s)</span>
+    <button type="button" class="btn btn-ghost btn-xs btn-view-full-history">View Full History &rarr;</button>
+  `;
+  head.querySelector('.btn-view-full-history').addEventListener('click', () => {
+    state.execWorkflowFilter = (store.workflow && store.workflow.id) || '';
+    state.execPageLimit = 50;
+    showView('executions');
+  });
+  els.consoleHistoryPane.appendChild(head);
+
   if (!state.history || state.history.length === 0) {
-    els.consoleHistoryPane.innerHTML = '<div class="empty-note">No completed runs recorded yet.</div>';
+    const empty = document.createElement('div');
+    empty.className = 'empty-note';
+    empty.textContent = 'No completed runs recorded yet.';
+    els.consoleHistoryPane.appendChild(empty);
     return;
   }
-  for (let i = state.history.length - 1; i >= 0; i--) {
-    const run = state.history[i];
+
+  const ordered = filterAndSortExecutions(state.history);
+  for (const run of ordered.slice(0, 30)) {
     const st = String(run.status || '').toUpperCase();
     const tone = st === 'COMPLETED' ? 'INFO' : (st === 'ABORTED' ? 'WARN' : 'ERROR');
     const time = run.startedAtUtc ? new Date(run.startedAtUtc).toTimeString().slice(0, 8) : '--:--:--';
@@ -875,10 +1045,312 @@ function renderHistoryPane() {
         <span class="log-level">${escapeHtml(st)} · ${escapeHtml(run.workflowName || run.workflowId || '')}</span>
         <span class="log-time">${escapeHtml(time)}</span>
       </div>
-      <div class="log-msg">Run ${escapeHtml(run.runId || '')} · ${run.stepsExecuted || 0} steps · ${Math.round(run.durationMs || 0)}ms${run.statusReason ? ` — ${escapeHtml(run.statusReason)}` : ''}</div>
+      <div class="log-msg">Run ${escapeHtml(run.runId || '')} · ${run.stepsExecuted || 0} steps · ${escapeHtml(formatDurationMs(run.durationMs))}${run.statusReason ? ` — ${escapeHtml(run.statusReason)}` : ''}</div>
     `;
     els.consoleHistoryPane.appendChild(row);
   }
+}
+
+function renderExecutionsView() {
+  const runs = Array.isArray(state.history) ? state.history : [];
+  updateExecutionBadge();
+
+  const stats = computeExecutionStats(runs);
+  els.execStatTotal.textContent = String(stats.total);
+  els.execStatCompleted.textContent = String(stats.completed);
+  els.execStatFaulted.textContent = String(stats.faulted);
+  els.execStatAborted.textContent = String(stats.aborted);
+
+  document.querySelectorAll('[data-exec-stat]').forEach((b) => b.classList.toggle('active', b.dataset.execStat === state.execStatusFilter));
+  document.querySelectorAll('[data-exec-filter]').forEach((b) => b.classList.toggle('active', b.dataset.execFilter === state.execStatusFilter));
+
+  const persistTag = state.historyPersistEnabled ? 'stored' : 'in-memory';
+  els.execRetentionPill.textContent = `${state.historyTotalCount} / ${state.historyMaxRecords} ${persistTag}`;
+
+  // Populate workflow dropdown including deleted workflow IDs found in history
+  const knownWfIds = new Set((state.workflows || []).map((w) => w.id));
+  const wfLabels = new Map();
+  for (const w of state.workflows || []) wfLabels.set(w.id, w.name || w.id);
+  for (const r of runs) {
+    if (r && r.workflowId && !wfLabels.has(r.workflowId)) {
+      wfLabels.set(r.workflowId, `${r.workflowName || r.workflowId} (deleted)`);
+    }
+  }
+  const prevWf = state.execWorkflowFilter;
+  els.execWfFilter.innerHTML = '<option value="">All Workflows</option>';
+  for (const [id, label] of Array.from(wfLabels.entries()).sort((a, b) => a[1].localeCompare(b[1]))) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = label;
+    if (id === prevWf) opt.selected = true;
+    els.execWfFilter.appendChild(opt);
+  }
+  if (prevWf && !wfLabels.has(prevWf)) {
+    const opt = document.createElement('option');
+    opt.value = prevWf;
+    opt.textContent = `${prevWf} (deleted)`;
+    opt.selected = true;
+    els.execWfFilter.appendChild(opt);
+  }
+
+  const filtered = filterAndSortExecutions(runs, {
+    search: state.execSearch,
+    status: state.execStatusFilter,
+    workflowId: state.execWorkflowFilter
+  });
+
+  els.execList.innerHTML = '';
+  if (filtered.length === 0) {
+    els.execList.innerHTML = `<div class="empty-note">${runs.length === 0 ? 'No workflow executions recorded yet. Run a workflow to inspect traces and logs here.' : 'No executions match the current filters.'}</div>`;
+    els.execLoadMoreWrap.classList.add('hidden');
+    return;
+  }
+
+  const visible = filtered.slice(0, state.execPageLimit);
+  for (const run of visible) {
+    const st = String(run.status || 'completed').toLowerCase();
+    const isExpanded = state.expandedRunIds.has(run.runId);
+    const wfExists = knownWfIds.has(run.workflowId);
+    const triggerLabel = formatTriggerSource(run.triggerSource, run.triggerId);
+    const startedTitle = run.startedAtUtc ? new Date(run.startedAtUtc).toLocaleString() : '';
+    const relTime = run.startedAtUtc ? formatRelativeTime(run.startedAtUtc) : '';
+    const errText = run.errorCode ? `${run.errorCode}${run.failedNodeId ? ` @ ${run.failedNodeId}` : ''}` : '';
+
+    const card = document.createElement('div');
+    card.className = `exec-card${isExpanded ? ' is-expanded' : ''}`;
+    card.dataset.runId = run.runId;
+
+    const row = document.createElement('div');
+    row.className = 'exec-row';
+    row.innerHTML = `
+      <div class="exec-row-main">
+        <span class="exec-status-pill is-${escapeHtml(st)}">${escapeHtml(st)}</span>
+        <div class="exec-title-block">
+          <div class="exec-title-line">
+            <span class="exec-wf-name">${escapeHtml(run.workflowName || run.workflowId)}</span>
+            <span class="exec-wf-id">${escapeHtml(run.workflowId)}${wfExists ? '' : ' (deleted)'}</span>
+            <span class="exec-trigger-pill">${escapeHtml(triggerLabel)}</span>
+            ${errText ? `<span class="exec-error-pill" title="${escapeHtml(run.statusReason || errText)}">${escapeHtml(errText)}</span>` : ''}
+          </div>
+          <div class="exec-meta-line">
+            <span class="mono">Run ${escapeHtml(run.runId)}</span>
+            <span class="tabular">${escapeHtml(formatDurationMs(run.durationMs))}</span>
+            <span class="tabular">${run.stepsExecuted || 0} steps${run.nodeCount ? ` · ${run.nodeCount} nodes` : ''}</span>
+            <span title="${escapeHtml(startedTitle)}">${escapeHtml(relTime)}${startedTitle ? ` (${escapeHtml(startedTitle)})` : ''}</span>
+          </div>
+        </div>
+      </div>
+      <div class="exec-row-actions">
+        <button type="button" class="btn btn-xs btn-exec-open" ${wfExists ? '' : 'disabled title="Workflow was deleted"'}>Open Workflow</button>
+        <button type="button" class="btn btn-ghost btn-xs btn-exec-del" title="Delete this execution record">Delete</button>
+      </div>
+    `;
+
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      if (state.expandedRunIds.has(run.runId)) {
+        state.expandedRunIds.delete(run.runId);
+        renderExecutionsView();
+      } else {
+        state.expandedRunIds.add(run.runId);
+        renderExecutionsView();
+        loadExecutionDetail(run.runId);
+      }
+    });
+
+    row.querySelector('.btn-exec-open').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (wfExists) showView('editor', run.workflowId);
+    });
+    row.querySelector('.btn-exec-del').addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteExecutionRecord(run.runId);
+    });
+
+    card.appendChild(row);
+
+    if (isExpanded) {
+      card.appendChild(buildExecutionDetailPanel(run, wfExists));
+    }
+
+    els.execList.appendChild(card);
+  }
+
+  if (filtered.length > state.execPageLimit) {
+    els.execLoadMoreWrap.classList.remove('hidden');
+    els.execBtnLoadMore.textContent = `Load More (${filtered.length - state.execPageLimit} remaining)`;
+  } else {
+    els.execLoadMoreWrap.classList.add('hidden');
+  }
+}
+
+function formatTriggerSource(source, triggerId) {
+  const s = String(source || 'manual').trim().toLowerCase();
+  if (!s || s === 'manual') return 'Manual';
+  if (s === 'command') return 'Command';
+  if (s.startsWith('trigger:')) return triggerId ? `${s.slice(8)} (${triggerId})` : `Trigger: ${s.slice(8)}`;
+  return source;
+}
+
+function buildExecutionDetailPanel(run, wfExists) {
+  const panel = document.createElement('div');
+  panel.className = 'exec-detail';
+
+  if (state.historyLoadingIds.has(run.runId)) {
+    panel.innerHTML = '<div class="empty-note">Loading execution trace and logs...</div>';
+    return panel;
+  }
+
+  const errMsg = state.historyErrorById.get(run.runId);
+  if (errMsg) {
+    panel.innerHTML = `<div class="low-settle-hint"><strong>Record expired or unavailable:</strong> ${escapeHtml(errMsg)}</div>`;
+    return panel;
+  }
+
+  const detail = state.historyDetailsById.get(run.runId);
+  if (!detail) {
+    panel.innerHTML = '<div class="empty-note">Loading execution details...</div>';
+    return panel;
+  }
+
+  const trace = Array.isArray(detail.trace) ? detail.trace : [];
+  const logs = Array.isArray(detail.logs) ? detail.logs : [];
+  const vars = detail.finalVariables && typeof detail.finalVariables === 'object' ? detail.finalVariables : {};
+  const activeTab = state.execDetailTabByRun.get(run.runId) || 'trace';
+
+  const tabBar = document.createElement('div');
+  tabBar.className = 'exec-detail-tabs';
+  tabBar.innerHTML = `
+    <div class="seg-tabs">
+      <button type="button" class="seg-tab ${activeTab === 'trace' ? 'active' : ''}" data-etab="trace">Node Trace (${trace.length})</button>
+      <button type="button" class="seg-tab ${activeTab === 'logs' ? 'active' : ''}" data-etab="logs">Logs (${logs.length})</button>
+      <button type="button" class="seg-tab ${activeTab === 'details' ? 'active' : ''}" data-etab="details">Details &amp; Variables</button>
+    </div>
+    <button type="button" class="btn btn-xs btn-exec-export">Export JSON</button>
+  `;
+  tabBar.querySelectorAll('[data-etab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.execDetailTabByRun.set(run.runId, btn.dataset.etab);
+      renderExecutionsView();
+    });
+  });
+  tabBar.querySelector('.btn-exec-export').addEventListener('click', () => exportExecutionJson(run.runId));
+  panel.appendChild(tabBar);
+
+  if (activeTab === 'trace') {
+    if (detail.traceTruncated) {
+      const notice = document.createElement('div');
+      notice.className = 'low-settle-hint';
+      notice.textContent = 'Trace truncated to 500 steps (first 50 + latest 450 steps preserved).';
+      panel.appendChild(notice);
+    }
+    const list = document.createElement('div');
+    list.className = 'exec-trace-list';
+    if (trace.length === 0) {
+      list.innerHTML = '<div class="empty-note">No node steps recorded for this run.</div>';
+    } else {
+      const maxElapsed = Math.max(1, ...trace.map((s) => Number(s.elapsedMs) || 0));
+      for (const step of trace) {
+        const pct = Math.max(4, Math.min(100, Math.round(((Number(step.elapsedMs) || 0) / maxElapsed) * 100)));
+        const isFault = String(step.status || '').toLowerCase() === 'faulted';
+        const indentPx = Math.min(6, Math.max(0, Number(step.depth) || 0)) * 16;
+        const stepEl = document.createElement('div');
+        stepEl.className = 'exec-trace-row';
+        if (indentPx > 0) stepEl.style.marginLeft = `${indentPx}px`;
+        const hasOutputs = step.outputs && Object.keys(step.outputs).length > 0;
+        stepEl.innerHTML = `
+          <div class="exec-trace-top">
+            <div class="exec-trace-left">
+              <span class="exec-trace-seq">#${step.seq}</span>
+              <span class="exec-status-pill is-${isFault ? 'faulted' : 'completed'}">${escapeHtml(step.status)}</span>
+              <strong>${escapeHtml(step.nodeLabel || step.nodeId)}</strong>
+              <span class="exec-wf-id">${escapeHtml(step.nodeId)}${step.nodeType ? ` · ${escapeHtml(step.nodeType)}` : ''}</span>
+            </div>
+            <div class="exec-row-actions">
+              <span class="mono tabular" style="font-size:11px;color:var(--muted);">${escapeHtml(formatDurationMs(step.elapsedMs))}</span>
+              <button type="button" class="btn btn-ghost btn-xs btn-focus-node" ${wfExists ? '' : 'disabled title="Workflow was deleted"'}>Focus Node</button>
+            </div>
+          </div>
+          <div class="exec-trace-bar-track"><div class="exec-trace-bar-fill ${isFault ? 'is-faulted' : ''}" style="width:${pct}%;"></div></div>
+          ${step.errorMessage ? `<div class="exec-trace-err"><strong>[${escapeHtml(step.errorCode || 'FAULT')}]</strong> ${escapeHtml(step.errorMessage)}</div>` : ''}
+          ${hasOutputs ? `<details><summary class="mono" style="font-size:11px;color:var(--muted);cursor:pointer;">Outputs (${Object.keys(step.outputs).length})</summary><pre class="exec-pre" style="margin-top:6px;">${escapeHtml(JSON.stringify(step.outputs, null, 2))}</pre></details>` : ''}
+        `;
+        stepEl.querySelector('.btn-focus-node').addEventListener('click', async () => {
+          if (!wfExists) return;
+          await showView('editor', run.workflowId);
+          if (store.getNode(step.nodeId)) {
+            selectNode(step.nodeId, true);
+            renderCanvas();
+          }
+        });
+        list.appendChild(stepEl);
+      }
+    }
+    panel.appendChild(list);
+  } else if (activeTab === 'logs') {
+    const logFilter = state.execLogFilterByRun.get(run.runId) || 'all';
+    const filteredLogs = logFilter === 'warn'
+      ? logs.filter((l) => ['WARN', 'ERROR'].includes(String(l.level || '').toUpperCase()))
+      : logs;
+
+    const bar = document.createElement('div');
+    bar.className = 'exec-log-toolbar';
+    bar.innerHTML = `
+      <div class="filter-pills">
+        <button type="button" class="filter-pill ${logFilter === 'all' ? 'active' : ''}" data-elog="all">All (${logs.length})</button>
+        <button type="button" class="filter-pill ${logFilter === 'warn' ? 'active' : ''}" data-elog="warn">Warn &amp; Error</button>
+      </div>
+      <button type="button" class="btn btn-xs btn-copy-run-logs">Copy Logs</button>
+    `;
+    bar.querySelectorAll('[data-elog]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.execLogFilterByRun.set(run.runId, b.dataset.elog);
+        renderExecutionsView();
+      });
+    });
+    bar.querySelector('.btn-copy-run-logs').addEventListener('click', () => {
+      const text = filteredLogs
+        .map((l) => `${l.timestampUtc || ''} [${l.level || 'INFO'}]${l.nodeId ? ` [${l.nodeId}]` : ''} ${l.message || ''}`)
+        .join('\n');
+      copyText(text);
+    });
+    panel.appendChild(bar);
+
+    if (detail.logsTruncated) {
+      const notice = document.createElement('div');
+      notice.className = 'low-settle-hint';
+      notice.textContent = 'Run logs truncated to configured Max Logs Per Run limit.';
+      panel.appendChild(notice);
+    }
+
+    const logBox = document.createElement('pre');
+    logBox.className = 'exec-pre';
+    logBox.textContent = filteredLogs.length === 0
+      ? 'No matching log entries.'
+      : filteredLogs.map((l) => {
+          const ts = l.timestampUtc ? new Date(l.timestampUtc).toTimeString().slice(0, 8) : '--:--:--';
+          return `${ts} [${String(l.level || 'INFO').toUpperCase()}]${l.nodeId ? ` [${l.nodeId}]` : ''} ${l.message || ''}`;
+        }).join('\n');
+    panel.appendChild(logBox);
+  } else {
+    const varEntries = Object.entries(vars);
+    const metaBox = document.createElement('div');
+    metaBox.innerHTML = `
+      <div class="exec-meta-line" style="margin-bottom:8px;">
+        <span><strong>Run ID:</strong> <span class="mono">${escapeHtml(run.runId)}</span></span>
+        <span><strong>Trigger:</strong> ${escapeHtml(formatTriggerSource(run.triggerSource, run.triggerId))}</span>
+        <span><strong>Started:</strong> ${escapeHtml(run.startedAtUtc ? new Date(run.startedAtUtc).toLocaleString() : '—')}</span>
+        <span><strong>Finished:</strong> ${escapeHtml(run.finishedAtUtc ? new Date(run.finishedAtUtc).toLocaleString() : '—')}</span>
+        <span><strong>Reason:</strong> ${escapeHtml(run.statusReason || '—')}</span>
+      </div>
+      ${varEntries.length === 0
+        ? '<div class="empty-note">No workflow variables recorded.</div>'
+        : `<table class="exec-vars-table"><thead><tr><th>Variable</th><th>Final Value</th></tr></thead><tbody>${varEntries.map(([k, v]) => `<tr><td class="mono">${escapeHtml(k)}</td><td class="mono">${escapeHtml(typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''))}</td></tr>`).join('')}</tbody></table>`}
+    `;
+    panel.appendChild(metaBox);
+  }
+
+  return panel;
 }
 
 // =============================================================================
@@ -898,18 +1370,34 @@ async function showView(viewName, workflowId = null, autoRun = false, { syncFit 
     els.viewEditor.classList.add('hidden');
     els.viewDashboard.classList.remove('hidden');
     els.dashPaneWorkflows.classList.remove('hidden');
+    els.dashPaneExecutions.classList.add('hidden');
     els.dashPaneNodes.classList.add('hidden');
     els.navDashWorkflows.classList.add('active');
+    els.navDashExecutions.classList.remove('active');
     els.navDashNodes.classList.remove('active');
     await refreshWorkflowList();
     renderDashboard();
+  } else if (viewName === 'executions') {
+    state.activeView = 'executions';
+    els.viewEditor.classList.add('hidden');
+    els.viewDashboard.classList.remove('hidden');
+    els.dashPaneWorkflows.classList.add('hidden');
+    els.dashPaneExecutions.classList.remove('hidden');
+    els.dashPaneNodes.classList.add('hidden');
+    els.navDashWorkflows.classList.remove('active');
+    els.navDashExecutions.classList.add('active');
+    els.navDashNodes.classList.remove('active');
+    await refreshExecutionHistory();
+    renderExecutionsView();
   } else if (viewName === 'nodes') {
     state.activeView = 'nodes';
     els.viewEditor.classList.add('hidden');
     els.viewDashboard.classList.remove('hidden');
     els.dashPaneWorkflows.classList.add('hidden');
+    els.dashPaneExecutions.classList.add('hidden');
     els.dashPaneNodes.classList.remove('hidden');
     els.navDashWorkflows.classList.remove('active');
+    els.navDashExecutions.classList.remove('active');
     els.navDashNodes.classList.add('active');
     renderNodesCatalog();
   } else {
@@ -4626,7 +5114,29 @@ function renderSettingsModal() {
     c.querySelector('#set-snap').addEventListener('change', (e) => { d.snapToGrid = e.target.checked; });
     c.querySelector('#set-autofit').addEventListener('change', (e) => { d.autoFitOnOpen = e.target.checked; });
   } else {
+    const presetValues = [50, 100, 250, 500, 1000];
+    const presetChipsHtml = presetValues
+      .map((n) => `<button type="button" class="preset-chip ${d.maxExecutionHistoryRecords === n ? 'active' : ''}" data-hist-preset="${n}">${n}</button>`)
+      .join('');
     c.innerHTML = `
+      <div class="section-label">Execution History Retention</div>
+      <div class="field-group">
+        <label class="switch-row"><span class="field-label">Persist Execution History Across Restarts</span><span class="switch"><input id="set-persist-history" type="checkbox" ${d.persistExecutionHistory ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        <div class="field-help">Writes structured execution summaries, step traces, and scoped logs off-thread under the plugin config <code>history/</code> directory.</div>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Max Stored Execution Records</label><span class="mono" style="font-size:10.5px;color:var(--muted);">10 – 1000</span></div>
+        <input id="set-max-history" class="input tabular" type="number" min="10" max="1000" step="10" value="${d.maxExecutionHistoryRecords}" />
+        <div class="preset-chips-row">${presetChipsHtml}</div>
+        <div class="field-help">Lowering this limit immediately prunes oldest records and run trace files on save.</div>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">Max Logs Per Run Record</label><span class="mono" style="font-size:10.5px;color:var(--muted);">50 – 2000</span></div>
+        <input id="set-max-logs-run" class="input tabular" type="number" min="50" max="2000" step="50" value="${d.maxLogsPerRunRecord}" />
+      </div>
+      <div class="field-group">
+        <button id="btn-settings-clear-history" type="button" class="btn btn-danger btn-sm">Clear Stored History…</button>
+      </div>
       <div class="section-label">Logging &amp; Session Diagnostics</div>
       <div class="field-group">
         <div class="field-label-row"><label class="field-label">Engine Log Verbosity</label></div>
@@ -4642,6 +5152,28 @@ function renderSettingsModal() {
         <div class="field-help">FrameGuard protects <code>IFramework.Update</code> and <code>DrawUi</code>; per-frame logging is never emitted.</div>
       </div>
     `;
+    const maxHistInp = c.querySelector('#set-max-history');
+    c.querySelector('#set-persist-history').addEventListener('change', (e) => { d.persistExecutionHistory = e.target.checked; });
+    maxHistInp.addEventListener('input', (e) => {
+      const n = parseInt(e.target.value, 10);
+      if (Number.isFinite(n)) {
+        d.maxExecutionHistoryRecords = Math.min(1000, Math.max(10, n));
+        c.querySelectorAll('[data-hist-preset]').forEach((b) => b.classList.toggle('active', Number(b.dataset.histPreset) === d.maxExecutionHistoryRecords));
+      }
+    });
+    c.querySelectorAll('[data-hist-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.dataset.histPreset);
+        d.maxExecutionHistoryRecords = val;
+        maxHistInp.value = String(val);
+        c.querySelectorAll('[data-hist-preset]').forEach((b) => b.classList.toggle('active', Number(b.dataset.histPreset) === val));
+      });
+    });
+    c.querySelector('#set-max-logs-run').addEventListener('input', (e) => {
+      const n = parseInt(e.target.value, 10);
+      if (Number.isFinite(n)) d.maxLogsPerRunRecord = Math.min(2000, Math.max(50, n));
+    });
+    c.querySelector('#btn-settings-clear-history').addEventListener('click', () => requestClearHistory(''));
     c.querySelector('#set-loglevel').addEventListener('change', (e) => { d.logLevel = e.target.value; });
     c.querySelector('#btn-copy-logpath').addEventListener('click', () => copyText(d.sessionLogPath || ''));
   }
@@ -5351,7 +5883,20 @@ store.subscribe(syncToolbar);
 // =============================================================================
 
 els.navDashWorkflows.addEventListener('click', () => showView('dashboard'));
+els.navDashExecutions.addEventListener('click', () => showView('executions'));
 els.navDashNodes.addEventListener('click', () => showView('nodes'));
+els.execBtnRefresh.addEventListener('click', async () => { await refreshExecutionHistory(); showToast('Execution history refreshed'); });
+els.execBtnClear.addEventListener('click', () => requestClearHistory(state.execWorkflowFilter));
+els.execSearch.addEventListener('input', (e) => { state.execSearch = e.target.value; state.execPageLimit = 50; renderExecutionsView(); });
+els.execWfFilter.addEventListener('change', (e) => { state.execWorkflowFilter = e.target.value; state.execPageLimit = 50; renderExecutionsView(); });
+els.execRetentionPill.addEventListener('click', () => openSettingsModal('diagnostics'));
+els.execBtnLoadMore.addEventListener('click', () => { state.execPageLimit += 50; renderExecutionsView(); });
+document.querySelectorAll('[data-exec-stat]').forEach((btn) => {
+  btn.addEventListener('click', () => { state.execStatusFilter = btn.dataset.execStat; state.execPageLimit = 50; renderExecutionsView(); });
+});
+document.querySelectorAll('[data-exec-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => { state.execStatusFilter = btn.dataset.execFilter; state.execPageLimit = 50; renderExecutionsView(); });
+});
 els.navDashEditor.addEventListener('click', () => showView('editor', state.activeWorkflowId));
 els.navDashSettings.addEventListener('click', () => openSettingsModal());
 els.nodesSearch.addEventListener('input', (e) => {
