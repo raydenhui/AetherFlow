@@ -38,7 +38,7 @@ public sealed class NodeExecutionContext
     public IReadOnlyDictionary<string, WorkflowValue> Variables => _variables;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs => _nodeOutputs;
 
-    public ExpressionContext CreateExpressionContext() => new(_variables, _nodeOutputs, Game);
+    public ExpressionContext CreateExpressionContext(WorkflowValue? before = null) => new(_variables, _nodeOutputs, Game, before);
 
     public async ValueTask<WorkflowValue> GetParamAsync(string key, WorkflowValue fallback, CancellationToken ct)
     {

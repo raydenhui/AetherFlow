@@ -119,6 +119,7 @@ public static class WorkflowValidator
             }
 
             ValidateNodeResilience(node, issues);
+            ValidateNodeCompletion(node, issues);
             ValidateNodeParameters(graph, node, registry, resolver, strictRunMode, issues);
         }
 
@@ -317,6 +318,121 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_RESILIENCE",
                 $"Node '{node.Id}' has negative resilience retryDelayMs ({node.Resilience.RetryDelayMs}).",
+                NodeId: node.Id));
+        }
+    }
+
+    private static void ValidateNodeCompletion(WorkflowNode node, List<ValidationIssue> issues)
+    {
+        if (node.Completion is not { } comp)
+            return;
+
+        if (comp.PollIntervalMs <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_COMPLETION_CONFIG",
+                $"Node '{node.Id}' completion pollIntervalMs must be greater than 0 (got {comp.PollIntervalMs}).",
+                NodeId: node.Id));
+        }
+
+        if (comp.TimeoutMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_COMPLETION_CONFIG",
+                $"Node '{node.Id}' completion timeoutMs cannot be negative (got {comp.TimeoutMs}).",
+                NodeId: node.Id));
+        }
+
+        if (comp.StableForMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_COMPLETION_CONFIG",
+                $"Node '{node.Id}' completion stableForMs cannot be negative (got {comp.StableForMs}).",
+                NodeId: node.Id));
+        }
+
+        if (!NodeCompletionPresets.IsValidOnTimeout(comp.OnTimeout))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_COMPLETION_CONFIG",
+                $"Node '{node.Id}' has invalid completion onTimeout '{comp.OnTimeout}'. Use 'fault' or 'continue'.",
+                NodeId: node.Id));
+        }
+
+        var validPreset = NodeCompletionPresets.IsValidPreset(comp.Preset);
+        if (!validPreset)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_COMPLETION_CONFIG",
+                $"Node '{node.Id}' has unsupported completion preset '{comp.Preset}'.",
+                NodeId: node.Id));
+        }
+
+        if (!comp.Enabled)
+            return;
+
+        if (validPreset)
+        {
+            var normalizedPreset = NodeCompletionPresets.NormalizePreset(comp.Preset);
+            if (normalizedPreset == "custom")
+            {
+                if (string.IsNullOrWhiteSpace(comp.Condition))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_COMPLETION_CONFIG",
+                        $"Node '{node.Id}' has Wait for Completion enabled with preset 'custom' but an empty condition.",
+                        NodeId: node.Id));
+                }
+                else
+                {
+                    var exprErr = ExpressionEvaluator.ValidateSyntax(comp.Condition);
+                    if (exprErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_EXPRESSION",
+                            $"Node '{node.Id}' completion condition has invalid expression syntax: {exprErr}",
+                            NodeId: node.Id));
+                    }
+                }
+            }
+            else if (NodeCompletionPresets.RequiresPresetTarget(normalizedPreset))
+            {
+                if (string.IsNullOrWhiteSpace(comp.PresetTarget))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_COMPLETION_CONFIG",
+                        $"Node '{node.Id}' completion preset '{normalizedPreset}' requires a non-empty addon target.",
+                        NodeId: node.Id));
+                }
+                else if (comp.PresetTarget.Contains("{{", StringComparison.Ordinal))
+                {
+                    var tmplErr = ExpressionEvaluator.ValidateTemplate(comp.PresetTarget);
+                    if (tmplErr is not null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_TEMPLATE",
+                            $"Node '{node.Id}' completion presetTarget has invalid template syntax: {tmplErr}",
+                            NodeId: node.Id));
+                    }
+                }
+            }
+        }
+
+        if (node.Resilience.TimeoutMs > 0 && comp.TimeoutMs >= node.Resilience.TimeoutMs)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Warning,
+                "COMPLETION_EXCEEDS_NODE_TIMEOUT",
+                $"Node '{node.Id}' completion timeoutMs ({comp.TimeoutMs}) is >= resilience timeoutMs ({node.Resilience.TimeoutMs}); the outer node timeout may cancel completion polling early.",
                 NodeId: node.Id));
         }
     }

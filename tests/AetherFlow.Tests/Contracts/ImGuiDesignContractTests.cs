@@ -184,6 +184,9 @@ public sealed class ImGuiDesignContractTests
             "WorkflowGraphEditor.Connect",
             "WorkflowGraphEditor.UpdateEdgeStyle",
             "WorkflowGraphEditor.AddVariable",
+            "WorkflowGraphEditor.UpdateNodeCompletion",
+            "WorkflowGraphEditor.ShouldShowLowSettleHint",
+            "DrawNodeCompletionCard",
             "TestSingleNodeAsync"
         ];
 

@@ -267,6 +267,100 @@ public static partial class WorkflowGraphEditor
         });
     }
 
+    public static WorkflowGraph UpdateNodeCompletion(
+        WorkflowGraph graph,
+        string nodeId,
+        bool? enabled = null,
+        string? preset = null,
+        string? presetTarget = null,
+        string? condition = null,
+        int? pollIntervalMs = null,
+        int? timeoutMs = null,
+        int? stableForMs = null,
+        string? onTimeout = null,
+        bool clear = false)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (clear)
+            return ReplaceNode(graph, nodeId, static n => n with { Completion = null });
+
+        return ReplaceNode(graph, nodeId, n =>
+        {
+            var cur = n.Completion ?? new NodeCompletionConfig();
+            var nextPreset = preset is not null ? NodeCompletionPresets.NormalizePreset(preset) : cur.Preset;
+            var nextTarget = presetTarget is not null
+                ? (string.IsNullOrWhiteSpace(presetTarget) ? null : presetTarget.Trim())
+                : cur.PresetTarget;
+            var nextCondition = condition ?? cur.Condition;
+            var nextPoll = Math.Clamp(pollIntervalMs ?? cur.PollIntervalMs, NodeCompletionPresets.MinPollIntervalMs, NodeCompletionPresets.MaxPollIntervalMs);
+            var nextTimeout = Math.Max(0, timeoutMs ?? cur.TimeoutMs);
+            var nextStable = Math.Max(0, stableForMs ?? cur.StableForMs);
+            var nextOnTimeout = onTimeout is not null ? NodeCompletionPresets.NormalizeOnTimeout(onTimeout) : cur.OnTimeout;
+
+            return n with
+            {
+                Completion = new NodeCompletionConfig
+                {
+                    Enabled = enabled ?? cur.Enabled,
+                    Preset = nextPreset,
+                    PresetTarget = nextTarget,
+                    Condition = nextCondition,
+                    PollIntervalMs = nextPoll,
+                    TimeoutMs = nextTimeout,
+                    StableForMs = nextStable,
+                    OnTimeout = nextOnTimeout
+                }
+            };
+        });
+    }
+
+    /// <summary>
+    /// Returns true when a game.* node carries an explicit or effective literal settleMs below 350 ms
+    /// and does not have a post-action completion condition enabled.
+    /// </summary>
+    public static bool ShouldShowLowSettleHint(
+        WorkflowNode node,
+        NodeDefinition? def,
+        out int currentSettleMs,
+        out int recommendedSettleMs)
+    {
+        currentSettleMs = 0;
+        recommendedSettleMs = 450;
+
+        if (node is null || def is null || !node.Type.StartsWith("game.", StringComparison.Ordinal))
+            return false;
+
+        if (node.Completion is { Enabled: true })
+            return false;
+
+        var settleParam = def.Parameters.FirstOrDefault(static p => string.Equals(p.Key, "settleMs", StringComparison.Ordinal));
+        if (settleParam is null)
+            return false;
+
+        recommendedSettleMs = (int)settleParam.DefaultValue.AsInt(450);
+
+        if (!node.Config.TryGetValue("settleMs", out var raw))
+            return false;
+
+        if (raw.Kind == WorkflowValueKind.String && raw.StringValue is not null)
+        {
+            if (raw.StringValue.Contains("{{", StringComparison.Ordinal))
+                return false;
+            if (!int.TryParse(raw.StringValue.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out currentSettleMs))
+                return false;
+        }
+        else if (raw.IsNumber)
+        {
+            currentSettleMs = (int)raw.AsInt();
+        }
+        else
+        {
+            return false;
+        }
+
+        return currentSettleMs < 350 && recommendedSettleMs >= 350;
+    }
+
     public static (WorkflowGraph Graph, WorkflowNode? Copy) DuplicateNode(WorkflowGraph graph, string nodeId)
     {
         ArgumentNullException.ThrowIfNull(graph);
@@ -280,7 +374,8 @@ public static partial class WorkflowGraphEditor
             Id = nextId,
             Position = new NodePosition(src.Position.X + 48, src.Position.Y + 48),
             Config = new Dictionary<string, WorkflowValue>(src.Config, StringComparer.Ordinal),
-            Resilience = src.Resilience with { }
+            Resilience = src.Resilience with { },
+            Completion = src.Completion is not null ? src.Completion with { } : null
         };
 
         var nodes = new List<WorkflowNode>(graph.Nodes.Count + 1);

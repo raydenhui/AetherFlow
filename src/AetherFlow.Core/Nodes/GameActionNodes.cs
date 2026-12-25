@@ -24,8 +24,9 @@ public sealed class InteractNpcNodeHandler : INodeHandler
             new ParameterDefinition("dataId", "NPC DataId", ParameterFieldType.NpcPicker, WorkflowValue.FromInt(0), true, "Stable NPC DataId (locale-independent). Use Pick Target NPC."),
             new ParameterDefinition("maxDistance", "Max Distance (y)", ParameterFieldType.Float, WorkflowValue.FromDouble(6.0)),
             new ParameterDefinition("expectedAddon", "Expected Addon (Optional)", ParameterFieldType.AddonPicker, WorkflowValue.FromString(string.Empty), true, "Wait until this addon opens (e.g. Talk, SelectString, GuildLeve)."),
-            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(250))
-        ]);
+            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
@@ -35,7 +36,7 @@ public sealed class InteractNpcNodeHandler : INodeHandler
 
         var maxDist = (float)await ctx.GetDoubleParamAsync("maxDistance", 6.0, ct).ConfigureAwait(false);
         var expectedAddon = await ctx.GetStringParamAsync("expectedAddon", string.Empty, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 250, ct).ConfigureAwait(false), 0, 5000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 10000);
 
         var ok = await ctx.Game.TryInteractNpcAsync(dataId, maxDist, ct).ConfigureAwait(false);
         if (!ok)
@@ -80,13 +81,14 @@ public sealed class TalkAdvanceNodeHandler : INodeHandler
         Parameters:
         [
             new ParameterDefinition("skipIfClosed", "Skip If Already Closed", ParameterFieldType.Bool, WorkflowValue.FromBool(true)),
-            new ParameterDefinition("settleMs", "Settle Delay (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(250))
-        ]);
+            new ParameterDefinition("settleMs", "Settle Delay (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(400))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var skipIfClosed = await ctx.GetBoolParamAsync("skipIfClosed", true, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 250, ct).ConfigureAwait(false), 50, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 400, ct).ConfigureAwait(false), 50, 10000);
         var clicks = 0;
 
         while (true)
@@ -137,15 +139,16 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                 ]),
             new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
-            new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(280))
-        ]);
+            new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var addonName = (await ctx.GetStringParamAsync("addonName", "auto", ct).ConfigureAwait(false)).Trim();
         var pattern = await ctx.GetStringParamAsync("textPattern", string.Empty, ct).ConfigureAwait(false);
         var fallbackIdx = (int)await ctx.GetIntParamAsync("fallbackIndex", 0, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 10000);
 
         string resolvedAddon;
         if (string.IsNullOrWhiteSpace(addonName) || string.Equals(addonName, "auto", StringComparison.OrdinalIgnoreCase))
@@ -233,15 +236,32 @@ public sealed class SelectYesNoNodeHandler : INodeHandler
             new ParameterDefinition("accept", "Click Yes (false = No)", ParameterFieldType.Bool, WorkflowValue.FromBool(true)),
             new ParameterDefinition("promptContains", "Prompt Guard (Optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty)),
             new ParameterDefinition("skipIfClosed", "Skip If Already Closed", ParameterFieldType.Bool, WorkflowValue.FromBool(true)),
-            new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(280))
-        ]);
+            new ParameterDefinition("waitForOpenMs", "Wait For Open (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(0), true, "Optional time to poll for SelectYesno to open before clicking or skipping (0 = check immediately)."),
+            new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var accept = await ctx.GetBoolParamAsync("accept", true, ct).ConfigureAwait(false);
         var promptContains = await ctx.GetStringParamAsync("promptContains", string.Empty, ct).ConfigureAwait(false);
         var skipIfClosed = await ctx.GetBoolParamAsync("skipIfClosed", true, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 280, ct).ConfigureAwait(false), 0, 3000);
+        var waitForOpenMs = Math.Clamp((int)await ctx.GetIntParamAsync("waitForOpenMs", 0, ct).ConfigureAwait(false), 0, 10000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 10000);
+
+        if (waitForOpenMs > 0)
+        {
+            var waitStartTs = ctx.Time.GetTimestamp();
+            while (!await ctx.Game.IsAddonReadyAsync("SelectYesno", ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                var elapsedMs = ctx.Time.GetElapsedTime(waitStartTs).TotalMilliseconds;
+                if (elapsedMs >= waitForOpenMs)
+                    break;
+                var delayMs = Math.Min(80, Math.Max(1, (int)Math.Ceiling(waitForOpenMs - elapsedMs)));
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ctx.Time, ct).ConfigureAwait(false);
+            }
+        }
 
         var ok = await ctx.Game.SelectYesNoAsync(accept, string.IsNullOrWhiteSpace(promptContains) ? null : promptContains, skipIfClosed, ct).ConfigureAwait(false);
         if (!ok)
@@ -277,14 +297,15 @@ public sealed class LeveActionNodeHandler : INodeHandler
         [
             new ParameterDefinition("leveId", "Leve ID (Optional)", ParameterFieldType.Int, WorkflowValue.FromInt(0), true, "Levequest ID to accept (0 uses the first matching entry)."),
             new ParameterDefinition("titleContains", "Title Substring", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional leve title substring filter."),
-            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(300))
-        ]);
+            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(550))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var leveId = (uint)Math.Max(0, await ctx.GetIntParamAsync("leveId", 0, ct).ConfigureAwait(false));
         var title = await ctx.GetStringParamAsync("titleContains", string.Empty, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 300, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 550, ct).ConfigureAwait(false), 0, 10000);
 
         // Preserve backward compatibility for saved workflows still carrying legacy mode='complete' or 'close'.
         if (ctx.Node.Config.ContainsKey("mode"))
@@ -381,8 +402,9 @@ public sealed class CompleteTurnInNodeHandler : INodeHandler
                     new("accept", "Accept Quest (JournalAccept)"),
                     new("decline", "Decline (JournalResult / JournalAccept)")
                 ]),
-            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(300))
-        ]);
+            new ParameterDefinition("settleMs", "Post-Action Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(600))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
@@ -390,7 +412,7 @@ public sealed class CompleteTurnInNodeHandler : INodeHandler
         if (action is not ("complete" or "accept" or "decline"))
             return NodeResult.Fault("JOURNAL_ACTION_FAILED", $"Unsupported journal action '{action}'. Use 'complete', 'accept', or 'decline'.");
 
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 300, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 600, ct).ConfigureAwait(false), 0, 10000);
 
         string resolvedAddon;
         while (true)
@@ -465,15 +487,16 @@ public sealed class HandOverItemNodeHandler : INodeHandler
             new ParameterDefinition("itemId", "Item ID", ParameterFieldType.ItemPicker, WorkflowValue.FromInt(0)),
             new ParameterDefinition("hqOnly", "Require HQ", ParameterFieldType.Bool, WorkflowValue.FromBool(true)),
             new ParameterDefinition("quantity", "Quantity", ParameterFieldType.Int, WorkflowValue.FromInt(1)),
-            new ParameterDefinition("settleMs", "Post-Handover Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(320))
-        ]);
+            new ParameterDefinition("settleMs", "Post-Handover Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(600))
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var itemId = (uint)Math.Max(0, await ctx.GetIntParamAsync("itemId", 0, ct).ConfigureAwait(false));
         var hqOnly = await ctx.GetBoolParamAsync("hqOnly", true, ct).ConfigureAwait(false);
         var qty = Math.Max(1, (int)await ctx.GetIntParamAsync("quantity", 1, ct).ConfigureAwait(false));
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 320, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 600, ct).ConfigureAwait(false), 0, 10000);
 
         while (!await ctx.Game.IsAddonReadyAsync("Request", ct).ConfigureAwait(false))
         {
@@ -555,8 +578,9 @@ public sealed class CloseAddonsNodeHandler : INodeHandler
                 "Comma-separated UI addon names to close.",
                 VisibleWhen: new ParameterCondition("mode", ["specific"])),
             new ParameterDefinition("closeNested", "Close Nested Parent Menus", ParameterFieldType.Bool, WorkflowValue.FromBool(true), true, "Wait briefly and close parent prompts that reopen (e.g. GuildLeve returning to SelectString)."),
-            new ParameterDefinition("settleMs", "Quiet Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450), true, "How long windows must stay closed before continuing.")
-        ]);
+            new ParameterDefinition("settleMs", "Quiet Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(550), true, "How long windows must stay closed before continuing.")
+        ],
+        SupportsCompletionCondition: true);
 
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
@@ -590,7 +614,7 @@ public sealed class CloseAddonsNodeHandler : INodeHandler
         }
 
         var closeNested = await ctx.GetBoolParamAsync("closeNested", true, ct).ConfigureAwait(false);
-        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 3000);
+        var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 550, ct).ConfigureAwait(false), 0, 10000);
 
         var (closed, passes) = await ExecuteCloseLoopAsync(ctx, names, closeNested, settleMs, ct).ConfigureAwait(false);
 

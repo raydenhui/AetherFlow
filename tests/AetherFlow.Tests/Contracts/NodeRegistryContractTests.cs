@@ -39,6 +39,11 @@ public sealed class NodeRegistryContractTests
             else
                 Assert.NotEmpty(def.ExecInputs);
 
+            if (def.TypeId.StartsWith("game.", StringComparison.Ordinal))
+                Assert.True(def.SupportsCompletionCondition, $"{def.TypeId} must support completion conditions.");
+            else
+                Assert.False(def.SupportsCompletionCondition, $"{def.TypeId} should not enable completion conditions by default.");
+
             // Unique parameter keys & valid Select/Default contracts
             Assert.Equal(def.Parameters.Count, def.Parameters.Select(p => p.Key).Distinct(StringComparer.Ordinal).Count());
             foreach (var param in def.Parameters)

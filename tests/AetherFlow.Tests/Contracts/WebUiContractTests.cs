@@ -204,4 +204,14 @@ public sealed class WebUiContractTests
         Assert.Contains("requireCtrl: true", js, StringComparison.Ordinal);
         Assert.Contains("state.dialogRequireCtrl && !state.ctrlHeld", js, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AppJs_ExposesCompletionConditionFormAndLowSettleHint()
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        Assert.Contains("function buildCompletionForm(", js, StringComparison.Ordinal);
+        Assert.Contains("supportsCompletionCondition", js, StringComparison.Ordinal);
+        Assert.Contains("getLowSettleHint(", js, StringComparison.Ordinal);
+        Assert.Contains("Wait for Completion", js, StringComparison.Ordinal);
+    }
 }

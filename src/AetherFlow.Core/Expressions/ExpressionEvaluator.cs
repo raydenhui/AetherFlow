@@ -10,7 +10,8 @@ namespace AetherFlow.Core.Expressions;
 public sealed record ExpressionContext(
     IReadOnlyDictionary<string, WorkflowValue> Variables,
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs,
-    IGameGateway Game);
+    IGameGateway Game,
+    WorkflowValue? Before = null);
 
 public sealed class ExpressionException(string message) : Exception(message);
 
@@ -557,7 +558,17 @@ public sealed class ExpressionEvaluator
                         : await TraverseJsonAsync(outVal, steps, 2, ctx, ct).ConfigureAwait(false);
                 }
 
-                // Reserved future workflow roots ($node, $json, $prev, $item, $index, $trigger, $before).
+                if (string.Equals(rootName, "$before", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.Before is not { } beforeVal || beforeVal.Kind == WorkflowValueKind.Null)
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 0
+                        ? beforeVal
+                        : await TraverseJsonAsync(beforeVal, steps, 0, ctx, ct).ConfigureAwait(false);
+                }
+
+                // Reserved future workflow roots ($node, $json, $prev, $item, $index, $trigger).
                 return WorkflowValue.Null;
             }
 

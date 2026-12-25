@@ -13,8 +13,8 @@ Players manage many automation loops, drafts, and helpers. Borrowing from n8n's 
 ### 2. Progressive Disclosure for Node Editing
 Complex nodes have many parameters, expressions, and resilience guards, yet dense forms clutter a canvas. The editor exposes settings in three progressive layers:
 1. **Inline Card Preview & Quick Edit:** Each node card previews up to four key parameters. Clicking `Edit` expands a compact inline form directly on the card.
-2. **Right Inspector Drawer:** Clicking a node or parameter row opens a slide-in drawer with `Parameters`, `Resilience`, and `Pin Output` tabs. Inputs switch cleanly between `Fixed` literals and `Expr` (`{{ ... }}`) templates with clickable variable chips and live FFXIV target/addon capture buttons.
-3. **3-Column Node Studio Modal:** Double-clicking a node header (or clicking `Expand`) opens a full studio view with `Available Context` on the left, `Parameters & Resilience` in the center, and live `Pin Output` plus `Test This Node` on the right.
+2. **Right Inspector Drawer:** Clicking a node or parameter row opens a slide-in drawer with `Parameters`, `Resilience`, and `Pin Output` tabs. Inputs switch cleanly between `Fixed` literals and `Expr` (`{{ ... }}`) templates with clickable variable chips and live FFXIV target/addon capture buttons. On nodes with `supportsCompletionCondition`, the `Resilience` tab also renders a collapsible **Wait for Completion** section (presets, target capture, poll/timeout/stable-for bounds, and timeout mode), and `game.*` nodes with low `settleMs (< 350 ms)` and no completion condition display a non-destructive upgrade hint.
+3. **3-Column Node Studio Modal:** Double-clicking a node header (or clicking `Expand`) opens a full studio view with `Available Context` (including `$before.*` baseline chips for completion-capable nodes) on the left, `Parameters & Resilience` (including collapsible **Wait for Completion**) in the center, and live `Pin Output` plus `Test This Node` on the right.
 
 ### 3. Wire Clarity & User Control
 Automation loops frequently route back to `core.while` or `core.for` nodes. Traditional single-layer edges hide behind cards and tangle.

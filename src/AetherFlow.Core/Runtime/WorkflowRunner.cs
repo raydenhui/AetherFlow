@@ -674,6 +674,11 @@ public sealed class WorkflowRunner : IDisposable
         {
             runCt.ThrowIfCancellationRequested();
 
+            // Capture a fresh lock-free pre-action baseline per attempt when completion polling is enabled.
+            WorkflowValue? beforeBaseline = ctx.Node.Completion is { Enabled: true }
+                ? PreActionBaseline.Capture(_game.LatestSnapshot).ToWorkflowValue()
+                : null;
+
             using var timeoutCts = resilience.TimeoutMs > 0
                 ? new CancellationTokenSource(TimeSpan.FromMilliseconds(resilience.TimeoutMs), _time)
                 : null;
@@ -685,9 +690,36 @@ public sealed class WorkflowRunner : IDisposable
             {
                 var result = await handler.ExecuteAsync(ctx, linkedCts.Token).ConfigureAwait(false);
                 if (result.Kind == NodeOutcomeKind.Next)
-                    return result;
+                {
+                    if (ctx.Node.Completion is { Enabled: true } comp && result.SubWorkflowCall is null)
+                    {
+                        result = await WaitForCompletionAsync(
+                            ctx,
+                            comp,
+                            result,
+                            beforeBaseline ?? WorkflowValue.Null,
+                            timeoutCts,
+                            linkedCts.Token,
+                            log,
+                            runCt).ConfigureAwait(false);
 
-                lastFault = result;
+                        if (result.Kind == NodeOutcomeKind.Next)
+                            return result;
+
+                        if (string.Equals(result.ErrorCode, "INVALID_COMPLETION_CONFIG", StringComparison.Ordinal))
+                            return result;
+
+                        lastFault = result;
+                    }
+                    else
+                    {
+                        return result;
+                    }
+                }
+                else
+                {
+                    lastFault = result;
+                }
             }
             catch (OperationCanceledException) when (timeoutCts is { IsCancellationRequested: true } && !runCt.IsCancellationRequested)
             {
@@ -716,6 +748,129 @@ public sealed class WorkflowRunner : IDisposable
 
         return lastFault;
     }
+
+    private async Task<NodeResult> WaitForCompletionAsync(
+        NodeExecutionContext ctx,
+        NodeCompletionConfig comp,
+        NodeResult actionResult,
+        WorkflowValue beforeBaseline,
+        CancellationTokenSource? outerTimeoutCts,
+        CancellationToken outerLinkedCt,
+        Action<string, string?, string> log,
+        CancellationToken runCt)
+    {
+        var exprCtx = ctx.CreateExpressionContext(beforeBaseline);
+
+        var target = NodeCompletionPresets.RequiresPresetTarget(comp.Preset) ? comp.PresetTarget : null;
+        if (!string.IsNullOrWhiteSpace(target) && target.Contains("{{", StringComparison.Ordinal))
+        {
+            target = await _expressions.RenderTemplateAsync(target, exprCtx, outerLinkedCt).ConfigureAwait(false);
+        }
+
+        if (!NodeCompletionPresets.TryResolveExpression(comp.Preset, target, comp.Condition, out var effectiveExpr, out var resolveError))
+        {
+            return NodeResult.Fault("INVALID_COMPLETION_CONFIG", resolveError ?? "Invalid completion condition configuration.");
+        }
+
+        var pollIntervalMs = Math.Clamp(comp.PollIntervalMs, NodeCompletionPresets.MinPollIntervalMs, NodeCompletionPresets.MaxPollIntervalMs);
+        var stableForMs = Math.Max(0, comp.StableForMs);
+        var onTimeout = NodeCompletionPresets.NormalizeOnTimeout(comp.OnTimeout);
+        var waitStartTs = _time.GetTimestamp();
+        long? trueSinceTs = null;
+        var polls = 0;
+
+        using var compTimeoutCts = comp.TimeoutMs > 0
+            ? new CancellationTokenSource(TimeSpan.FromMilliseconds(comp.TimeoutMs), _time)
+            : null;
+        using var compLinkedCts = compTimeoutCts is not null
+            ? CancellationTokenSource.CreateLinkedTokenSource(outerLinkedCt, compTimeoutCts.Token)
+            : CancellationTokenSource.CreateLinkedTokenSource(outerLinkedCt);
+        var compCt = compLinkedCts.Token;
+
+        try
+        {
+            while (true)
+            {
+                compCt.ThrowIfCancellationRequested();
+                polls++;
+                var value = await _expressions.EvaluateAsync(effectiveExpr, exprCtx, compCt).ConfigureAwait(false);
+
+                if (value.AsBool())
+                {
+                    if (stableForMs <= 0)
+                    {
+                        var waitMs = Math.Round(_time.GetElapsedTime(waitStartTs).TotalMilliseconds, 1);
+                        return WithCompletionOutputs(actionResult, waitMs, polls, timedOut: false);
+                    }
+
+                    if (trueSinceTs is null)
+                    {
+                        trueSinceTs = _time.GetTimestamp();
+                    }
+                    else
+                    {
+                        var stableElapsedMs = _time.GetElapsedTime(trueSinceTs.Value).TotalMilliseconds;
+                        if (stableElapsedMs >= stableForMs)
+                        {
+                            var waitMs = Math.Round(_time.GetElapsedTime(waitStartTs).TotalMilliseconds, 1);
+                            return WithCompletionOutputs(actionResult, waitMs, polls, timedOut: false);
+                        }
+                    }
+                }
+                else
+                {
+                    trueSinceTs = null;
+                }
+
+                var delayMs = pollIntervalMs;
+                if (trueSinceTs is { } sinceTs)
+                {
+                    var remainingStable = stableForMs - _time.GetElapsedTime(sinceTs).TotalMilliseconds;
+                    delayMs = Math.Min(pollIntervalMs, Math.Max(1, (int)Math.Ceiling(remainingStable)));
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), _time, compCt).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!runCt.IsCancellationRequested &&
+            (compTimeoutCts is { IsCancellationRequested: true } || outerTimeoutCts is { IsCancellationRequested: true }))
+        {
+            var waitMs = Math.Round(_time.GetElapsedTime(waitStartTs).TotalMilliseconds, 1);
+            if (string.Equals(onTimeout, "continue", StringComparison.Ordinal))
+            {
+                log("WARN", ctx.Node.Id, $"Completion condition '{effectiveExpr}' timed out after {waitMs:0.#}ms ({polls} polls); continuing (onTimeout=continue).");
+                return WithCompletionOutputs(actionResult, waitMs, polls, timedOut: true);
+            }
+
+            var faultOutputs = BuildCompletionOutputs(actionResult.Outputs, waitMs, polls, timedOut: true);
+            return NodeResult.Fault(
+                "COMPLETION_TIMEOUT",
+                $"Node '{ctx.Node.Id}' completion condition '{effectiveExpr}' timed out after {waitMs:0.#}ms ({polls} polls).",
+                faultOutputs);
+        }
+    }
+
+    private static Dictionary<string, WorkflowValue> BuildCompletionOutputs(
+        IReadOnlyDictionary<string, WorkflowValue>? existing,
+        double waitMs,
+        int polls,
+        bool timedOut)
+    {
+        var merged = existing is not null
+            ? new Dictionary<string, WorkflowValue>(existing, StringComparer.Ordinal)
+            : new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+        merged["_completionWaitMs"] = WorkflowValue.FromDouble(waitMs);
+        merged["_completionPolls"] = WorkflowValue.FromInt(polls);
+        if (timedOut)
+            merged["_completionTimedOut"] = WorkflowValue.FromBool(true);
+        return merged;
+    }
+
+    private static NodeResult WithCompletionOutputs(NodeResult actionResult, double waitMs, int polls, bool timedOut)
+        => actionResult with
+        {
+            Outputs = BuildCompletionOutputs(actionResult.Outputs, waitMs, polls, timedOut)
+        };
 
     private async Task WaitIfPausedOrBreakpointAsync(
         string runId,
