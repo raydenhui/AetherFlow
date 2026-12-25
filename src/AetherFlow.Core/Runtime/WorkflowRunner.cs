@@ -107,6 +107,139 @@ public sealed class WorkflowRunner : IDisposable
         while (_logs.TryDequeue(out _)) { }
     }
 
+    public const int DefaultExpressionEvalTimeoutMs = 1500;
+
+    /// <summary>
+    /// Evaluates a raw expression or `{{ ... }}` template off-thread against live game state
+    /// and either the active run's snapshot variables/node pins (when Running/Paused) or
+    /// workflow variable defaults merged with optional overrides. Never mutates runner state.
+    /// </summary>
+    public async Task<ExpressionEvalResult> EvaluateExpressionAsync(
+        string? expression,
+        bool isTemplate = false,
+        WorkflowGraph? workflow = null,
+        IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null,
+        CancellationToken ct = default,
+        int timeoutMs = DefaultExpressionEvalTimeoutMs)
+    {
+        var startTs = _time.GetTimestamp();
+        if (string.IsNullOrWhiteSpace(expression))
+        {
+            var elapsedEmpty = _time.GetElapsedTime(startTs).TotalMilliseconds;
+            return isTemplate
+                ? new ExpressionEvalResult(true, WorkflowValue.FromString(string.Empty), "string", Rendered: string.Empty, ElapsedMs: elapsedEmpty)
+                : new ExpressionEvalResult(true, WorkflowValue.Null, "null", ElapsedMs: elapsedEmpty);
+        }
+
+        var effectiveTimeoutMs = Math.Clamp(timeoutMs, 50, 10_000);
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(effectiveTimeoutMs), _time);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        try
+        {
+            var snap = LatestSnapshot;
+            var isLiveRun = snap.Status is RunStatus.Running or RunStatus.Paused &&
+                            (workflow is null || string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal));
+
+            var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            if (workflow is not null)
+            {
+                foreach (var (k, vDef) in workflow.Variables)
+                    vars[k] = vDef.Default;
+            }
+
+            if (isLiveRun)
+            {
+                foreach (var (k, v) in snap.Variables)
+                    vars[k] = v;
+            }
+
+            if (variableOverrides is not null)
+            {
+                foreach (var (k, v) in variableOverrides)
+                    vars[k] = v;
+            }
+
+            var nodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+            IReadOnlyDictionary<string, WorkflowValue>? lastNodeOutputs = null;
+            if (isLiveRun || (workflow is not null && string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal)))
+            {
+                foreach (var (nodeId, pin) in snap.NodePins)
+                {
+                    if (pin.Outputs is not null)
+                        nodeOutputs[nodeId] = pin.Outputs;
+                }
+
+                if (!string.IsNullOrEmpty(snap.ActiveNodeId) &&
+                    nodeOutputs.TryGetValue(snap.ActiveNodeId, out var activeOuts))
+                {
+                    lastNodeOutputs = activeOuts;
+                }
+                else
+                {
+                    foreach (var (_, outs) in nodeOutputs)
+                        lastNodeOutputs = outs;
+                }
+            }
+
+            var beforeVal = PreActionBaseline.Capture(_game.LatestSnapshot).ToWorkflowValue();
+            var exprCtx = new ExpressionContext(
+                vars,
+                nodeOutputs,
+                _game,
+                Before: beforeVal,
+                LastNodeOutputs: lastNodeOutputs);
+
+            if (isTemplate)
+            {
+                var rendered = await _expressions.RenderTemplateAsync(expression, exprCtx, linkedCts.Token).ConfigureAwait(false);
+                var elapsed = _time.GetElapsedTime(startTs).TotalMilliseconds;
+                return new ExpressionEvalResult(
+                    Ok: true,
+                    Value: WorkflowValue.FromString(rendered),
+                    ValueType: "string",
+                    Rendered: rendered,
+                    ElapsedMs: elapsed);
+            }
+            else
+            {
+                var value = await _expressions.EvaluateAsync(expression, exprCtx, linkedCts.Token).ConfigureAwait(false);
+                var elapsed = _time.GetElapsedTime(startTs).TotalMilliseconds;
+                var valueType = value.Kind switch
+                {
+                    WorkflowValueKind.Null => "null",
+                    WorkflowValueKind.Bool => "bool",
+                    WorkflowValueKind.Int => "int",
+                    WorkflowValueKind.Double => "float",
+                    WorkflowValueKind.String => "string",
+                    WorkflowValueKind.Json => "json",
+                    _ => "unknown"
+                };
+                return new ExpressionEvalResult(
+                    Ok: true,
+                    Value: value,
+                    ValueType: valueType,
+                    ElapsedMs: elapsed);
+            }
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            var elapsed = _time.GetElapsedTime(startTs).TotalMilliseconds;
+            return new ExpressionEvalResult(
+                Ok: false,
+                Error: $"Expression evaluation timed out after {effectiveTimeoutMs} ms.",
+                ElapsedMs: elapsed);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var elapsed = _time.GetElapsedTime(startTs).TotalMilliseconds;
+            return new ExpressionEvalResult(
+                Ok: false,
+                Error: ex.Message,
+                ElapsedMs: elapsed);
+        }
+    }
+
     /// <summary>
     /// Executes a single node in isolation against the current workflow variable defaults
     /// (plus any overrides) and returns its live NodePinSnapshot without altering any active run.

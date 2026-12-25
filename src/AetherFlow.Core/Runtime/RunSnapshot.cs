@@ -78,3 +78,11 @@ public sealed record RunSnapshot(
     double ElapsedMs = 0,
     string? ActiveNodeLabel = null,
     bool IsDryRun = false);
+
+public sealed record ExpressionEvalResult(
+    bool Ok,
+    WorkflowValue? Value = null,
+    string? ValueType = null,
+    string? Rendered = null,
+    string? Error = null,
+    double ElapsedMs = 0);
