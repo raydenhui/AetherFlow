@@ -223,6 +223,7 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("DrawWatchedInventoryTable", src, StringComparison.Ordinal);
         Assert.Contains("TryFindActiveLoopProgress", src, StringComparison.Ordinal);
         Assert.Contains("ImGui.ProgressBar(", src, StringComparison.Ordinal);
+        Assert.Contains("DrawLiveVariablesTelemetryTable", src, StringComparison.Ordinal);
     }
 
     [Fact]

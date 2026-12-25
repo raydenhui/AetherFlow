@@ -198,6 +198,11 @@ public sealed partial class RunnerHudWindow
             if (!string.IsNullOrEmpty(snap.StatusReason))
                 ImGui.TextWrapped($"Detail: {snap.StatusReason}");
 
+            if (snap.Status is RunStatus.Running or RunStatus.Paused)
+            {
+                DrawLiveVariablesTelemetryTable(snap, selected);
+            }
+
             if (_lastValidationErrors.Count > 0)
             {
                 ImGui.Spacing();
@@ -287,6 +292,58 @@ public sealed partial class RunnerHudWindow
             return true;
         }
         return false;
+    }
+
+    private static void DrawLiveVariablesTelemetryTable(RunSnapshot snap, WorkflowGraph? workflow)
+    {
+        var liveVars = snap.Variables;
+        ImGui.Spacing();
+        ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.CategoryHeaderBg);
+        var open = ImGui.CollapsingHeader($"Live Variables ({liveVars.Count})###liveVarsHeader", ImGuiTreeNodeFlags.DefaultOpen);
+        ImGui.PopStyleColor();
+        if (!open)
+            return;
+
+        if (liveVars.Count == 0)
+        {
+            ImGui.TextDisabled("No active runtime variables.");
+            return;
+        }
+
+        var declared = workflow?.Variables;
+        if (!ImGui.BeginTable("###liveVarsTable", 3,
+                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+        {
+            return;
+        }
+
+        ImGui.TableSetupColumn("Variable", ImGuiTableColumnFlags.WidthFixed, 170f);
+        ImGui.TableSetupColumn("Live Value", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthFixed, 76f);
+        ImGui.TableHeadersRow();
+
+        foreach (var (key, val) in liveVars)
+        {
+            ImGui.TableNextRow();
+            WorkflowVariable? def = null;
+            var isDeclared = declared is not null && declared.TryGetValue(key, out def);
+            var liveStr = val.AsString();
+            var changed = isDeclared && def is not null && !string.Equals(liveStr, def.Default.AsString(), StringComparison.Ordinal);
+
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted(key);
+
+            ImGui.TableNextColumn();
+            if (changed)
+                ImGui.TextColored(UiTheme.WarningColor, liveStr);
+            else
+                ImGui.TextUnformatted(liveStr);
+
+            ImGui.TableNextColumn();
+            ImGui.TextColored(isDeclared ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor, isDeclared ? "Declared" : "Runtime");
+        }
+
+        ImGui.EndTable();
     }
 
     private void DrawGameStateSection()

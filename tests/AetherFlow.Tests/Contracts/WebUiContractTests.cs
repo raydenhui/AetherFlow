@@ -175,6 +175,7 @@ public sealed class WebUiContractTests
             "game.searchItems",
             "game.setWatchedItems",
             "game.watchWorkflow",
+            "expression.eval",
             "settings.get",
             "settings.update",
             "settings.reset"
