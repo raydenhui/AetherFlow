@@ -40,8 +40,10 @@ import {
   normalizeItemId,
   normalizeSettings,
   normalizeTrigger,
+  parseBindingsText,
   parseConfigValue,
   resolveCompletionPresetExpression,
+  serializeBindingsText,
   slugifyWorkflowId,
   summarizeExtensions,
   togglePinnedItemId,
@@ -296,6 +298,7 @@ const els = {
 
   btnBackDashboard: $('btn-back-dashboard'),
   wfSelect: $('wf-select'),
+  subwfBreadcrumb: $('subwf-breadcrumb'),
   dirtyPill: $('dirty-pill'),
   btnWfMenu: $('btn-wf-menu'),
   wfMenu: $('wf-menu'),
@@ -1793,20 +1796,49 @@ function confirmDeleteWorkflow(wf) {
     requireCtrl: true,
     bodyHtml: `<p style="margin:0;color:var(--text-secondary);">Delete <strong>${escapeHtml(wf.name)}</strong> (<span class="mono">${escapeHtml(wf.id)}</span>)? This permanently removes the workflow file.</p><p style="margin:8px 0 0;font-size:12px;color:var(--warning);">Hold <kbd class="mono">Ctrl</kbd> while clicking Delete to confirm.</p>`,
     onSubmit: async () => {
-      await rpc('workflow.delete', { id: wf.id });
-      showToast(`Deleted "${wf.name}"`);
-      if (state.activeWorkflowId === wf.id) state.activeWorkflowId = null;
-      await refreshWorkflowList();
-      if (state.activeView === 'editor') {
-        const next = state.workflows[0];
-        if (next) await loadWorkflowById(next.id);
-        else {
-          store.load(null);
-          showView('dashboard');
-        }
+      const res = await rpc('workflow.delete', { id: wf.id, force: false });
+      if (res && res.deleted === false && Array.isArray(res.blockedBy) && res.blockedBy.length > 0) {
+        openForceDeleteBlockedDialog(wf, res.blockedBy);
+        return;
       }
+      await finalizeWorkflowDeletion(wf);
     }
   });
+}
+
+function openForceDeleteBlockedDialog(wf, blockedBy) {
+  const callersHtml = blockedBy
+    .map((ref) => `<li><strong>${escapeHtml(ref.workflowName || ref.workflowId)}</strong> (<span class="mono">${escapeHtml(ref.workflowId)}</span> · node <span class="mono">${escapeHtml(ref.nodeId)}</span>)</li>`)
+    .join('');
+  openDialog({
+    title: 'Workflow Referenced by Callers',
+    confirmLabel: 'Delete Anyway',
+    confirmClass: 'btn btn-danger',
+    requireCtrl: true,
+    bodyHtml: `
+      <p style="margin:0 0 8px;color:var(--text-secondary);"><strong>${escapeHtml(wf.name)}</strong> (<span class="mono">${escapeHtml(wf.id)}</span>) is still called by ${blockedBy.length} sub-workflow reference(s):</p>
+      <ul style="margin:0 0 10px 18px;padding:0;font-size:12px;color:var(--text);">${callersHtml}</ul>
+      <p style="margin:0;font-size:12px;color:var(--warning);">Deleting it will leave those callers broken. Hold <kbd class="mono">Ctrl</kbd> and click Delete Anyway to force deletion.</p>
+    `,
+    onSubmit: async () => {
+      await rpc('workflow.delete', { id: wf.id, force: true });
+      await finalizeWorkflowDeletion(wf);
+    }
+  });
+}
+
+async function finalizeWorkflowDeletion(wf) {
+  showToast(`Deleted "${wf.name}"`);
+  if (state.activeWorkflowId === wf.id) state.activeWorkflowId = null;
+  await refreshWorkflowList();
+  if (state.activeView === 'editor') {
+    const next = state.workflows[0];
+    if (next) await loadWorkflowById(next.id);
+    else {
+      store.load(null);
+      showView('dashboard');
+    }
+  }
 }
 
 // =============================================================================
@@ -5961,10 +5993,14 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
                     ? `<button type="button" class="btn btn-xs picker-btn">Capture Menu</button>`
                     : (p.fieldType === 'levePicker'
                         ? `<button type="button" class="btn btn-xs picker-btn">Pick Leve</button>`
-                        : ''))));
+                        : (p.fieldType === 'workflowPicker'
+                            ? `<button type="button" class="btn btn-xs picker-btn">Open Sub-Workflow</button>`
+                            : '')))));
       const itemBadgeHtml = p.fieldType === 'itemPicker'
         ? `<div class="picker-value-badge hidden"></div>`
-        : '';
+        : (p.fieldType === 'workflowPicker'
+            ? `<div class="wf-picker-wrap" style="margin-top:6px;"><select class="input wf-picker-select"><option value="">-- Choose saved sub-workflow --</option></select><div class="wf-contract-panel hidden"></div></div>`
+            : '');
       const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
       const previewRowHtml = supportsLiveExpr
         ? `<div class="expr-preview-row${isExprMode ? '' : ' hidden'}"><button type="button" class="btn btn-xs btn-expr-eval" title="Evaluate against live game state (Ctrl+Enter)">Evaluate</button><span class="expr-preview-pill">Ctrl+Enter to preview</span></div>`
@@ -6105,11 +6141,21 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
                   showToast(`Selected leve: ${title}`);
                 }
               });
+            } else if (p.fieldType === 'workflowPicker') {
+              const targetId = inp.value.trim();
+              if (!targetId) {
+                showToast('Select a target sub-workflow first.');
+              } else {
+                await openSubWorkflowWithBreadcrumb(targetId);
+              }
             }
           } catch (err) {
             showToast(`Capture failed: ${err.message}`);
           }
         });
+      }
+      if (p.fieldType === 'workflowPicker') {
+        wireWorkflowPickerControl(group, node, p, inp, onAnyChange);
       }
       group.querySelectorAll('.quick-var-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
@@ -7824,11 +7870,13 @@ function openRenameWorkflowDialog() {
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Display Name</label><input id="d-rname" class="input" value="${escapeHtml(wf.name)}" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow ID</label><input id="d-rid" class="input mono" value="${escapeHtml(wf.id)}" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Description</label><input id="d-rdesc" class="input" value="${escapeHtml(wf.description || '')}" /></div>
+      <label class="switch-row"><span>Update references in caller workflows</span><span class="switch"><input id="d-rupdrefs" type="checkbox" checked /><span class="switch-track"></span></span></label>
     `,
     onSubmit: async (root) => {
       const name = root.querySelector('#d-rname').value.trim();
       const newId = root.querySelector('#d-rid').value.trim();
       const description = root.querySelector('#d-rdesc').value;
+      const updateReferences = root.querySelector('#d-rupdrefs').checked;
       if (!name) throw new Error('Name cannot be empty.');
       if (!SAFE_ID_RE.test(newId)) throw new Error('Workflow ID must be 1-64 chars: letters, digits, "-" or "_".');
       if (newId !== wf.id && state.workflows.some((w) => w.id.toLowerCase() === newId.toLowerCase() && w.id !== wf.id)) {
@@ -7836,17 +7884,19 @@ function openRenameWorkflowDialog() {
       }
 
       store.updateWorkflowMeta({ name, description });
+      let updatedCount = 0;
       if (newId !== wf.id) {
         await rpc('workflow.save', { workflow: store.workflow });
-        const res = await rpc('workflow.rename', { oldId: wf.id, newId, newName: name });
+        const res = await rpc('workflow.rename', { oldId: wf.id, newId, newName: name, updateReferences });
         store.load(res.workflow);
         state.activeWorkflowId = res.id;
+        updatedCount = Array.isArray(res.updatedCallers) ? res.updatedCallers.length : 0;
       } else {
         await rpc('workflow.save', { workflow: store.workflow });
         store.markSaved();
       }
       await refreshWorkflowList();
-      showToast(`Renamed to "${name}"`);
+      showToast(updatedCount > 0 ? `Renamed to "${name}" (updated ${updatedCount} caller(s))` : `Renamed to "${name}"`);
     }
   });
 }
@@ -8220,28 +8270,43 @@ function openVariableDialog(existingKey = null) {
       ? JSON.stringify(existing.default)
       : String(existing.default ?? ''))
     : '';
+  const curDir = existing && existing.direction ? existing.direction : 'local';
   openDialog({
     title: existing ? `Edit Variable "${existingKey}"` : 'Add Workflow Variable',
     confirmLabel: existing ? 'Save Variable' : 'Add Variable',
     bodyHtml: `
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Variable Name</label><input id="d-vname" class="input mono" value="${escapeHtml(existingKey || '')}" placeholder="e.g. maxLoops" /></div>
-      <div><label class="field-label" style="display:block;margin-bottom:5px;">Type</label>
-        <select id="d-vtype" class="input">
-          <option value="string" ${(!existing || existing.type === 'string') ? 'selected' : ''}>string</option>
-          <option value="int" ${(existing && existing.type === 'int') ? 'selected' : ''}>int</option>
-          <option value="float" ${(existing && existing.type === 'float') ? 'selected' : ''}>float</option>
-          <option value="bool" ${(existing && existing.type === 'bool') ? 'selected' : ''}>bool</option>
-          <option value="json" ${(existing && existing.type === 'json') ? 'selected' : ''}>json (object / array)</option>
-        </select></div>
+      <div class="resilience-grid">
+        <div><label class="field-label" style="display:block;margin-bottom:5px;">Type</label>
+          <select id="d-vtype" class="input">
+            <option value="string" ${(!existing || existing.type === 'string') ? 'selected' : ''}>string</option>
+            <option value="int" ${(existing && existing.type === 'int') ? 'selected' : ''}>int</option>
+            <option value="float" ${(existing && existing.type === 'float') ? 'selected' : ''}>float</option>
+            <option value="bool" ${(existing && existing.type === 'bool') ? 'selected' : ''}>bool</option>
+            <option value="json" ${(existing && existing.type === 'json') ? 'selected' : ''}>json (object / array)</option>
+          </select></div>
+        <div><label class="field-label" style="display:block;margin-bottom:5px;">Contract Direction</label>
+          <select id="d-vdir" class="input">
+            <option value="local" ${curDir === 'local' ? 'selected' : ''}>local (internal)</option>
+            <option value="input" ${curDir === 'input' ? 'selected' : ''}>input (caller passes)</option>
+            <option value="output" ${curDir === 'output' ? 'selected' : ''}>output (returned)</option>
+            <option value="inout" ${curDir === 'inout' ? 'selected' : ''}>inout (input + output)</option>
+          </select></div>
+      </div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Default Value</label><input id="d-vdef" class="input mono" value="${escapeHtml(formattedDefault)}" placeholder="e.g. {} or [] for json" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">HUD Label</label><input id="d-vlabel" class="input" value="${escapeHtml(existing ? (existing.label || existingKey) : '')}" placeholder="Optional display label" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Description (Optional)</label><input id="d-vdesc" class="input" value="${escapeHtml(existing ? (existing.description || '') : '')}" placeholder="Helpful hint for sub-workflow callers" /></div>
+      <label class="switch-row"><span>Required Input (warn if unbound)</span><span class="switch"><input id="d-vreq" type="checkbox" ${(existing && existing.required) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
       <label class="switch-row"><span>Expose in Runner HUD</span><span class="switch"><input id="d-vexp" type="checkbox" ${(!existing || existing.exposed) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
     `,
     onSubmit: (root) => {
       const name = root.querySelector('#d-vname').value.trim();
       const type = root.querySelector('#d-vtype').value;
+      const direction = root.querySelector('#d-vdir').value;
       let defVal = root.querySelector('#d-vdef').value;
       const label = root.querySelector('#d-vlabel').value.trim();
+      const description = root.querySelector('#d-vdesc').value.trim();
+      const required = root.querySelector('#d-vreq').checked;
       const exposed = root.querySelector('#d-vexp').checked;
       if (!name) throw new Error('Variable name is required.');
       if (type === 'json') {
@@ -8256,11 +8321,12 @@ function openVariableDialog(existingKey = null) {
           }
         }
       }
+      const varDef = { type, direction, default: defVal, exposed, required, label: label || name, description };
       if (existing) {
         if (name !== existingKey && !store.renameVariable(existingKey, name)) throw new Error(`Variable "${name}" already exists.`);
-        store.updateVariable(name, { type, default: defVal, exposed, label: label || name });
+        store.updateVariable(name, varDef);
       } else {
-        if (!store.addVariable(name, { type, default: defVal, exposed, label: label || name })) throw new Error(`Variable "${name}" already exists.`);
+        if (!store.addVariable(name, varDef)) throw new Error(`Variable "${name}" already exists.`);
       }
       refreshAfterVariableChange();
       showToast(existing ? `Updated "${name}"` : `Added variable "${name}"`);
@@ -9882,6 +9948,135 @@ els.nodeLayer.addEventListener('click', (e) => {
     openTriggersModal();
   }
 });
+
+// =============================================================================
+// 15C. Sub-Workflow Picker, Contract Binding Panel & Caller Breadcrumb
+// =============================================================================
+
+const subWorkflowBreadcrumbs = [];
+
+function renderSubWorkflowBreadcrumbs() {
+  if (!els.subwfBreadcrumb) return;
+  if (subWorkflowBreadcrumbs.length === 0) {
+    els.subwfBreadcrumb.classList.add('hidden');
+    els.subwfBreadcrumb.innerHTML = '';
+    return;
+  }
+  const prev = subWorkflowBreadcrumbs[subWorkflowBreadcrumbs.length - 1];
+  els.subwfBreadcrumb.classList.remove('hidden');
+  els.subwfBreadcrumb.innerHTML = `<button type="button" class="subwf-crumb-btn" title="Jump back to caller workflow">← Back to ${escapeHtml(prev.name || prev.id)}</button>`;
+  els.subwfBreadcrumb.querySelector('.subwf-crumb-btn').addEventListener('click', async () => {
+    const target = subWorkflowBreadcrumbs.pop();
+    renderSubWorkflowBreadcrumbs();
+    if (target && target.id) {
+      await loadWorkflowById(target.id);
+    }
+  });
+}
+
+async function openSubWorkflowWithBreadcrumb(targetId) {
+  if (!targetId || (store.workflow && store.workflow.id === targetId)) return;
+  if (store.workflow) {
+    subWorkflowBreadcrumbs.push({ id: store.workflow.id, name: store.workflow.name });
+  }
+  renderSubWorkflowBreadcrumbs();
+  await loadWorkflowById(targetId);
+}
+
+function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
+  const select = group.querySelector('.wf-picker-select');
+  const panel = group.querySelector('.wf-contract-panel');
+  if (!select || !panel) return;
+
+  const curWfId = store.workflow ? store.workflow.id : '';
+  const candidates = (state.workflows || []).filter((w) => w.id !== curWfId);
+  select.innerHTML = '<option value="">-- Choose saved sub-workflow --</option>'
+    + candidates.map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === inp.value.trim() ? 'selected' : ''}>${escapeHtml(w.name)} (${escapeHtml(w.id)})</option>`).join('');
+
+  async function refreshContractPanel(targetId) {
+    const cleanId = String(targetId || '').trim();
+    if (!cleanId || cleanId.includes('{{') || !state.connected) {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+      return;
+    }
+    try {
+      const contract = await rpc('workflow.getContract', { id: cleanId });
+      if (!contract || !Array.isArray(contract.inputs)) {
+        panel.classList.add('hidden');
+        return;
+      }
+      const latestNode = store.getNode(node.id) || node;
+      const bindingMap = parseBindingsText(latestNode.config && latestNode.config.inputBindings);
+      const inputsHtml = contract.inputs.length > 0
+        ? `<div class="section-label" style="margin:0 0 4px;">Contract Inputs (${contract.inputs.length})</div>`
+          + contract.inputs.map((v) => `
+            <div class="wf-contract-row">
+              <div class="field-label-row">
+                <label class="field-label mono" style="font-size:11px;">${escapeHtml(v.name)}${v.required ? ' *' : ''}</label>
+                <span class="mono" style="font-size:10px;color:var(--muted);">${escapeHtml(v.type)}</span>
+              </div>
+              <input class="input mono wf-contract-input" data-ckey="${escapeHtml(v.name)}" value="${escapeHtml(bindingMap[v.name] || '')}" placeholder="${escapeHtml(v.description || `Expression (default: ${v.default ?? 'null'})`)}" />
+            </div>
+          `).join('')
+        : '<div class="field-help" style="margin:0;">No declared <code>input</code> variables on target workflow.</div>';
+
+      const outputsHtml = Array.isArray(contract.outputs) && contract.outputs.length > 0
+        ? `<div class="section-label" style="margin:6px 0 4px;">Auto-Wired Outputs (${contract.outputs.length})</div>
+           <div class="wf-contract-chips">${contract.outputs.map((o) => {
+             const expr = `nodes.${node.id}.${o.name}`;
+             return `<button type="button" class="wf-contract-chip" data-copy="${escapeHtml(expr)}" title="Click to copy ${escapeHtml(expr)}">${escapeHtml(expr)}</button>`;
+           }).join('')}</div>`
+        : '';
+
+      panel.innerHTML = inputsHtml + outputsHtml;
+      panel.classList.remove('hidden');
+
+      panel.querySelectorAll('.wf-contract-input').forEach((ci) => {
+        ci.addEventListener('input', () => {
+          const curNode = store.getNode(node.id);
+          const nextMap = parseBindingsText(curNode && curNode.config && curNode.config.inputBindings);
+          const k = ci.dataset.ckey;
+          const val = ci.value.trim();
+          if (val) nextMap[k] = val;
+          else delete nextMap[k];
+          const serialized = serializeBindingsText(nextMap);
+          store.updateNode(node.id, { config: { inputBindings: serialized } });
+          onAnyChange();
+        });
+      });
+
+      panel.querySelectorAll('.wf-contract-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const expr = chip.dataset.copy;
+          if (navigator.clipboard) navigator.clipboard.writeText(expr).catch(() => {});
+          showToast(`Copied ${expr}`);
+        });
+      });
+    } catch {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+    }
+  }
+
+  select.addEventListener('change', () => {
+    const val = select.value;
+    if (!val) return;
+    inp.value = val;
+    store.updateNode(node.id, { config: { [p.key]: val } });
+    onAnyChange();
+    refreshContractPanel(val);
+  });
+
+  inp.addEventListener('change', () => {
+    select.value = inp.value.trim();
+    refreshContractPanel(inp.value.trim());
+  });
+
+  if (inp.value.trim()) {
+    refreshContractPanel(inp.value.trim());
+  }
+}
 
 // =============================================================================
 // 16. Boot

@@ -309,18 +309,103 @@ function coerceVariableDefault(raw, type) {
   }
 }
 
+export const VALID_VAR_DIRECTIONS = ['local', 'input', 'output', 'inout'];
+
+export function normalizeVarDirection(raw) {
+  const lower = String(raw || 'local').trim().toLowerCase();
+  return VALID_VAR_DIRECTIONS.includes(lower) ? lower : 'local';
+}
+
 function normalizeVariableDef(name, def = {}) {
   const type = VALID_VAR_TYPES.has(def.type) ? def.type : 'string';
   const defaultVal = Object.prototype.hasOwnProperty.call(def, 'default')
     ? coerceVariableDefault(def.default, type)
     : coerceVariableDefault(undefined, type);
-
-  return {
+  const direction = normalizeVarDirection(def.direction);
+  const out = {
     type,
     default: defaultVal,
     exposed: Boolean(def.exposed),
     label: typeof def.label === 'string' && def.label.trim() !== '' ? def.label : name
   };
+  if (direction !== 'local') out.direction = direction;
+  if (def.required) out.required = true;
+  if (typeof def.description === 'string' && def.description.trim() !== '') out.description = def.description.trim();
+  return out;
+}
+
+/**
+ * Parse comma-separated key=expr pairs or a JSON object string into a plain key -> expression map.
+ */
+export function parseBindingsText(raw) {
+  const map = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (k.trim()) map[k.trim()] = v === null || v === undefined ? '' : String(v);
+    }
+    return map;
+  }
+  const text = String(raw ?? '').trim();
+  if (!text) return map;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k.trim()) map[k.trim()] = typeof v === 'string' ? v : JSON.stringify(v);
+        }
+        return map;
+      }
+    } catch {
+      // Fallback to comma parser.
+    }
+  }
+  let depth = 0;
+  let quote = '';
+  let start = 0;
+  const segments = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\' && i + 1 < text.length) { i++; continue; }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === '"' || c === '\'') { quote = c; continue; }
+    if (c === '(' || c === '[' || c === '{') { depth++; continue; }
+    if (c === ')' || c === ']' || c === '}') { if (depth > 0) depth--; continue; }
+    if (c === ',' && depth === 0) {
+      const seg = text.slice(start, i).trim();
+      if (seg) segments.push(seg);
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) segments.push(tail);
+  for (const seg of segments) {
+    const eq = seg.indexOf('=');
+    if (eq > 0) {
+      const key = seg.slice(0, eq).trim();
+      const val = seg.slice(eq + 1).trim();
+      if (key) map[key] = val;
+    }
+  }
+  return map;
+}
+
+/**
+ * Serialize a plain key -> expression map back into canonical comma-separated key=expr pairs.
+ */
+export function serializeBindingsText(map) {
+  if (!map || typeof map !== 'object') return '';
+  const pairs = [];
+  for (const [k, v] of Object.entries(map)) {
+    const key = String(k || '').trim();
+    const val = String(v ?? '').trim();
+    if (!key || !val) continue;
+    pairs.push(`${key}=${val}`);
+  }
+  return pairs.join(', ');
 }
 
 function normalizeOffset(offset) {
@@ -4060,12 +4145,15 @@ export class GraphStore {
       ? patch.default
       : current.default;
 
-    const nextDef = {
+    const nextDef = normalizeVariableDef(name, {
       type: nextType,
-      default: coerceVariableDefault(rawDefault, nextType),
+      default: rawDefault,
       exposed: patch.exposed !== undefined ? Boolean(patch.exposed) : Boolean(current.exposed),
-      label: typeof patch.label === 'string' && patch.label.trim() !== '' ? patch.label : (current.label || name)
-    };
+      label: typeof patch.label === 'string' && patch.label.trim() !== '' ? patch.label : (current.label || name),
+      direction: patch.direction !== undefined ? patch.direction : current.direction,
+      required: patch.required !== undefined ? Boolean(patch.required) : Boolean(current.required),
+      description: patch.description !== undefined ? patch.description : current.description
+    });
 
     this._workflow.variables[name] = nextDef;
 
