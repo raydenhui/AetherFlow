@@ -8,7 +8,7 @@
  * browsers (<script type="module">) and offline `node --test` suites.
  */
 
-const VALID_VAR_TYPES = new Set(['string', 'int', 'float', 'bool']);
+const VALID_VAR_TYPES = new Set(['string', 'int', 'float', 'bool', 'json']);
 const VALID_ROUTINGS = new Set(['bezier', 'step', 'straight']);
 const VALID_WHEEL_MODES = new Set(['zoom', 'auto', 'pan']);
 const VALID_ALIGN_MODES = new Set([
@@ -231,6 +231,25 @@ function coerceVariableDefault(raw, type) {
       if (typeof raw === 'boolean') return raw;
       if (typeof raw === 'number') return raw !== 0;
       return String(raw ?? '').trim().toLowerCase() === 'true';
+    }
+    case 'json': {
+      if (raw !== null && raw !== undefined && typeof raw === 'object') {
+        try {
+          return JSON.parse(JSON.stringify(raw));
+        } catch {
+          return {};
+        }
+      }
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed === '') return {};
+        try {
+          return JSON.parse(trimmed);
+        } catch {
+          return {};
+        }
+      }
+      return {};
     }
     case 'string':
     default:

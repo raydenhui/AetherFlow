@@ -75,6 +75,25 @@ export const NODE_GUIDE_META = {
     errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
     exampleConfig: { condition: 'leveAllowances() > 0 && itemCount(vars.itemId, true) >= 3' }
   },
+  'core.switch': {
+    shortDesc: 'Routes to up to 4 branches by matching a value or boolean rules.',
+    tip: 'Use value mode for zone/state dispatch or rules mode for ordered priority guards.',
+    portNotes: {
+      'exec.in': 'Enters the multi-branch check.',
+      'exec.case1': 'Taken when Case 1 matches.',
+      'exec.case2': 'Taken when Case 2 matches.',
+      'exec.case3': 'Taken when Case 3 matches (caseCount >= 3).',
+      'exec.case4': 'Taken when Case 4 matches (caseCount == 4).',
+      'exec.default': 'Taken when no active case matches.',
+      'exec.error': 'Taken if expression evaluation faults.'
+    },
+    outputs: [
+      { key: 'matchedCase', type: 'int', desc: '1–4 for matched case, or 0 for Default.' },
+      { key: 'matchedValue', type: 'any', desc: 'Evaluated valueExpression or rule boolean.' }
+    ],
+    errors: ['INVALID_SWITCH_MODE', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { mode: 'value', valueExpression: 'world.territoryId', caseCount: '2', case1: '962', case2: '129' }
+  },
   'core.while': {
     shortDesc: 'Repeats while true, guarded by a maxIterations cap.',
     tip: 'Bind maxIterations to {{ vars.maxLoops }} to adjust limits from the in-game HUD.',
@@ -109,6 +128,24 @@ export const NODE_GUIDE_META = {
     ],
     errors: ['INVALID_STEP', 'EXPRESSION_ERROR', 'TIMEOUT'],
     exampleConfig: { from: 0, to: 5, step: 1, indexVar: 'i' }
+  },
+  'core.forEach': {
+    shortDesc: 'Iterates a snapshotted JSON array item-by-item or in batches.',
+    tip: 'Use $item / $index (or vars.item / vars.index) inside the loop body.',
+    portNotes: {
+      'exec.in': 'Connect initial entry and the loop body return wire here.',
+      'exec.body': 'Runs once per item or batch slice.',
+      'exec.done': 'Exits cleanly when array is empty, null, or exhausted.',
+      'exec.error': 'Runs on non-array input or maxIterations exceeded.'
+    },
+    outputs: [
+      { key: 'item', type: 'any', desc: 'Current element (batchSize=1) or JSON array slice.' },
+      { key: 'index', type: 'int', desc: '0-based iteration index.' },
+      { key: 'totalItems', type: 'int', desc: 'Total snapshotted array length.' },
+      { key: 'iterations', type: 'int', desc: 'Total completed iterations (on Done).' }
+    ],
+    errors: ['INVALID_ARRAY', 'MAX_ITERATIONS_EXCEEDED', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { itemsExpression: 'vars.items', batchSize: 1, itemVar: 'item', indexVar: 'index', maxIterations: 200 }
   },
   'core.delay': {
     shortDesc: 'Pauses off-thread for a fixed duration (0–600,000 ms).',
@@ -177,6 +214,21 @@ export const NODE_GUIDE_META = {
     ],
     errors: ['INVALID_VAR', 'EXPRESSION_ERROR', 'TIMEOUT'],
     exampleConfig: { name: 'counter', expression: 'vars.counter + 1' }
+  },
+  'core.transform': {
+    shortDesc: 'Reshapes, parses, filters, or maps structured JSON payloads.',
+    tip: 'Use $json / $prev to chain transforms without creating intermediate variables.',
+    portNotes: {
+      'exec.in': 'Runs the off-thread JSON transform.',
+      'exec.out': 'Continues with set fields and full json output.',
+      'exec.error': 'Fires on malformed JSON, non-array input, or expression error.'
+    },
+    outputs: [
+      { key: 'json', type: 'json', desc: 'Full resulting JSON object or array.' },
+      { key: 'count', type: 'int', desc: 'Result length in filterArray / mapArray modes.' }
+    ],
+    errors: ['INVALID_TRANSFORM_MODE', 'INVALID_TRANSFORM_CONFIG', 'INVALID_ARRAY', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { mode: 'setFields', sourceExpression: '$json', fields: '{"ready": "character.gil >= 1000"}', keepOnlySet: false }
   },
   'core.log': {
     shortDesc: 'Writes a formatted message to Console and Runner HUD.',
@@ -677,7 +729,30 @@ export const EXPRESSION_CATALOG_DEFAULTS = [
   { id: 'len', group: 'Utilities', kind: 'function', signature: 'len(value)', returnType: 'int', threadingMode: 'Pure', description: 'Length of string, JSON array, or JSON object.', example: 'len(vars.lastErrorCode) > 0', legacyAlias: null, snapshotKey: null },
   { id: 'contains', group: 'Utilities', kind: 'function', signature: 'contains(haystack, needle)', returnType: 'bool', threadingMode: 'Pure', description: 'Case-insensitive substring check.', example: 'contains(nodes.n_menu.matchedText, "Leve")', legacyAlias: null, snapshotKey: null },
   { id: 'min', group: 'Utilities', kind: 'function', signature: 'min(a, b)', returnType: 'number', threadingMode: 'Pure', description: 'Smaller of two numbers.', example: 'min(leves.allowances, vars.maxLoops)', legacyAlias: null, snapshotKey: null },
-  { id: 'max', group: 'Utilities', kind: 'function', signature: 'max(a, b)', returnType: 'number', threadingMode: 'Pure', description: 'Larger of two numbers.', example: 'max(vars.retryDelay, 250)', legacyAlias: null, snapshotKey: null }
+  { id: 'max', group: 'Utilities', kind: 'function', signature: 'max(a, b)', returnType: 'number', threadingMode: 'Pure', description: 'Larger of two numbers.', example: 'max(vars.retryDelay, 250)', legacyAlias: null, snapshotKey: null },
+  { id: 'jsonParse', group: 'Utilities', kind: 'function', signature: 'jsonParse(str)', returnType: 'json', threadingMode: 'Pure', description: 'Parses a JSON string into a cached structured value (max 1 MiB, depth 32).', example: 'jsonParse(vars.rawPayload).items[0]', legacyAlias: null, snapshotKey: null },
+  { id: 'jsonStringify', group: 'Utilities', kind: 'function', signature: 'jsonStringify(val[, pretty])', returnType: 'string', threadingMode: 'Pure', description: 'Serializes any value to compact or indented JSON text.', example: 'jsonStringify($json, true)', legacyAlias: null, snapshotKey: null },
+  { id: 'keys', group: 'Utilities', kind: 'function', signature: 'keys(obj)', returnType: 'array', threadingMode: 'Pure', description: 'Returns a JSON array of property names from a JSON object.', example: 'keys(vars.config)', legacyAlias: null, snapshotKey: null },
+  { id: 'values', group: 'Utilities', kind: 'function', signature: 'values(obj)', returnType: 'array', threadingMode: 'Pure', description: 'Returns a JSON array of property values from a JSON object.', example: 'values(vars.config)', legacyAlias: null, snapshotKey: null },
+  { id: 'hasKey', group: 'Utilities', kind: 'function', signature: 'hasKey(obj, key)', returnType: 'bool', threadingMode: 'Pure', description: 'True if the JSON object contains the specified property key.', example: 'hasKey($json, "itemId")', legacyAlias: null, snapshotKey: null },
+  { id: 'jsonMerge', group: 'Utilities', kind: 'function', signature: 'jsonMerge(objA, objB)', returnType: 'object', threadingMode: 'Pure', description: 'Shallow-merges two JSON objects (objB keys override objA).', example: 'jsonMerge(vars.defaults, $json)', legacyAlias: null, snapshotKey: null },
+  { id: 'first', group: 'Utilities', kind: 'function', signature: 'first(arr)', returnType: 'any', threadingMode: 'Pure', description: 'Returns the first element of a JSON array, or null if empty.', example: 'first(vars.items)', legacyAlias: null, snapshotKey: null },
+  { id: 'last', group: 'Utilities', kind: 'function', signature: 'last(arr)', returnType: 'any', threadingMode: 'Pure', description: 'Returns the last element of a JSON array, or null if empty.', example: 'last(vars.items)', legacyAlias: null, snapshotKey: null },
+  { id: 'slice', group: 'Utilities', kind: 'function', signature: 'slice(arr, start[, end])', returnType: 'array', threadingMode: 'Pure', description: 'Slices a JSON array or string (supports negative indices).', example: 'slice(vars.items, 0, 5)', legacyAlias: null, snapshotKey: null },
+  { id: 'pluck', group: 'Utilities', kind: 'function', signature: 'pluck(arr, fieldPath)', returnType: 'array', threadingMode: 'Pure', description: 'Extracts a dotted field path from every object in a JSON array.', example: 'pluck(vars.items, "itemId")', legacyAlias: null, snapshotKey: null },
+  { id: 'where', group: 'Utilities', kind: 'function', signature: 'where(arr, fieldPath, op, value)', returnType: 'array', threadingMode: 'Pure', description: 'Filters a JSON array using ==, !=, <, <=, >, >=, contains, startsWith, or endsWith.', example: 'where(vars.items, "qty", ">=", 3)', legacyAlias: null, snapshotKey: null },
+  { id: 'find', group: 'Utilities', kind: 'function', signature: 'find(arr, fieldPath, value)', returnType: 'any', threadingMode: 'Pure', description: 'Returns the first element whose fieldPath equals value, or null.', example: 'find(vars.items, "name", "Tsai tou Vounou")', legacyAlias: null, snapshotKey: null },
+  { id: 'includes', group: 'Utilities', kind: 'function', signature: 'includes(arr, value)', returnType: 'bool', threadingMode: 'Pure', description: 'True if a JSON array contains value (or string contains substring).', example: 'includes(vars.zones, world.territoryId)', legacyAlias: null, snapshotKey: null },
+  { id: 'sum', group: 'Utilities', kind: 'function', signature: 'sum(arr[, fieldPath])', returnType: 'number', threadingMode: 'Pure', description: 'Sums numeric elements or a numeric field path across a JSON array.', example: 'sum(vars.items, "qty")', legacyAlias: null, snapshotKey: null },
+  { id: 'split', group: 'Utilities', kind: 'function', signature: 'split(str, sep)', returnType: 'array', threadingMode: 'Pure', description: 'Splits a string by separator into a JSON array of strings.', example: 'split("a,b,c", ",")', legacyAlias: null, snapshotKey: null },
+  { id: 'join', group: 'Utilities', kind: 'function', signature: 'join(arr, sep)', returnType: 'string', threadingMode: 'Pure', description: 'Joins JSON array elements into a string with separator.', example: 'join(vars.names, ", ")', legacyAlias: null, snapshotKey: null },
+  { id: 'trim', group: 'Utilities', kind: 'function', signature: 'trim(s)', returnType: 'string', threadingMode: 'Pure', description: 'Removes leading and trailing whitespace.', example: 'trim($json.text)', legacyAlias: null, snapshotKey: null },
+  { id: 'lower', group: 'Utilities', kind: 'function', signature: 'lower(s)', returnType: 'string', threadingMode: 'Pure', description: 'Converts a string to lowercase.', example: 'lower(target.name)', legacyAlias: null, snapshotKey: null },
+  { id: 'upper', group: 'Utilities', kind: 'function', signature: 'upper(s)', returnType: 'string', threadingMode: 'Pure', description: 'Converts a string to uppercase.', example: 'upper(vars.code)', legacyAlias: null, snapshotKey: null },
+  { id: 'round', group: 'Utilities', kind: 'function', signature: 'round(n[, digits])', returnType: 'number', threadingMode: 'Pure', description: 'Rounds a number to digits decimal places (default 0).', example: 'round(target.distance, 1)', legacyAlias: null, snapshotKey: null },
+  { id: 'coalesce', group: 'Utilities', kind: 'function', signature: 'coalesce(a, b, ...)', returnType: 'any', threadingMode: 'Pure', description: 'Returns the first non-null argument.', example: 'coalesce(vars.overrideId, vars.defaultId)', legacyAlias: null, snapshotKey: null },
+  { id: 'typeOf', group: 'Utilities', kind: 'function', signature: 'typeOf(v)', returnType: 'string', threadingMode: 'Pure', description: 'Returns null, bool, int, double, string, array, or object.', example: 'typeOf(vars.payload) == "array"', legacyAlias: null, snapshotKey: null },
+  { id: 'isNull', group: 'Utilities', kind: 'function', signature: 'isNull(v)', returnType: 'bool', threadingMode: 'Pure', description: 'True only when value is null.', example: 'isNull($json.error)', legacyAlias: null, snapshotKey: null }
 ];
 
 /**
