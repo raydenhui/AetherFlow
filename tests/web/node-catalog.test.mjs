@@ -392,3 +392,24 @@ test('GAME_STATE_GROUPS defines all 8 namespace sections and matchesGameStateQue
   assert.equal(matchesGameStateQuery('missing_xyz', 'Character', 'Gil', 'character.gil'), false);
 });
 
+test('groupNodeCatalog with inlineInsertOnly excludes core.start, zero-input, and terminal zero-normal-output schemas', () => {
+  const schemas = [
+    { typeId: 'core.start', displayName: 'Start', category: 'Control Flow', execInputs: [], execOutputs: [{ id: 'exec.out', label: 'Out' }] },
+    { typeId: 'core.return', displayName: 'Return', category: 'Control Flow', execInputs: [{ id: 'exec.in', label: 'In' }], execOutputs: [{ id: 'exec.error', label: 'OnError' }] },
+    { typeId: 'custom.sink', displayName: 'Sink', category: 'Control Flow', execInputs: [{ id: 'exec.in', label: 'In' }], execOutputs: [] },
+    { typeId: 'custom.trigger', displayName: 'Trigger', category: 'Control Flow', execInputs: [], execOutputs: [{ id: 'exec.out', label: 'Out' }] },
+    { typeId: 'core.if', displayName: 'If Branch', category: 'Control Flow', execInputs: [{ id: 'exec.in', label: 'In' }], execOutputs: [{ id: 'exec.true', label: 'True' }, { id: 'exec.false', label: 'False' }, { id: 'exec.error', label: 'OnError' }] },
+    { typeId: 'ext.vnav.move', displayName: 'Move To', category: 'Movement', execInputs: [{ id: 'exec.in', label: 'In' }], execOutputs: [{ id: 'exec.out', label: 'Out' }] }
+  ];
+
+  const grouped = groupNodeCatalog(schemas, { includeStart: false, inlineInsertOnly: true });
+  const ids = grouped.groups.flatMap((g) => g.items.map((i) => i.typeId));
+  assert.deepEqual(ids, ['core.if', 'ext.vnav.move']);
+
+  const customFiltered = groupNodeCatalog(schemas, {
+    includeStart: false,
+    filter: (item) => item.category === 'Movement'
+  });
+  assert.deepEqual(customFiltered.groups.flatMap((g) => g.items.map((i) => i.typeId)), ['ext.vnav.move']);
+});
+

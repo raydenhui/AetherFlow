@@ -512,6 +512,8 @@ export function buildNodeCatalogItem(schema) {
  */
 export function groupNodeCatalog(schemas, options = {}) {
   const includeStart = options.includeStart !== false;
+  const inlineInsertOnly = Boolean(options.inlineInsertOnly);
+  const filterFn = typeof options.filter === 'function' ? options.filter : null;
   const search = String(options.search || '').trim().toLowerCase();
   const selectedCategory = typeof options.category === 'string' && options.category.trim() !== ''
     ? options.category.trim()
@@ -523,6 +525,15 @@ export function groupNodeCatalog(schemas, options = {}) {
     const item = buildNodeCatalogItem(raw);
     if (!item || seen.has(item.typeId)) continue;
     if (!includeStart && item.typeId === 'core.start') continue;
+    if (inlineInsertOnly) {
+      if (item.typeId === 'core.start') continue;
+      if (!Array.isArray(item.execInputs) || item.execInputs.length === 0) continue;
+      const normalOutputs = Array.isArray(item.execOutputs)
+        ? item.execOutputs.filter((p) => p && typeof p.id === 'string' && p.id !== 'exec.error')
+        : [];
+      if (normalOutputs.length === 0) continue;
+    }
+    if (filterFn && !filterFn(item)) continue;
     seen.add(item.typeId);
     deduped.push(item);
   }

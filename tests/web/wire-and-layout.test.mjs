@@ -6,10 +6,13 @@ import {
   buildRoundedOrthogonalPath,
   computeBackEdgeIds,
   computeEdgeGeometry,
+  computeInsertNodePlacement,
   computeTidyLayout,
   filterAndSortWorkflows,
   formatRelativeTime,
+  getInlineInsertPorts,
   isEdgePinnedAbove,
+  isInlineInsertableSchema,
   mergeValidationIssues,
   normalizeSettings,
   slugifyWorkflowId
@@ -488,4 +491,222 @@ test('formatRelativeTime formats seconds, minutes, hours, and days cleanly', () 
   assert.equal(formatRelativeTime('2026-04-20T10:00:00Z', now), 'Yesterday');
   assert.equal(formatRelativeTime('2026-04-17T10:00:00Z', now), '4d ago');
   assert.equal(formatRelativeTime(null, now), 'recently');
+});
+
+// --- Inline wire insertion, schema guards, and downstream auto-nudge tests ---
+
+const IF_SCHEMA = {
+  typeId: 'core.if',
+  displayName: 'If Branch',
+  execInputs: [{ id: 'exec.in', label: 'In' }],
+  execOutputs: [
+    { id: 'exec.error', label: 'OnError' },
+    { id: 'exec.true', label: 'True' },
+    { id: 'exec.false', label: 'False' }
+  ],
+  parameters: [{ key: 'condition', defaultValue: 'true' }]
+};
+
+const TERMINAL_RETURN_SCHEMA = {
+  typeId: 'core.return',
+  displayName: 'Return',
+  execInputs: [{ id: 'exec.in', label: 'In' }],
+  execOutputs: [{ id: 'exec.error', label: 'OnError' }],
+  parameters: []
+};
+
+const ZERO_OUTPUT_SCHEMA = {
+  typeId: 'custom.sink',
+  displayName: 'Sink',
+  execInputs: [{ id: 'exec.in', label: 'In' }],
+  execOutputs: [],
+  parameters: []
+};
+
+const ZERO_INPUT_SCHEMA = {
+  typeId: 'custom.trigger',
+  displayName: 'Trigger',
+  execInputs: [],
+  execOutputs: [{ id: 'exec.out', label: 'Out' }],
+  parameters: []
+};
+
+test('isInlineInsertableSchema and insertNodeOnEdge reject core.start, zero-input, zero-output, and error-only schemas', () => {
+  assert.equal(isInlineInsertableSchema(START_SCHEMA), false);
+  assert.equal(isInlineInsertableSchema(ZERO_INPUT_SCHEMA), false);
+  assert.equal(isInlineInsertableSchema(ZERO_OUTPUT_SCHEMA), false);
+  assert.equal(isInlineInsertableSchema(TERMINAL_RETURN_SCHEMA), false);
+  assert.equal(isInlineInsertableSchema(DELAY_SCHEMA), true);
+  assert.equal(isInlineInsertableSchema(IF_SCHEMA), true);
+  assert.equal(isInlineInsertableSchema(WHILE_SCHEMA), true);
+
+  assert.deepEqual(getInlineInsertPorts(IF_SCHEMA), { inPort: 'exec.in', outPort: 'exec.true' });
+  assert.deepEqual(getInlineInsertPorts(WHILE_SCHEMA), { inPort: 'exec.in', outPort: 'exec.body' });
+
+  const store = new GraphStore(makeLoopWorkflow());
+  assert.equal(store.insertNodeOnEdge('e1', ZERO_INPUT_SCHEMA, { x: 200, y: 150 }), null);
+  assert.equal(store.insertNodeOnEdge('e1', ZERO_OUTPUT_SCHEMA, { x: 200, y: 150 }), null);
+  assert.equal(store.insertNodeOnEdge('e1', TERMINAL_RETURN_SCHEMA, { x: 200, y: 150 }), null);
+  assert.equal(store.undoCount, 0);
+  assert.equal(store.workflow.edges.length, 4);
+});
+
+test('insertNodeOnEdge wires primary non-error output for branching nodes, inherits incoming edge style, and drops bend', () => {
+  const store = new GraphStore(makeLoopWorkflow());
+  store.updateEdge('e1', { routing: 'step', aboveNodes: true, bend: { x: 260, y: 80 } });
+
+  const inserted = store.insertNodeOnEdge('e1', IF_SCHEMA, { x: 260, y: 150 }, null, { autoNudge: false });
+  assert.ok(inserted);
+  assert.equal(inserted.type, 'core.if');
+
+  const incoming = store.workflow.edges.find(e => e.fromNode === 'n_start' && e.toNode === inserted.id);
+  const outgoing = store.workflow.edges.find(e => e.fromNode === inserted.id && e.toNode === 'n_while');
+  assert.ok(incoming);
+  assert.ok(outgoing);
+  assert.equal(incoming.toPort, 'exec.in');
+  assert.equal(incoming.routing, 'step');
+  assert.equal(incoming.aboveNodes, true);
+  assert.equal(incoming.bend, undefined);
+  assert.equal(outgoing.fromPort, 'exec.true');
+  assert.equal(outgoing.toPort, 'exec.in');
+  assert.equal(outgoing.bend, undefined);
+
+  // Inserting core.while wires exec.body automatically
+  const insertedWhile = store.insertNodeOnEdge(outgoing.id, WHILE_SCHEMA, { x: 280, y: 150 }, null, { autoNudge: false });
+  assert.ok(insertedWhile);
+  const whileOut = store.workflow.edges.find(e => e.fromNode === insertedWhile.id && e.toNode === 'n_while');
+  assert.equal(whileOut.fromPort, 'exec.body');
+});
+
+test('insertNodeOnEdge auto-nudges overlapping downstream nodes and restores everything atomically in 1 undo step', () => {
+  const store = new GraphStore(makeLoopWorkflow());
+  const beforeJson = JSON.stringify(store.workflow);
+  const measure = (n) => (n.type === 'core.start' ? { w: 210, h: 128 } : { w: 284, h: 180 });
+
+  // e1 connects n_start (40..250) to n_while (320..604). Gap is only 70px -> auto-nudge must clear both!
+  const inserted = store.insertNodeOnEdge('e1', DELAY_SCHEMA, { x: 285, y: 200 }, null, {
+    anchorPoint: { x: 285, y: 200 },
+    measureFn: measure,
+    autoNudge: true,
+    snapToGrid: true
+  });
+  assert.ok(inserted);
+  assert.equal(store.undoCount, 1);
+
+  const startNode = store.getNode('n_start');
+  const whileNode = store.getNode('n_while');
+  const bodyNode = store.getNode('n_body');
+  const doneNode = store.getNode('n_done');
+
+  // Start stays anchored; inserted clears Start by >= 28px; n_while clears inserted by >= 28px
+  assert.equal(startNode.position.x, 40);
+  assert.ok(inserted.position.x >= startNode.position.x + 210 + 28);
+  assert.ok(whileNode.position.x >= inserted.position.x + 284 + 28);
+  // Downstream DAG nodes (n_body, n_done) shifted by the exact same delta as n_while
+  const delta = whileNode.position.x - 320;
+  assert.ok(delta > 0);
+  assert.equal(bodyNode.position.x, 680 + delta);
+  assert.equal(doneNode.position.x, 680 + delta);
+  // Grid snap preserved
+  assert.equal(inserted.position.x % 24, 0);
+  assert.equal(inserted.position.y % 24, 0);
+
+  // Single Ctrl+Z restores original wire AND original positions of all downstream nodes
+  assert.equal(store.undo(), true);
+  assert.equal(JSON.stringify(store.workflow), beforeJson);
+});
+
+test('insertNodeOnEdge on loop back-edge and Ghost Node wire preserves Ghost ports and does not right-nudge backward targets', () => {
+  const wf = {
+    schemaVersion: 1,
+    id: 'ghost-loop',
+    name: 'Ghost Loop',
+    description: '',
+    requiredPacks: ['core.builtin'],
+    variables: {},
+    nodes: [
+      { id: 'n_start', type: 'core.start', label: 'Start', position: { x: 40, y: 160 }, config: {}, resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 } },
+      { id: 'n_ghost', type: 'pack.unknownAction', label: 'Ghost', position: { x: 420, y: 160 }, config: {}, resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 } }
+    ],
+    edges: [
+      { id: 'e_fwd', fromNode: 'n_start', fromPort: 'exec.out', toNode: 'n_ghost', toPort: 'custom.in' },
+      { id: 'e_back', fromNode: 'n_ghost', fromPort: 'custom.loop', toNode: 'n_start', toPort: 'exec.in' }
+    ]
+  };
+  const store = new GraphStore(wf);
+
+  // Insert on wire attached to Ghost Node preserves custom.in
+  const insertedFwd = store.insertNodeOnEdge('e_fwd', DELAY_SCHEMA, { x: 280, y: 160 });
+  assert.ok(insertedFwd);
+  const toGhost = store.workflow.edges.find(e => e.fromNode === insertedFwd.id && e.toNode === 'n_ghost');
+  assert.equal(toGhost.toPort, 'custom.in');
+
+  // Insert on loop back-edge (toNode.x < fromNode.x) does not push n_start right
+  const startXBefore = store.getNode('n_start').position.x;
+  const placement = computeInsertNodePlacement(store.workflow, 'e_back', { x: 260, y: 10 });
+  assert.equal(placement.nudges.size, 0);
+  const insertedLoop = store.insertNodeOnEdge('e_back', LOG_SCHEMA, { x: 260, y: 10 }, null, { anchorPoint: { x: 260, y: 10 } });
+  assert.ok(insertedLoop);
+  assert.equal(store.getNode('n_start').position.x, startXBefore);
+  assert.ok(store.workflow.edges.some(e => e.fromNode === 'n_ghost' && e.fromPort === 'custom.loop' && e.toNode === insertedLoop.id));
+});
+
+test('seeded property: 100 random forward graphs maintain non-overlapping neighbors and exact 1-step undo on insertNodeOnEdge', () => {
+  const rng = mulberry32(0xAE7F2401);
+  const measure = (n) => (n.type === 'core.start' ? { w: 210, h: 128 } : { w: 284, h: 180 });
+  const schemas = [DELAY_SCHEMA, LOG_SCHEMA, IF_SCHEMA, WHILE_SCHEMA];
+
+  for (let seed = 0; seed < 100; seed++) {
+    const x1 = Math.floor(rng() * 200);
+    const y1 = Math.floor(rng() * 300);
+    const gap = Math.floor(rng() * 320); // ranges from 0 (tight) to 320 (wide)
+    const x2 = x1 + 210 + gap;
+    const y2 = y1 + Math.floor((rng() - 0.5) * 80);
+    const x3 = x2 + 284 + 80;
+
+    const wf = {
+      schemaVersion: 1,
+      id: `p_${seed}`,
+      name: `P ${seed}`,
+      description: '',
+      requiredPacks: ['core.builtin'],
+      variables: {},
+      nodes: [
+        { id: 'n_start', type: 'core.start', label: 'Start', position: { x: x1, y: y1 }, config: {}, resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 } },
+        { id: 'n_mid', type: 'core.log', label: 'Mid', position: { x: x2, y: y2 }, config: {}, resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 } },
+        { id: 'n_tail', type: 'core.log', label: 'Tail', position: { x: x3, y: y2 }, config: {}, resilience: { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 } }
+      ],
+      edges: [
+        { id: 'e1', fromNode: 'n_start', fromPort: 'exec.out', toNode: 'n_mid', toPort: 'exec.in' },
+        { id: 'e2', fromNode: 'n_mid', fromPort: 'exec.out', toNode: 'n_tail', toPort: 'exec.in' }
+      ]
+    };
+
+    const store = new GraphStore(wf);
+    const initialJson = JSON.stringify(store.workflow);
+    const schema = schemas[seed % schemas.length];
+    const anchor = { x: (x1 + 210 + x2) / 2, y: (y1 + y2) / 2 + 80 };
+
+    const inserted = store.insertNodeOnEdge('e1', schema, anchor, null, {
+      anchorPoint: anchor,
+      measureFn: measure,
+      autoNudge: true,
+      snapToGrid: seed % 2 === 0
+    });
+    assert.ok(inserted, `insert failed on seed ${seed}`);
+    assert.equal(store.undoCount, 1);
+
+    const s = store.getNode('n_start');
+    const m = store.getNode('n_mid');
+    // Inserted node must not overlap n_start or n_mid
+    const overlapsStart = inserted.position.x < s.position.x + 210 && inserted.position.x + 284 > s.position.x &&
+      inserted.position.y < s.position.y + 128 && inserted.position.y + 180 > s.position.y;
+    const overlapsMid = inserted.position.x < m.position.x + 284 && inserted.position.x + 284 > m.position.x &&
+      inserted.position.y < m.position.y + 180 && inserted.position.y + 180 > m.position.y;
+    assert.equal(overlapsStart, false, `overlaps start on seed ${seed}`);
+    assert.equal(overlapsMid, false, `overlaps mid on seed ${seed}`);
+
+    assert.equal(store.undo(), true);
+    assert.equal(JSON.stringify(store.workflow), initialJson);
+  }
 });
