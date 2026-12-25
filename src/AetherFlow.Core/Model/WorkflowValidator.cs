@@ -555,7 +555,8 @@ public static class WorkflowValidator
                             ValidationSeverity.Error,
                             "INVALID_EXPRESSION",
                             $"Node '{node.Id}' parameter '{param.Key}' has invalid expression syntax: {exprErr}",
-                            NodeId: node.Id));
+                            NodeId: node.Id,
+                            ParamKey: param.Key));
                     }
                 }
                 else if (param.AllowExpression && rawVal.StringValue.Contains("{{", StringComparison.Ordinal))
@@ -567,7 +568,8 @@ public static class WorkflowValidator
                             ValidationSeverity.Error,
                             "INVALID_TEMPLATE",
                             $"Node '{node.Id}' parameter '{param.Key}' has invalid template syntax: {tmplErr}",
-                            NodeId: node.Id));
+                            NodeId: node.Id,
+                            ParamKey: param.Key));
                     }
                 }
             }
@@ -588,7 +590,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_EXPRESSION",
                         $"Node '{node.Id}' parameter 'condition' has invalid expression syntax: {exprErr}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "condition"));
                 }
             }
             else if (node.Type == "core.setVariable" &&
@@ -604,7 +607,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_EXPRESSION",
                         $"Node '{node.Id}' parameter 'expression' has invalid expression syntax: {exprErr}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "expression"));
                 }
             }
             else if (node.Type == "core.forEach" &&
@@ -639,7 +643,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_TEMPLATE",
                         $"Node '{node.Id}' parameter '{key}' has invalid template syntax: {tmplErr}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: key));
                 }
             }
         }
@@ -653,7 +658,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_FOR_STEP",
                 $"Node '{node.Id}' For loop 'step' must be greater than 0 (got {stepVal}).",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "step"));
         }
 
         if (string.Equals(node.Type, "core.while", StringComparison.Ordinal) &&
@@ -664,7 +670,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_MAX_ITERATIONS",
                 $"Node '{node.Id}' While loop 'maxIterations' must be greater than 0 (got {maxIter}).",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "maxIterations"));
         }
 
         if (string.Equals(node.Type, "core.forEach", StringComparison.Ordinal))
@@ -757,7 +764,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_DELAY",
                 $"Node '{node.Id}' Delay 'durationMs' cannot be negative (got {durationMs}).",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "durationMs"));
         }
 
         if (string.Equals(node.Type, "core.waitUntil", StringComparison.Ordinal) &&
@@ -768,7 +776,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_POLL_INTERVAL",
                 $"Node '{node.Id}' WaitUntil 'pollIntervalMs' must be greater than 0 (got {pollMs}).",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "pollIntervalMs"));
         }
 
         // Regex and addonName validation on game.selectMenu.
@@ -788,7 +797,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_MENU_ADDON",
                         $"Node '{node.Id}' has invalid menu addon '{menuAddonVal.StringValue}'. Use 'auto', 'SelectString', or 'SelectIconString'.",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "addonName"));
                 }
             }
 
@@ -807,7 +817,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_REGEX",
                         $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "textPattern"));
                 }
             }
         }
@@ -826,7 +837,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Warning,
                     "DEPRECATED_LEVE_ACTION_MODE",
                     $"Node '{node.Id}' uses deprecated game.leveAction mode 'complete'. Replace it with 'Complete Turn-In' (game.completeTurnIn).",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
             else if (normalized == "close")
             {
@@ -834,7 +846,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Warning,
                     "DEPRECATED_LEVE_ACTION_MODE",
                     $"Node '{node.Id}' uses deprecated game.leveAction mode 'close'. Replace it with 'Close Windows' (game.closeAddons).",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
             else if (normalized != "accept")
             {
@@ -842,7 +855,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_LEVE_ACTION_MODE",
                     $"Node '{node.Id}' has unsupported legacy mode '{legacyModeVal.StringValue}'. Remove 'mode' or use 'Complete Turn-In' / 'Close Windows'.",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
         }
 
@@ -860,7 +874,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_JOURNAL_ACTION",
                     $"Node '{node.Id}' has invalid action '{journalActionVal.StringValue}'. Use 'complete', 'accept', or 'decline'.",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "action"));
             }
         }
 
@@ -878,7 +893,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_CLOSE_MODE",
                     $"Node '{node.Id}' has invalid close mode '{closeModeVal.StringValue}'. Use 'all' or 'specific'.",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
         }
 
@@ -904,7 +920,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "MISSING_SUBWORKFLOW_ID",
                 $"Sub-workflow node '{node.Id}' requires a non-empty 'workflowId'.",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
             return;
         }
 
@@ -918,7 +935,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "INVALID_SUBWORKFLOW_ID",
                 $"Sub-workflow node '{node.Id}' has invalid target workflowId '{targetId}'.",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
             return;
         }
 
@@ -928,7 +946,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "SUBWORKFLOW_CYCLE",
                 $"Sub-workflow node '{node.Id}' directly references its own workflow '{rootGraph.Id}'.",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
             return;
         }
 
@@ -942,7 +961,8 @@ public static class WorkflowValidator
                 strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
                 "MISSING_SUBWORKFLOW",
                 $"Sub-workflow node '{node.Id}' references missing workflow '{targetId}'.",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
             return;
         }
 
@@ -953,7 +973,8 @@ public static class WorkflowValidator
                 ValidationSeverity.Error,
                 "SUBWORKFLOW_CYCLE",
                 $"Sub-workflow node '{node.Id}' creates a cyclic call chain through '{targetId}'.",
-                NodeId: node.Id));
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
         }
     }
 
