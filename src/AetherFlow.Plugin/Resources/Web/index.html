@@ -246,6 +246,7 @@
             <button id="act-import" class="dropdown-item" type="button"><span>Import JSON</span></button>
             <button id="act-export" class="dropdown-item" type="button"><span>Export JSON</span></button>
             <button id="act-copy-json" class="dropdown-item" type="button"><span>Copy JSON</span></button>
+            <button id="act-backups" class="dropdown-item" type="button"><span>Version Backups…</span></button>
             <div class="dropdown-sep"></div>
             <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span>Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
           </div>
@@ -488,6 +489,8 @@
         <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom in">+</button>
         <button id="btn-fit" class="btn btn-ghost btn-xs" type="button" title="Fit graph to view">Fit</button>
         <button id="btn-auto-layout" class="btn btn-ghost btn-xs" type="button" title="Collision-free layered layout">Tidy</button>
+        <div class="dock-divider"></div>
+        <button id="btn-shortcuts" class="btn btn-ghost btn-xs" type="button" title="Keyboard shortcuts (?)">?</button>
       </div>
     </main>
   </div>
@@ -581,6 +584,7 @@
         <div id="dialog-error" class="dialog-error hidden"></div>
         <div class="dialog-footer">
           <button id="dialog-cancel" class="btn" type="button">Cancel</button>
+          <button id="dialog-secondary" class="btn hidden" type="button">Discard</button>
           <button id="dialog-confirm" class="btn btn-primary" type="submit">Confirm</button>
         </div>
       </form>
@@ -609,6 +613,20 @@
         <input id="live-picker-search" class="input" type="search" placeholder="Search..." autocomplete="off" />
         <div id="live-picker-list" class="live-picker-list"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcut Reference Sheet Modal ('?') -->
+  <div id="shortcuts-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div class="shortcuts-modal">
+      <div class="dialog-header">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <h3 id="shortcuts-title">Keyboard Shortcuts</h3>
+          <kbd class="shortcut-kbd">?</kbd>
+        </div>
+        <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div id="shortcuts-body" class="shortcuts-body"></div>
     </div>
   </div>
 

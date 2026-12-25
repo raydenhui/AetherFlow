@@ -49,6 +49,53 @@ const PORT_RANK = {
   'exec.error': 2
 };
 
+/**
+ * Pure declarative keyboard shortcut reference grouped for the '?' Shortcut Sheet modal.
+ * Zero DOM references so it can be verified offline with `node --test`.
+ */
+export const KEYBOARD_SHORTCUTS = Object.freeze([
+  Object.freeze({
+    id: 'navigation',
+    title: 'Navigation & Pan',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Space', 'Drag']), label: 'Pan Canvas', description: 'Hold Space and left-drag anywhere on the canvas to pan.' }),
+      Object.freeze({ keys: Object.freeze(['Middle-Drag']), label: 'Pan Anywhere', description: 'Drag with the middle mouse button even over nodes or wires.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'Drag']), label: 'Pan Empty Canvas', description: 'Hold Ctrl/Cmd and left-drag empty canvas to pan.' }),
+      Object.freeze({ keys: Object.freeze(['V']), label: 'Select / Marquee Tool', description: 'Switch bottom toolbar to Select & box-selection mode.' }),
+      Object.freeze({ keys: Object.freeze(['H']), label: 'Hand / Pan Tool', description: 'Switch bottom toolbar to sticky Hand / Pan mode.' }),
+      Object.freeze({ keys: Object.freeze(['Wheel']), label: 'Zoom / Pan Canvas', description: 'Zoom toward cursor (or pan in Auto/Pan wheel mode); Ctrl+Wheel always zooms.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'K']), label: 'Command Palette', description: 'Quickly search nodes, workflows, and canvas commands.' }),
+      Object.freeze({ keys: Object.freeze(['M']), label: 'Toggle Minimap', description: 'Show or hide the bottom-right canvas minimap overview.' })
+    ])
+  }),
+  Object.freeze({
+    id: 'editing',
+    title: 'Selection & Editing',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Left-Drag']), label: 'Marquee Box Select', description: 'Drag on empty canvas to select multiple nodes; hold Shift to add.' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'Click']), label: 'Toggle Selection', description: 'Add or remove a node card from the current multi-selection.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'A']), label: 'Select All Nodes', description: 'Select every node in the active workflow.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'C']), label: 'Copy Selection', description: 'Copy the selected node or subgraph with internal wires.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'V']), label: 'Paste Nodes', description: 'Paste copied nodes onto the canvas.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'D']), label: 'Duplicate Selection', description: 'Duplicate selected nodes and internal connections in 1 undo step.' }),
+      Object.freeze({ keys: Object.freeze(['D']), label: 'Mute / Bypass Node', description: 'Toggle bypass mode on selected nodes during execution.' }),
+      Object.freeze({ keys: Object.freeze(['Del']), label: 'Delete Selection', description: 'Delete selected nodes or wire (Start node is protected).' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'Z']), label: 'Undo', description: 'Undo the previous graph edit.' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'Y']), label: 'Redo', description: 'Redo an undone edit (or Ctrl+Shift+Z).' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), label: 'Cancel / Clear', description: 'Close active modal/popover or clear current selection.' })
+    ])
+  }),
+  Object.freeze({
+    id: 'workflow',
+    title: 'Workflow & Debug',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Ctrl', 'S']), label: 'Save Workflow', description: 'Save workflow atomically and snapshot the previous version to backups.' }),
+      Object.freeze({ keys: Object.freeze(['Topbar']), label: 'Run / Pause / Step / Stop', description: 'Control live off-thread workflow execution and breakpoint stepping.' }),
+      Object.freeze({ keys: Object.freeze(['?']), label: 'Keyboard Shortcuts', description: 'Open or close this keyboard shortcut reference sheet.' })
+    ])
+  })
+]);
+
 const DEFAULT_NODE_WIDTH = 284;
 const DEFAULT_START_WIDTH = 210;
 const DEFAULT_NODE_HEIGHT = 180;
