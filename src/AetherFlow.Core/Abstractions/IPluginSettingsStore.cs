@@ -44,6 +44,7 @@ public sealed record PluginSettingsSnapshot
     public bool ShowEdgeArrows { get; init; } = true;
     public bool SnapToGrid { get; init; } = false;
     public bool AutoFitOnOpen { get; init; } = true;
+    public bool ShowMinimap { get; init; } = true;
     public string CanvasWheelMode { get; init; } = "zoom";
     public string LogLevel { get; init; } = "INFO";
     public string SessionLogPath { get; init; } = string.Empty;
@@ -150,6 +151,7 @@ public sealed record PluginSettingsUpdate
     public bool? ShowEdgeArrows { get; init; }
     public bool? SnapToGrid { get; init; }
     public bool? AutoFitOnOpen { get; init; }
+    public bool? ShowMinimap { get; init; }
     public string? CanvasWheelMode { get; init; }
     public string? LogLevel { get; init; }
     public IReadOnlyList<uint>? WatchedItemIds { get; init; }
@@ -182,6 +184,7 @@ public sealed record PluginSettingsUpdate
             ShowEdgeArrows = ShowEdgeArrows ?? current.ShowEdgeArrows,
             SnapToGrid = SnapToGrid ?? current.SnapToGrid,
             AutoFitOnOpen = AutoFitOnOpen ?? current.AutoFitOnOpen,
+            ShowMinimap = ShowMinimap ?? current.ShowMinimap,
             CanvasWheelMode = CanvasWheelMode ?? current.CanvasWheelMode,
             LogLevel = LogLevel ?? current.LogLevel,
             WatchedItemIds = WatchedItemIds ?? current.WatchedItemIds,

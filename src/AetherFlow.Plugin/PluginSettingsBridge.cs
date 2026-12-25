@@ -156,6 +156,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         ShowEdgeArrows = _config.ShowEdgeArrows,
         SnapToGrid = _config.SnapToGrid,
         AutoFitOnOpen = _config.AutoFitOnOpen,
+        ShowMinimap = _config.ShowMinimap,
         CanvasWheelMode = _config.CanvasWheelMode,
         LogLevel = _config.LogLevel,
         SessionLogPath = _sessionLogPath,
@@ -186,6 +187,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.ShowEdgeArrows = snap.ShowEdgeArrows;
         _config.SnapToGrid = snap.SnapToGrid;
         _config.AutoFitOnOpen = snap.AutoFitOnOpen;
+        _config.ShowMinimap = snap.ShowMinimap;
         _config.CanvasWheelMode = snap.CanvasWheelMode;
         _config.LogLevel = snap.LogLevel;
         _config.WatchedItemIds = [.. snap.WatchedItemIds];

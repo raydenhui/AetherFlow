@@ -1249,6 +1249,10 @@ public sealed partial class RunnerHudWindow
             if (ImGui.Checkbox("Auto-fit view on workflow open", ref autoFit))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { AutoFitOnOpen = autoFit });
 
+            var showMinimap = snap.ShowMinimap;
+            if (ImGui.Checkbox("Show canvas minimap", ref showMinimap))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { ShowMinimap = showMinimap });
+
             ImGui.SetNextItemWidth(180f);
             if (ImGui.BeginCombo("Canvas Wheel Mode", snap.CanvasWheelMode))
             {
