@@ -2884,6 +2884,38 @@ export function formatEvalPreview(result) {
   return { ok: true, text: `-> ${formatted} (${typeTag})` };
 }
 
+const SHARE_CODE_RE = /^AF1:[A-Za-z0-9_-]{8,}$/;
+
+/**
+ * Detect whether raw pasted text is an AetherFlow AF1 share code.
+ */
+export function isShareCode(text) {
+  if (typeof text !== 'string') return false;
+  return SHARE_CODE_RE.test(text.trim());
+}
+
+/**
+ * Filter built-in starter template summaries by category and free-text query.
+ */
+export function filterTemplates(templates, { category = 'all', search = '' } = {}) {
+  const list = Array.isArray(templates) ? templates : [];
+  const cat = String(category || 'all').trim().toLowerCase();
+  const q = String(search || '').trim().toLowerCase();
+
+  return list.filter((tpl) => {
+    if (!tpl) return false;
+    if (cat && cat !== 'all' && String(tpl.category || '').toLowerCase() !== cat) {
+      return false;
+    }
+    if (q) {
+      const tags = Array.isArray(tpl.tags) ? tpl.tags.join(' ') : '';
+      const hay = `${tpl.name || ''} ${tpl.id || ''} ${tpl.category || ''} ${tpl.description || ''} ${tags}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 export class GraphStore {
   constructor(initialOrOptions = {}, maybeOptions = {}) {
     const hasInitialWorkflow =

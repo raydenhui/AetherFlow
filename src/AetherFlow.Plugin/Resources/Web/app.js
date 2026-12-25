@@ -19,6 +19,7 @@ import {
   escapeRegexPattern,
   filterAndSortExecutions,
   filterAndSortWorkflows,
+  filterTemplates,
   formatDurationMs,
   formatEvalPreview,
   formatLoopProgress,
@@ -32,6 +33,7 @@ import {
   inferGhostPorts,
   isEdgePinnedAbove,
   isParameterVisible,
+  isShareCode,
   mergeValidationIssues,
   minimapPointToPan,
   normalizeItemId,
@@ -274,6 +276,7 @@ const els = {
   triggersList: $('triggers-list'),
   btnThemeDash: $('btn-theme-dash'),
   dashBtnRefresh: $('dash-btn-refresh'),
+  dashBtnTemplates: $('dash-btn-templates'),
   dashBtnImport: $('dash-btn-import'),
   dashBtnNew: $('dash-btn-new'),
   statTotal: $('stat-total'),
@@ -443,6 +446,30 @@ const els = {
   livePickerExtraLabel: $('live-picker-extra-label'),
   livePickerSearch: $('live-picker-search'),
   livePickerList: $('live-picker-list'),
+
+  templatesBackdrop: $('templates-backdrop'),
+  templatesClose: $('templates-close'),
+  tplCatPills: $('tpl-cat-pills'),
+  tplSearch: $('tpl-search'),
+  tplGrid: $('tpl-grid'),
+
+  importPreflightBackdrop: $('import-preflight-backdrop'),
+  impPfClose: $('imp-pf-close'),
+  impStepInput: $('imp-step-input'),
+  impStepReview: $('imp-step-review'),
+  impPfFile: $('imp-pf-file'),
+  impPfText: $('imp-pf-text'),
+  impPfFormatBadge: $('imp-pf-format-badge'),
+  impPfError: $('imp-pf-error'),
+  impPfCancel: $('imp-pf-cancel'),
+  impPfInspect: $('imp-pf-inspect'),
+  impPfSummary: $('imp-pf-summary'),
+  impPfTargetId: $('imp-pf-target-id'),
+  impPfOverwriteRow: $('imp-pf-overwrite-row'),
+  impPfOverwrite: $('imp-pf-overwrite'),
+  impPfReviewError: $('imp-pf-review-error'),
+  impPfBack: $('imp-pf-back'),
+  impPfConfirm: $('imp-pf-confirm'),
   dialogCancel: $('dialog-cancel'),
   dialogSecondary: $('dialog-secondary'),
   dialogConfirm: $('dialog-confirm'),
@@ -1678,6 +1705,16 @@ async function duplicateWorkflowById(id) {
     }
   } catch (err) {
     showToast(`Duplicate failed: ${err.message}`);
+  }
+}
+
+async function copyWorkflowShareCode(id) {
+  try {
+    const res = await rpc('workflow.exportShareCode', { id });
+    if (!res || !res.code) throw new Error('Empty share code returned.');
+    await copyText(res.code, `Copied AF1 Share Code (${res.byteLength || res.code.length} B)`);
+  } catch (err) {
+    showToast(`Share code export failed: ${err.message}`);
   }
 }
 
@@ -5446,6 +5483,7 @@ function openWorkflowRowContextMenu(clientX, clientY, wf) {
     addCtxItem(menu, 'Open in Editor', () => showView('editor', wf.id));
     addCtxItem(menu, 'Run Workflow', () => showView('editor', wf.id, true), { disabled: !wf.canRun });
     addCtxSep(menu);
+    addCtxItem(menu, 'Copy Share Code (AF1)', () => copyWorkflowShareCode(wf.id));
     addCtxItem(menu, 'Duplicate', () => duplicateWorkflowById(wf.id));
     addCtxItem(menu, 'Export JSON', () => exportWorkflowById(wf.id));
     addCtxItem(menu, 'Copy JSON', () => copyWorkflowJsonById(wf.id));
@@ -7599,6 +7637,10 @@ function openNewWorkflowDialog() {
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow Name</label><input id="d-wname" class="input" value="My Automation Loop" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Workflow ID</label><input id="d-wid" class="input mono" value="my-automation-loop" /></div>
       <div><label class="field-label" style="display:block;margin-bottom:5px;">Description (optional)</label><input id="d-wdesc" class="input" placeholder="Short summary of what this graph automates" /></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;">
+        <span class="field-help">Or start from a curated blueprint:</span>
+        <button id="d-open-templates" class="btn btn-xs" type="button">Browse Templates…</button>
+      </div>
     `,
     onInit: (root) => {
       const n = root.querySelector('#d-wname');
@@ -7606,6 +7648,13 @@ function openNewWorkflowDialog() {
       let touched = false;
       i.addEventListener('input', () => { touched = true; });
       n.addEventListener('input', () => { if (!touched) i.value = slugifyWorkflowId(n.value); });
+      const tplBtn = root.querySelector('#d-open-templates');
+      if (tplBtn) {
+        tplBtn.addEventListener('click', () => {
+          closeDialog();
+          openTemplatesModal();
+        });
+      }
     },
     onSubmit: async (root) => {
       const name = root.querySelector('#d-wname').value.trim();
@@ -7677,35 +7726,341 @@ function openRenameWorkflowDialog() {
   });
 }
 
-function openImportDialog() {
-  openDialog({
-    title: 'Import Workflow JSON',
-    confirmLabel: 'Import',
-    bodyHtml: `
-      <div><label class="field-label" style="display:block;margin-bottom:5px;">Load .json File (optional)</label><input id="d-imp-file" class="input" type="file" accept=".json,application/json" style="padding:4px 8px;" /></div>
-      <div><label class="field-label" style="display:block;margin-bottom:5px;">Or Paste Workflow JSON</label><textarea id="d-imp" class="input" rows="8" placeholder='{"schemaVersion":1,"id":"...","name":"...","nodes":[]}'></textarea></div>
-      <label class="switch-row"><span>Overwrite if Workflow ID already exists</span><span class="switch"><input id="d-imp-over" type="checkbox" /><span class="switch-track"></span></span></label>
-    `,
-    onInit: (root) => {
-      const fileInput = root.querySelector('#d-imp-file');
-      const textArea = root.querySelector('#d-imp');
-      fileInput.addEventListener('change', async () => {
-        const f = fileInput.files && fileInput.files[0];
-        if (!f) return;
-        textArea.value = await f.text();
-      });
-    },
-    onSubmit: async (root) => {
-      const rawJson = root.querySelector('#d-imp').value.trim();
-      const overwrite = root.querySelector('#d-imp-over').checked;
-      if (!rawJson) throw new Error('Paste or choose workflow JSON first.');
-      const res = await rpc('workflow.import', { json: rawJson, overwrite });
-      await refreshWorkflowList();
-      await showView('editor', res.id);
-      showToast(`Imported "${res.name}"`);
-    }
-  });
+// =============================================================================
+// Starter Templates Gallery Modal & Two-Step Import Preflight Modal
+// =============================================================================
+
+let templatesCache = [];
+let templatesCategory = 'all';
+
+function closeTemplatesModal() {
+  els.templatesBackdrop.classList.add('hidden');
 }
+
+function renderTemplatesGallery() {
+  const categories = ['all', ...Array.from(new Set(templatesCache.map((t) => t.category).filter(Boolean)))];
+  els.tplCatPills.innerHTML = '';
+  for (const cat of categories) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `nodes-cat-pill${templatesCategory === cat ? ' active' : ''}`;
+    btn.textContent = cat === 'all' ? 'All' : cat;
+    btn.addEventListener('click', () => {
+      templatesCategory = cat;
+      renderTemplatesGallery();
+    });
+    els.tplCatPills.appendChild(btn);
+  }
+
+  const filtered = filterTemplates(templatesCache, {
+    category: templatesCategory,
+    search: els.tplSearch.value
+  });
+
+  els.tplGrid.innerHTML = '';
+  if (filtered.length === 0) {
+    els.tplGrid.innerHTML = '<div class="empty-note">No starter templates match the current filter.</div>';
+    return;
+  }
+
+  for (const tpl of filtered) {
+    const card = document.createElement('div');
+    card.className = 'tpl-card';
+    const tagsHtml = (tpl.tags || [])
+      .map((tag) => `<span class="preflight-chip">#${escapeHtml(tag)}</span>`)
+      .join('');
+    card.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        <div class="tpl-card-head">
+          <div class="tpl-card-title">${escapeHtml(tpl.name)}</div>
+          <span class="preflight-chip">${escapeHtml(tpl.category)}</span>
+        </div>
+        <div class="tpl-card-desc">${escapeHtml(tpl.description)}</div>
+        <div class="tpl-card-tags">${tagsHtml}</div>
+      </div>
+      <div class="tpl-card-foot">
+        <span class="mono" style="font-size:11px;color:var(--muted);">${tpl.nodeCount} nodes · ${tpl.edgeCount} wires</span>
+        <button type="button" class="btn btn-primary btn-xs tpl-use-btn">Use Template</button>
+      </div>
+    `;
+    card.querySelector('.tpl-use-btn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Creating…';
+      try {
+        const created = await rpc('template.instantiate', { templateId: tpl.id });
+        closeTemplatesModal();
+        await refreshWorkflowList();
+        await showView('editor', created.id);
+        showToast(`Created from template: "${created.name}"`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Use Template';
+        showToast(`Template failed: ${err.message}`);
+      }
+    });
+    els.tplGrid.appendChild(card);
+  }
+}
+
+async function openTemplatesModal() {
+  templatesCategory = 'all';
+  els.tplSearch.value = '';
+  els.tplGrid.innerHTML = '<div class="empty-note">Loading starter templates…</div>';
+  els.templatesBackdrop.classList.remove('hidden');
+  try {
+    const list = await rpc('template.list');
+    templatesCache = Array.isArray(list) ? list : [];
+    renderTemplatesGallery();
+    els.tplSearch.focus();
+  } catch (err) {
+    els.tplGrid.innerHTML = `<div class="empty-note" style="color:var(--danger-text);">Failed to load templates: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+els.templatesClose.addEventListener('click', closeTemplatesModal);
+els.templatesBackdrop.addEventListener('mousedown', (e) => {
+  if (e.target === els.templatesBackdrop) closeTemplatesModal();
+});
+els.tplSearch.addEventListener('input', () => renderTemplatesGallery());
+
+let importPreflightState = null;
+
+function closeImportPreflightModal() {
+  importPreflightState = null;
+  els.importPreflightBackdrop.classList.add('hidden');
+  els.impPfError.classList.add('hidden');
+  els.impPfReviewError.classList.add('hidden');
+}
+
+function updateImportFormatBadge() {
+  const raw = els.impPfText.value.trim();
+  if (!raw) {
+    els.impPfFormatBadge.classList.add('hidden');
+    return;
+  }
+  els.impPfFormatBadge.classList.remove('hidden');
+  if (isShareCode(raw)) {
+    els.impPfFormatBadge.className = 'preflight-chip is-ok';
+    els.impPfFormatBadge.textContent = 'AF1 Share Code';
+  } else if (raw.startsWith('{')) {
+    els.impPfFormatBadge.className = 'preflight-chip';
+    els.impPfFormatBadge.textContent = 'Workflow JSON';
+  } else {
+    els.impPfFormatBadge.className = 'preflight-chip is-warn';
+    els.impPfFormatBadge.textContent = 'Unrecognized format';
+  }
+}
+
+function renderImportPreflightReview(pf) {
+  const sections = [];
+
+  sections.push(`
+    <div class="preflight-summary-grid">
+      <div class="preflight-stat">
+        <div class="preflight-stat-label">Workflow</div>
+        <div class="preflight-stat-val" title="${escapeHtml(pf.name)}">${escapeHtml(pf.name)}</div>
+      </div>
+      <div class="preflight-stat">
+        <div class="preflight-stat-label">Format</div>
+        <div class="preflight-stat-val">${pf.format === 'shareCode' ? 'AF1 Share Code' : 'Raw JSON'}</div>
+      </div>
+      <div class="preflight-stat">
+        <div class="preflight-stat-label">Graph</div>
+        <div class="preflight-stat-val">${pf.nodeCount} nodes · ${pf.edgeCount} wires</div>
+      </div>
+      <div class="preflight-stat">
+        <div class="preflight-stat-label">Run Ready</div>
+        <div class="preflight-stat-val" style="color:${pf.canRun ? 'var(--success, #4ade80)' : 'var(--danger-text)'};">${pf.canRun ? 'Yes' : 'Has Errors'}</div>
+      </div>
+    </div>
+  `);
+
+  if (pf.description) {
+    sections.push(`<div class="field-help">${escapeHtml(pf.description)}</div>`);
+  }
+
+  if (pf.idConflict) {
+    sections.push(`
+      <div class="preflight-section" style="border-color:var(--warning-border);">
+        <div class="preflight-section-title" style="color:var(--warning-text);">ID Collision Detected</div>
+        <div style="font-size:12px;color:var(--text-secondary);">A workflow with ID <span class="mono">${escapeHtml(pf.suggestedId)}</span> already exists. Rename the Target Workflow ID below or enable Overwrite.</div>
+      </div>
+    `);
+  }
+
+  const reqPacks = Array.isArray(pf.requiredPacks) ? pf.requiredPacks : [];
+  const missPacks = new Set((pf.missingPacks || []).map((p) => String(p).toLowerCase()));
+  if (reqPacks.length > 0 || (pf.ghostNodeTypes && pf.ghostNodeTypes.length > 0)) {
+    const packChips = reqPacks.map((p) => {
+      const miss = missPacks.has(String(p).toLowerCase());
+      return `<span class="preflight-chip ${miss ? 'is-err' : 'is-ok'}">${escapeHtml(p)}${miss ? ' (missing)' : ''}</span>`;
+    }).join('');
+    const ghostChips = (pf.ghostNodeTypes || [])
+      .map((g) => `<span class="preflight-chip is-warn">Ghost: ${escapeHtml(g)}</span>`)
+      .join('');
+    sections.push(`
+      <div class="preflight-section">
+        <div class="preflight-section-title">Packs &amp; Node Types</div>
+        <div class="preflight-chips">${packChips}${ghostChips}</div>
+      </div>
+    `);
+  }
+
+  const npcIds = pf.referencedNpcIds || [];
+  const itemRefs = pf.referencedItems || [];
+  if (npcIds.length > 0 || itemRefs.length > 0) {
+    const npcChips = npcIds.map((id) => `<span class="preflight-chip">NPC #${escapeHtml(String(id))}</span>`).join('');
+    const itemChips = itemRefs.map((it) => {
+      const label = it.name ? `${it.name} (#${it.itemId})` : `Item #${it.itemId}`;
+      return `<span class="preflight-chip">${escapeHtml(label)}</span>`;
+    }).join('');
+    sections.push(`
+      <div class="preflight-section">
+        <div class="preflight-section-title">Referenced FFXIV IDs to Verify</div>
+        <div class="preflight-chips">${npcChips}${itemChips}</div>
+      </div>
+    `);
+  }
+
+  if (pf.missingSubWorkflowIds && pf.missingSubWorkflowIds.length > 0) {
+    const subChips = pf.missingSubWorkflowIds
+      .map((s) => `<span class="preflight-chip is-warn">Missing child: ${escapeHtml(s)}</span>`)
+      .join('');
+    sections.push(`
+      <div class="preflight-section">
+        <div class="preflight-section-title">Sub-Workflow Dependencies</div>
+        <div class="preflight-chips">${subChips}</div>
+      </div>
+    `);
+  }
+
+  if (pf.exposedVariables && pf.exposedVariables.length > 0) {
+    const varChips = pf.exposedVariables
+      .map((v) => `<span class="preflight-chip">${escapeHtml(v.label || v.name)} (${escapeHtml(v.type)}) = ${escapeHtml(String(v.default ?? ''))}</span>`)
+      .join('');
+    sections.push(`
+      <div class="preflight-section">
+        <div class="preflight-section-title">Exposed HUD Variables (${pf.exposedVariables.length})</div>
+        <div class="preflight-chips">${varChips}</div>
+      </div>
+    `);
+  }
+
+  const issues = pf.validationIssues || [];
+  if (issues.length > 0) {
+    const issueHtml = issues.slice(0, 6).map((iss) => {
+      const cls = iss.severity === 'error' ? 'is-err' : 'is-warn';
+      return `<div class="preflight-chip ${cls}" style="border-radius:6px;white-space:normal;">[${escapeHtml(String(iss.severity || 'warn').toUpperCase())}] ${escapeHtml(iss.message)}</div>`;
+    }).join('');
+    sections.push(`
+      <div class="preflight-section">
+        <div class="preflight-section-title">Validation Notes (${issues.length})</div>
+        <div style="display:flex;flex-direction:column;gap:4px;">${issueHtml}</div>
+      </div>
+    `);
+  }
+
+  els.impPfSummary.innerHTML = `<div style="display:flex;flex-direction:column;gap:9px;">${sections.join('')}</div>`;
+  els.impPfTargetId.value = pf.suggestedId || '';
+  els.impPfOverwrite.checked = false;
+  els.impPfOverwriteRow.classList.toggle('hidden', !pf.idConflict);
+}
+
+function openImportDialog() {
+  importPreflightState = { rawInput: '', preflight: null };
+  els.impPfFile.value = '';
+  els.impPfText.value = '';
+  els.impPfFormatBadge.classList.add('hidden');
+  els.impPfError.classList.add('hidden');
+  els.impPfReviewError.classList.add('hidden');
+  els.impStepInput.classList.remove('hidden');
+  els.impStepReview.classList.add('hidden');
+  els.importPreflightBackdrop.classList.remove('hidden');
+  els.impPfText.focus();
+}
+
+els.impPfClose.addEventListener('click', closeImportPreflightModal);
+els.impPfCancel.addEventListener('click', closeImportPreflightModal);
+els.importPreflightBackdrop.addEventListener('mousedown', (e) => {
+  if (e.target === els.importPreflightBackdrop) closeImportPreflightModal();
+});
+els.impPfText.addEventListener('input', updateImportFormatBadge);
+els.impPfFile.addEventListener('change', async () => {
+  const f = els.impPfFile.files && els.impPfFile.files[0];
+  if (!f) return;
+  els.impPfText.value = await f.text();
+  updateImportFormatBadge();
+});
+els.impPfInspect.addEventListener('click', async () => {
+  const rawInput = els.impPfText.value.trim();
+  els.impPfError.classList.add('hidden');
+  if (!rawInput) {
+    els.impPfError.textContent = 'Paste an AF1: share code, workflow JSON, or select a .json file first.';
+    els.impPfError.classList.remove('hidden');
+    return;
+  }
+  els.impPfInspect.disabled = true;
+  els.impPfInspect.textContent = 'Inspecting…';
+  try {
+    const res = await rpc('workflow.preflightImport', { input: rawInput });
+    if (!res || !res.ok || !res.preflight) {
+      throw new Error((res && res.error) || 'Failed to inspect import input.');
+    }
+    importPreflightState = { rawInput, preflight: res.preflight };
+    renderImportPreflightReview(res.preflight);
+    els.impStepInput.classList.add('hidden');
+    els.impStepReview.classList.remove('hidden');
+    els.impPfTargetId.focus();
+  } catch (err) {
+    els.impPfError.textContent = err.message;
+    els.impPfError.classList.remove('hidden');
+  } finally {
+    els.impPfInspect.disabled = false;
+    els.impPfInspect.textContent = 'Inspect & Preflight ->';
+  }
+});
+els.impPfBack.addEventListener('click', () => {
+  els.impPfReviewError.classList.add('hidden');
+  els.impStepReview.classList.add('hidden');
+  els.impStepInput.classList.remove('hidden');
+  els.impPfText.focus();
+});
+els.impPfTargetId.addEventListener('input', () => {
+  const target = els.impPfTargetId.value.trim();
+  const conflict = Boolean(target && state.workflows.some((w) => w.id.toLowerCase() === target.toLowerCase()));
+  els.impPfOverwriteRow.classList.toggle('hidden', !conflict);
+});
+els.impPfConfirm.addEventListener('click', async () => {
+  if (!importPreflightState || !importPreflightState.rawInput) return;
+  els.impPfReviewError.classList.add('hidden');
+  const targetId = els.impPfTargetId.value.trim();
+  const overwrite = els.impPfOverwrite.checked;
+  if (!SAFE_ID_RE.test(targetId)) {
+    els.impPfReviewError.textContent = 'Target Workflow ID must be 1-64 chars: letters, digits, "-" or "_".';
+    els.impPfReviewError.classList.remove('hidden');
+    return;
+  }
+  els.impPfConfirm.disabled = true;
+  els.impPfConfirm.textContent = 'Importing…';
+  try {
+    const res = await rpc('workflow.import', {
+      input: importPreflightState.rawInput,
+      targetId,
+      overwrite
+    });
+    closeImportPreflightModal();
+    await refreshWorkflowList();
+    await showView('editor', res.id);
+    showToast(`Imported "${res.name}"`);
+  } catch (err) {
+    els.impPfReviewError.textContent = err.message;
+    els.impPfReviewError.classList.remove('hidden');
+  } finally {
+    els.impPfConfirm.disabled = false;
+    els.impPfConfirm.textContent = 'Confirm Import';
+  }
+});
 
 function openVariableDialog(existingKey = null) {
   const existing = existingKey && store.workflow ? store.workflow.variables[existingKey] : null;
@@ -8062,6 +8417,7 @@ els.exprRefBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.
 els.exprRefSearch.addEventListener('input', (e) => { state.exprRefSearch = e.target.value; renderExprRefList(); });
 els.btnBackDashboard.addEventListener('click', () => showView('dashboard'));
 els.dashBtnRefresh.addEventListener('click', () => refreshWorkflowList().then(() => showToast('Refreshed workflows')));
+if (els.dashBtnTemplates) els.dashBtnTemplates.addEventListener('click', openTemplatesModal);
 els.dashBtnNew.addEventListener('click', openNewWorkflowDialog);
 els.dashBtnImport.addEventListener('click', openImportDialog);
 els.dashSearch.addEventListener('input', (e) => { state.dashSearch = e.target.value; renderDashboard(); });
@@ -8102,6 +8458,7 @@ $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) dupl
 $('act-import').addEventListener('click', openImportDialog);
 $('act-export').addEventListener('click', () => { if (store.workflow) downloadJsonFile(store.workflow.id, JSON.stringify(store.workflow, null, 2)); });
 $('act-copy-json').addEventListener('click', () => { if (store.workflow) copyText(JSON.stringify(store.workflow, null, 2), 'Copied workflow JSON'); });
+$('act-copy-share-code').addEventListener('click', () => { if (store.workflow) copyWorkflowShareCode(store.workflow.id); });
 $('act-backups').addEventListener('click', () => openVersionBackupsModal());
 $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });
 
@@ -8910,6 +9267,8 @@ function hasOpenModalOrMenu() {
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
+    !els.templatesBackdrop.classList.contains('hidden') ||
+    !els.importPreflightBackdrop.classList.contains('hidden') ||
     !els.shortcutsBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
@@ -8964,6 +9323,8 @@ window.addEventListener('keydown', (e) => {
     els.wfMenu.classList.add('hidden');
     if (!els.cmdPaletteBackdrop.classList.contains('hidden')) { closeCommandPalette(); return; }
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
+    if (!els.templatesBackdrop.classList.contains('hidden')) { closeTemplatesModal(); return; }
+    if (!els.importPreflightBackdrop.classList.contains('hidden')) { closeImportPreflightModal(); return; }
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
@@ -9012,6 +9373,8 @@ window.addEventListener('keydown', (e) => {
     !els.dialogBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
     (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
+    !els.templatesBackdrop.classList.contains('hidden') ||
+    !els.importPreflightBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
     !els.settingsBackdrop.classList.contains('hidden') ||

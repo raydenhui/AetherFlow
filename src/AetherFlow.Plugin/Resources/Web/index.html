@@ -86,7 +86,8 @@
         </div>
         <div class="dash-header-actions">
           <button id="dash-btn-refresh" class="btn btn-ghost" type="button" title="Refresh workflows from plugin">Refresh</button>
-          <button id="dash-btn-import" class="btn" type="button">Import JSON</button>
+          <button id="dash-btn-templates" class="btn" type="button" title="Create from curated starter templates">Templates</button>
+          <button id="dash-btn-import" class="btn" type="button">Import</button>
           <button id="dash-btn-new" class="btn btn-primary" type="button">+ New Workflow</button>
         </div>
       </div>
@@ -247,9 +248,10 @@
             <button id="act-rename" class="dropdown-item" type="button"><span>Rename Workflow</span></button>
             <button id="act-duplicate-wf" class="dropdown-item" type="button"><span>Duplicate Workflow</span></button>
             <div class="dropdown-sep"></div>
-            <button id="act-import" class="dropdown-item" type="button"><span>Import JSON</span></button>
+            <button id="act-import" class="dropdown-item" type="button"><span>Import (Share Code / JSON)</span></button>
             <button id="act-export" class="dropdown-item" type="button"><span>Export JSON</span></button>
             <button id="act-copy-json" class="dropdown-item" type="button"><span>Copy JSON</span></button>
+            <button id="act-copy-share-code" class="dropdown-item" type="button"><span>Copy Share Code (AF1)</span></button>
             <button id="act-backups" class="dropdown-item" type="button"><span>Version Backups…</span></button>
             <div class="dropdown-sep"></div>
             <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span>Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
@@ -640,6 +642,73 @@
         </label>
         <input id="live-picker-search" class="input" type="search" placeholder="Search..." autocomplete="off" />
         <div id="live-picker-list" class="live-picker-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Inline Starter Templates Gallery Modal -->
+  <div id="templates-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="templates-title">
+    <div class="dialog-card templates-dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 id="templates-title" class="dialog-title">Starter Templates Gallery</h3>
+          <div class="field-help" style="margin-top:2px;">Validator-verified blueprints with canonical namespaced expressions and safe FFXIV settle defaults.</div>
+        </div>
+        <button id="templates-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="dialog-body templates-body">
+        <div class="templates-toolbar">
+          <div id="tpl-cat-pills" class="nodes-cat-pills" role="tablist"></div>
+          <input id="tpl-search" class="input" type="search" placeholder="Filter templates by name, category, or tag..." />
+        </div>
+        <div id="tpl-grid" class="tpl-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Inline Two-Step Import Preflight Modal (AF1 Share Code / JSON / .json File) -->
+  <div id="import-preflight-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="imp-pf-title">
+    <div class="dialog-card preflight-dialog">
+      <div class="dialog-head">
+        <h3 id="imp-pf-title" class="dialog-title">Import Workflow</h3>
+        <button id="imp-pf-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="dialog-body preflight-body">
+        <div id="imp-step-input" class="preflight-step">
+          <div>
+            <label class="field-label" style="display:block;margin-bottom:5px;">Load .json File (optional)</label>
+            <input id="imp-pf-file" class="input" type="file" accept=".json,application/json,.txt" style="padding:4px 8px;" />
+          </div>
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+              <label class="field-label" for="imp-pf-text">Paste Share Code (AF1:...) or Workflow JSON</label>
+              <span id="imp-pf-format-badge" class="preflight-chip hidden"></span>
+            </div>
+            <textarea id="imp-pf-text" class="input mono" rows="7" placeholder="AF1:... or {&quot;schemaVersion&quot;:1,&quot;id&quot;:&quot;...&quot;,&quot;nodes&quot;:[]}"></textarea>
+          </div>
+          <div id="imp-pf-error" class="dialog-error hidden"></div>
+          <div class="dialog-footer">
+            <button id="imp-pf-cancel" class="btn" type="button">Cancel</button>
+            <button id="imp-pf-inspect" class="btn btn-primary" type="button">Inspect &amp; Preflight -&gt;</button>
+          </div>
+        </div>
+
+        <div id="imp-step-review" class="preflight-step hidden">
+          <div id="imp-pf-summary"></div>
+          <div class="preflight-id-row">
+            <label class="field-label" for="imp-pf-target-id">Target Workflow ID</label>
+            <input id="imp-pf-target-id" class="input mono" type="text" />
+          </div>
+          <label id="imp-pf-overwrite-row" class="switch-row hidden">
+            <span>Overwrite existing workflow with this ID</span>
+            <span class="switch"><input id="imp-pf-overwrite" type="checkbox" /><span class="switch-track"></span></span>
+          </label>
+          <div id="imp-pf-review-error" class="dialog-error hidden"></div>
+          <div class="dialog-footer">
+            <button id="imp-pf-back" class="btn" type="button">&lt;- Back</button>
+            <button id="imp-pf-confirm" class="btn btn-primary" type="button">Confirm Import</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
