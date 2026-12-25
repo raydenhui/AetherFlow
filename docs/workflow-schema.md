@@ -57,7 +57,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 - Every workflow must have **exactly one** `core.start` node.
 - Node IDs and edge IDs must be unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
 - Expression syntax, `{{ ... }}` templates, loop/delay bounds, regex patterns, and static sub-workflow cycles are checked before execution.
-- `ValidateForSave` warns on unknown/Ghost node types and missing sub-workflows so graphs with unloaded packs stay saveable; `ValidateForRun` treats them as hard errors.
+- `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
 - Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
 
 ### Resilience & Error Routing
@@ -66,29 +66,40 @@ Every node inherits a `resilience` block handled uniformly by `WorkflowRunner`:
 - `maxRetries` and `retryDelayMs`: retries faulted or timed-out attempts off-thread before failing the node.
 - **`exec.error` port:** If a node faults after retries and has an outgoing `exec.error` edge, `WorkflowRunner` sets `vars.lastErrorCode` and `vars.lastErrorMessage` and transfers control to the recovery branch instead of aborting the workflow.
 
-## Expression Language (`ExpressionEvaluator`)
+## Expression Language (`ExpressionEvaluator` & `ExpressionCatalog`)
 
-Expressions run completely off-thread using a pure-C# Pratt parser with cached ASTs.
+Expressions run completely off-thread using a pure-C# Pratt parser with shared `ParsePostfix()` chains (`.prop`, `[expr]`, `(args...)`) and bounded cached ASTs (`MaxParseDepth = 128`, `MaxCacheEntries = 2048`).
 
 - **Field interpolation:** Any string parameter containing `{{ expr }}` is rendered as a template. If the entire parameter is a single `{{ expr }}` block (for example `"{{ vars.npcDataId }}"`), `ResolveValueAsync` preserves the typed `WorkflowValue` (`int`, `bool`, `double`, `string`).
-- **Variable & output paths:** `vars.<name>` (or `$vars.<name>`), `nodes.<nodeId>.<outputKey>` (or `$nodes.<nodeId>.<outputKey>`).
+- **3-tier root precedence:**
+  1. **Explicit workflow roots:** `vars` / `$vars`, `nodes` / `$nodes`, and reserved future roots (`$node`, `$json`, `$prev`, `$item`, `$index`, `$trigger`, `$before`).
+  2. **Reserved Game State namespaces (case-insensitive):** `character`, `world`, `target`, `inventory`, `leves`, `ui`, `crafting`, `ext`. If a workflow variable shares a namespace name, `WorkflowValidator` emits `SHADOWS_RESERVED_NAMESPACE` and authors can reference it unambiguously via `vars.<name>`.
+  3. **Bare variable fallback:** Any other single identifier resolves against `ctx.Variables`.
+- **Zero-arg call tolerance:** Zero-arg namespaced properties (for example `character.gil` or `world.territoryId`) accept empty parentheses (`character.gil()`) as well as property access, while passing arguments (`character.gil(1)`) throws `ExpressionException`.
 - **Operators:** `+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `!`, short-circuiting `&&` and `||`, and parentheses `(...)`.
 
-### Built-In Functions
+### Canonical Namespaced Symbols & Legacy Flat Aliases
 
-| Function | Threading | Returns |
-| :--- | :--- | :--- |
-| `itemCount(itemId[, hqOnly])` | Micro-dispatched via `IGameGateway` | Inventory count (`int`). |
-| `leveAllowances()` | Lock-free `LatestSnapshot` | Remaining levequest allowances (`int`). |
-| `acceptedLeves()` | Lock-free `LatestSnapshot` | Active accepted leve count (`int`). |
-| `gil()` | Lock-free `LatestSnapshot` | Current Gil (`int`). |
-| `territoryId()` | Lock-free `LatestSnapshot` | Current `TerritoryType` ID (`int`). |
-| `isLoggedIn()` / `isBetweenAreas()` / `isDead()` / `isInCombat()` / `isMounted()` / `isOccupied()` | Lock-free `LatestSnapshot` | Player state flags (`bool`). |
-| `targetDataId()` / `targetName()` | Lock-free `LatestSnapshot` | Current target's `BaseId` or name. |
-| `addonVisible(name)` | Lock-free `LatestSnapshot` | Whether tracked addon `name` is currently visible (`bool`). |
-| `hasCondition(flagName)` | Lock-free `LatestSnapshot` | Whether condition flag is active (`bool`). |
-| `distanceTo(x, y, z)` | Lock-free `LatestSnapshot` | 3D distance from player to `(x, y, z)` (`double`). |
-| `len(str)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | Pure off-thread | String/math helpers. |
+All 20 legacy flat functions remain permanently supported as first-class aliases alongside the canonical namespaced syntax exposed by `ExpressionCatalog`:
+
+| Namespace / Group | Canonical Syntax | Legacy Alias | Threading | Returns |
+| :--- | :--- | :--- | :--- | :--- |
+| **Character** | `character.gil` | `gil()` | Lock-free `LatestSnapshot` | Current Gil (`int`). |
+| | `character.isLoggedIn` / `character.isDead` / `character.isInCombat` / `character.isMounted` / `character.isOccupied` | `isLoggedIn()` / `isDead()` / `isInCombat()` / `isMounted()` / `isOccupied()` | Lock-free `LatestSnapshot` | Character state flags (`bool`). |
+| | `character.pos.x` / `character.pos.y` / `character.pos.z` | — | Lock-free `LatestSnapshot` | Player world coordinates (`double`). |
+| | `character.hasCondition(flagName)` | `hasCondition(flagName)` | Lock-free `LatestSnapshot` | Whether condition flag is active (`bool`). |
+| **World** | `world.territoryId` | `territoryId()` | Lock-free `LatestSnapshot` | Current `TerritoryType` ID (`int`). |
+| | `world.isBetweenAreas` | `isBetweenAreas()` | Lock-free `LatestSnapshot` | True during loading screens (`bool`). |
+| | `world.distanceTo(x, y, z)` | `distanceTo(x, y, z)` | Lock-free `LatestSnapshot` | 3D distance from player to `(x, y, z)` (`double`). |
+| **Target** | `target.dataId` / `target.name` / `target.distance` | `targetDataId()` / `targetName()` | Lock-free `LatestSnapshot` | Current target `BaseId`, name, or 3D distance (`int`/`string`/`double`). |
+| **Inventory** | `inventory.count(itemId[, hqOnly])` | `itemCount(itemId[, hqOnly])` | Micro-dispatched via `IGameGateway` | Total or HQ-only inventory count (`int`). |
+| | `inventory.nq(itemId)` / `inventory.hq(itemId)` | — | Micro-dispatched via `IGameGateway` | NQ-only or HQ-only inventory count (`int`). |
+| | `inventory.has(itemId[, minQty[, hqOnly]])` | — | Micro-dispatched via `IGameGateway` | True if inventory holds at least `minQty` (`bool`). |
+| **Leves** | `leves.allowances` / `leves.accepted` | `leveAllowances()` / `acceptedLeves()` | Lock-free `LatestSnapshot` | Remaining allowances or accepted leve count (`int`). |
+| **UI** | `ui.addonVisible(name)` | `addonVisible(name)` | Lock-free `LatestSnapshot` | Whether tracked addon `name` is currently visible (`bool`). |
+| **Crafting** | `crafting.isCrafting` | — | Lock-free `LatestSnapshot` | True when the `Crafting` condition flag is active (`bool`). |
+| **Extensions** | `ext.<plugin>.<field>` | — | Lock-free `LatestSnapshot` | Dynamic third-party addon state (`GameStateSnapshot.ExtensionValues`). |
+| **Utilities** | `len(value)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | — | Pure off-thread | Global string, JSON, and math helpers. |
 
 ## Built-In MVP Node Catalog (17 Nodes)
 
