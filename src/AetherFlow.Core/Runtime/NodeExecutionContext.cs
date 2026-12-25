@@ -9,7 +9,12 @@ public sealed class NodeExecutionContext
     private readonly Dictionary<string, WorkflowValue> _variables;
     private readonly Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>> _nodeOutputs;
     private readonly Dictionary<string, int> _loopCounters;
+    private readonly Dictionary<string, object?> _loopState;
     private readonly Action<string, string?, string> _log;
+    private readonly IReadOnlyDictionary<string, WorkflowValue>? _lastNodeOutputs;
+    private readonly Action<WorkflowValue?, long?>? _setCurrentItem;
+    private WorkflowValue? _currentItem;
+    private long? _currentIndex;
 
     public NodeExecutionContext(
         WorkflowNode node,
@@ -19,7 +24,12 @@ public sealed class NodeExecutionContext
         Dictionary<string, WorkflowValue> variables,
         Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>> nodeOutputs,
         Dictionary<string, int> loopCounters,
-        Action<string, string?, string> log)
+        Action<string, string?, string> log,
+        Dictionary<string, object?>? loopState = null,
+        IReadOnlyDictionary<string, WorkflowValue>? lastNodeOutputs = null,
+        WorkflowValue? currentItem = null,
+        long? currentIndex = null,
+        Action<WorkflowValue?, long?>? setCurrentItem = null)
     {
         Node = node;
         Game = game;
@@ -28,7 +38,12 @@ public sealed class NodeExecutionContext
         _variables = variables;
         _nodeOutputs = nodeOutputs;
         _loopCounters = loopCounters;
+        _loopState = loopState ?? new Dictionary<string, object?>(StringComparer.Ordinal);
         _log = log;
+        _lastNodeOutputs = lastNodeOutputs;
+        _currentItem = currentItem;
+        _currentIndex = currentIndex;
+        _setCurrentItem = setCurrentItem;
     }
 
     public WorkflowNode Node { get; }
@@ -37,8 +52,20 @@ public sealed class NodeExecutionContext
     public TimeProvider Time { get; }
     public IReadOnlyDictionary<string, WorkflowValue> Variables => _variables;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs => _nodeOutputs;
+    public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs => _lastNodeOutputs;
 
-    public ExpressionContext CreateExpressionContext(WorkflowValue? before = null) => new(_variables, _nodeOutputs, Game, before);
+    public ExpressionContext CreateExpressionContext(
+        WorkflowValue? before = null,
+        WorkflowValue? itemOverride = null,
+        long? indexOverride = null)
+        => new(
+            _variables,
+            _nodeOutputs,
+            Game,
+            before,
+            _lastNodeOutputs,
+            itemOverride ?? _currentItem,
+            indexOverride ?? _currentIndex);
 
     public async ValueTask<WorkflowValue> GetParamAsync(string key, WorkflowValue fallback, CancellationToken ct)
     {
@@ -66,6 +93,35 @@ public sealed class NodeExecutionContext
     public void SetLoopCount(string nodeId, int count) => _loopCounters[nodeId] = count;
 
     public void ResetLoopCount(string nodeId) => _loopCounters.Remove(nodeId);
+
+    public bool TryGetLoopState<T>(string nodeId, out T? state) where T : class
+    {
+        if (_loopState.TryGetValue(nodeId, out var obj) && obj is T typed)
+        {
+            state = typed;
+            return true;
+        }
+        state = null;
+        return false;
+    }
+
+    public void SetLoopState(string nodeId, object? state) => _loopState[nodeId] = state;
+
+    public void ClearLoopState(string nodeId) => _loopState.Remove(nodeId);
+
+    public void SetCurrentItem(WorkflowValue item, long index)
+    {
+        _currentItem = item;
+        _currentIndex = index;
+        _setCurrentItem?.Invoke(item, index);
+    }
+
+    public void ClearCurrentItem()
+    {
+        _currentItem = null;
+        _currentIndex = null;
+        _setCurrentItem?.Invoke(null, null);
+    }
 
     public void Log(string level, string message) => _log(level, Node.Id, message);
 }

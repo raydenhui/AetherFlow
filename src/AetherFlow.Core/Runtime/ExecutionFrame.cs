@@ -30,15 +30,20 @@ public sealed class ExecutionFrame
         OutputBindings = outputBindings ?? new Dictionary<string, string>(StringComparer.Ordinal);
         NodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
         LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
+        LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
     }
 
     public WorkflowGraph Graph { get; }
     public Dictionary<string, WorkflowValue> Variables { get; }
     public Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs { get; }
     public Dictionary<string, int> LoopCounters { get; }
+    public Dictionary<string, object?> LoopState { get; }
     public Dictionary<string, WorkflowNode> NodesById { get; }
     public Dictionary<(string FromNode, string FromPort), WorkflowEdge> EdgesBySource { get; }
     public WorkflowNode? CurrentNode { get; set; }
+    public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs { get; set; }
+    public WorkflowValue? CurrentItem { get; set; }
+    public long? CurrentIndex { get; set; }
     public int Depth { get; }
     public long StartedTimestamp { get; }
     public string? CallingNodeId { get; }

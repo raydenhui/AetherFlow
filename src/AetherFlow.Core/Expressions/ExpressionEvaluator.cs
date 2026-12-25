@@ -11,7 +11,10 @@ public sealed record ExpressionContext(
     IReadOnlyDictionary<string, WorkflowValue> Variables,
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs,
     IGameGateway Game,
-    WorkflowValue? Before = null);
+    WorkflowValue? Before = null,
+    IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs = null,
+    WorkflowValue? CurrentItem = null,
+    long? CurrentIndex = null);
 
 public sealed class ExpressionException(string message) : Exception(message);
 
@@ -227,6 +230,12 @@ public sealed class ExpressionEvaluator
             case BinaryExpr binary:
                 WalkForInventoryCalls(binary.Left, variables, onItemId);
                 WalkForInventoryCalls(binary.Right, variables, onItemId);
+                break;
+
+            case TernaryExpr ternary:
+                WalkForInventoryCalls(ternary.Condition, variables, onItemId);
+                WalkForInventoryCalls(ternary.WhenTrue, variables, onItemId);
+                WalkForInventoryCalls(ternary.WhenFalse, variables, onItemId);
                 break;
 
             case MemberExpr member:
@@ -517,7 +526,8 @@ public sealed class ExpressionEvaluator
         LParen, RParen, LBracket, RBracket, Comma, Dot,
         Plus, Minus, Star, Slash, Percent, Bang,
         EqEq, BangEq, Lt, LtEq, Gt, GtEq,
-        AndAnd, OrOr
+        AndAnd, OrOr,
+        Question, QuestionQuestion, Colon
     }
 
     private readonly record struct Token(TokenKind Kind, string Text, int Position);
@@ -647,6 +657,9 @@ public sealed class ExpressionEvaluator
                 case '>': return new Token(TokenKind.Gt, ">", start);
                 case '&' when next == '&': _pos++; return new Token(TokenKind.AndAnd, "&&", start);
                 case '|' when next == '|': _pos++; return new Token(TokenKind.OrOr, "||", start);
+                case '?' when next == '?': _pos++; return new Token(TokenKind.QuestionQuestion, "??", start);
+                case '?': return new Token(TokenKind.Question, "?", start);
+                case ':': return new Token(TokenKind.Colon, ":", start);
                 default:
                     throw new ExpressionException($"Unexpected character '{c}' at position {start}.");
             }
@@ -774,21 +787,104 @@ public sealed class ExpressionEvaluator
                 if (string.Equals(rootName, "nodes", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(rootName, "$nodes", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (steps.Count < 2)
+                    if (steps.Count < 1)
                         return WorkflowValue.Null;
 
                     var nodeId = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
-                    var outputKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
-                    if (nodeId is null || outputKey is null ||
-                        !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs) ||
-                        !outputs.TryGetValue(outputKey, out var outVal))
-                    {
+                    if (nodeId is null || !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs))
                         return WorkflowValue.Null;
-                    }
+
+                    if (steps.Count == 1)
+                        return WorkflowValue.FromDictionary(outputs);
+
+                    var outputKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
+                    if (outputKey is null || !outputs.TryGetValue(outputKey, out var outVal))
+                        return WorkflowValue.Null;
 
                     return steps.Count == 2
                         ? outVal
                         : await TraverseJsonAsync(outVal, steps, 2, ctx, ct).ConfigureAwait(false);
+                }
+
+                if (string.Equals(rootName, "$node", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (steps.Count < 1)
+                        return WorkflowValue.Null;
+
+                    var nodeId = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                    if (nodeId is null || !ctx.NodeOutputs.TryGetValue(nodeId, out var outputs))
+                        return WorkflowValue.Null;
+
+                    if (steps.Count == 1)
+                    {
+                        var wrapper = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                        {
+                            ["json"] = WorkflowValue.FromDictionary(outputs)
+                        };
+                        return WorkflowValue.FromDictionary(wrapper);
+                    }
+
+                    var nextKey = await ResolveStepKeyAsync(steps[1], ctx, ct).ConfigureAwait(false);
+                    if (string.Equals(nextKey, "json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (steps.Count == 2)
+                            return WorkflowValue.FromDictionary(outputs);
+
+                        var outputKey = await ResolveStepKeyAsync(steps[2], ctx, ct).ConfigureAwait(false);
+                        if (outputKey is null || !outputs.TryGetValue(outputKey, out var outVal))
+                            return WorkflowValue.Null;
+
+                        return steps.Count == 3
+                            ? outVal
+                            : await TraverseJsonAsync(outVal, steps, 3, ctx, ct).ConfigureAwait(false);
+                    }
+
+                    if (nextKey is null || !outputs.TryGetValue(nextKey, out var directVal))
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 2
+                        ? directVal
+                        : await TraverseJsonAsync(directVal, steps, 2, ctx, ct).ConfigureAwait(false);
+                }
+
+                if (string.Equals(rootName, "$json", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rootName, "$prev", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.LastNodeOutputs is null)
+                        return WorkflowValue.Null;
+
+                    if (steps.Count == 0)
+                        return WorkflowValue.FromDictionary(ctx.LastNodeOutputs);
+
+                    var firstKey = await ResolveStepKeyAsync(steps[0], ctx, ct).ConfigureAwait(false);
+                    if (firstKey is null || !ctx.LastNodeOutputs.TryGetValue(firstKey, out var outVal))
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 1
+                        ? outVal
+                        : await TraverseJsonAsync(outVal, steps, 1, ctx, ct).ConfigureAwait(false);
+                }
+
+                if (string.Equals(rootName, "$item", StringComparison.OrdinalIgnoreCase))
+                {
+                    WorkflowValue itemVal;
+                    if (ctx.CurrentItem is { } activeItem)
+                        itemVal = activeItem;
+                    else if (ctx.Variables.TryGetValue("item", out var varItem))
+                        itemVal = varItem;
+                    else
+                        return WorkflowValue.Null;
+
+                    return steps.Count == 0
+                        ? itemVal
+                        : await TraverseJsonAsync(itemVal, steps, 0, ctx, ct).ConfigureAwait(false);
+                }
+
+                if (string.Equals(rootName, "$index", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.CurrentIndex is { } activeIdx)
+                        return WorkflowValue.FromInt(activeIdx);
+                    return ctx.Variables.TryGetValue("index", out var varIdx) ? varIdx : WorkflowValue.Null;
                 }
 
                 if (string.Equals(rootName, "$before", StringComparison.OrdinalIgnoreCase))
@@ -801,7 +897,7 @@ public sealed class ExpressionEvaluator
                         : await TraverseJsonAsync(beforeVal, steps, 0, ctx, ct).ConfigureAwait(false);
                 }
 
-                // Reserved future workflow roots ($node, $json, $prev, $item, $index, $trigger).
+                // Reserved future workflow roots ($trigger).
                 return WorkflowValue.Null;
             }
 
@@ -1049,69 +1145,55 @@ public sealed class ExpressionEvaluator
         ExpressionContext ctx,
         CancellationToken ct)
     {
-        if (value.Kind != WorkflowValueKind.Json || string.IsNullOrWhiteSpace(value.StringValue))
+        if (!value.TryGetJsonRoot(out var element))
             return WorkflowValue.Null;
 
-        JsonDocument doc;
-        try
+        for (var i = startIndex; i < steps.Count; i++)
         {
-            doc = JsonDocument.Parse(value.StringValue);
-        }
-        catch (JsonException)
-        {
-            return WorkflowValue.Null;
-        }
-
-        using (doc)
-        {
-            var element = doc.RootElement;
-            for (var i = startIndex; i < steps.Count; i++)
+            var step = steps[i];
+            if (step.PropertyName is not null)
             {
-                var step = steps[i];
-                if (step.PropertyName is not null)
+                if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(step.PropertyName, out var prop))
                 {
-                    if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(step.PropertyName, out var prop))
-                    {
-                        element = prop;
-                    }
-                    else if (element.ValueKind == JsonValueKind.Array &&
-                             int.TryParse(step.PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIdx) &&
-                             arrIdx >= 0 && arrIdx < element.GetArrayLength())
-                    {
-                        element = element[arrIdx];
-                    }
-                    else
-                    {
-                        return WorkflowValue.Null;
-                    }
+                    element = prop;
                 }
-                else if (step.IndexExpr is not null)
+                else if (element.ValueKind == JsonValueKind.Array &&
+                         int.TryParse(step.PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIdx) &&
+                         arrIdx >= 0 && arrIdx < element.GetArrayLength())
                 {
-                    var idxVal = await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false);
-                    if (element.ValueKind == JsonValueKind.Array)
-                    {
-                        if (!idxVal.IsNumber) return WorkflowValue.Null;
-                        var arrIdx = idxVal.AsInt(-1);
-                        if (arrIdx < 0 || arrIdx >= element.GetArrayLength())
-                            return WorkflowValue.Null;
-                        element = element[(int)arrIdx];
-                    }
-                    else if (element.ValueKind == JsonValueKind.Object)
-                    {
-                        var key = idxVal.AsString();
-                        if (!element.TryGetProperty(key, out var prop))
-                            return WorkflowValue.Null;
-                        element = prop;
-                    }
-                    else
-                    {
-                        return WorkflowValue.Null;
-                    }
+                    element = element[arrIdx];
+                }
+                else
+                {
+                    return WorkflowValue.Null;
                 }
             }
-
-            return WorkflowValue.FromJsonElement(element);
+            else if (step.IndexExpr is not null)
+            {
+                var idxVal = await step.IndexExpr.EvalAsync(ctx, ct).ConfigureAwait(false);
+                if (element.ValueKind == JsonValueKind.Array)
+                {
+                    if (!idxVal.IsNumber) return WorkflowValue.Null;
+                    var arrIdx = idxVal.AsInt(-1);
+                    if (arrIdx < 0 || arrIdx >= element.GetArrayLength())
+                        return WorkflowValue.Null;
+                    element = element[(int)arrIdx];
+                }
+                else if (element.ValueKind == JsonValueKind.Object)
+                {
+                    var key = idxVal.AsString();
+                    if (!element.TryGetProperty(key, out var prop))
+                        return WorkflowValue.Null;
+                    element = prop;
+                }
+                else
+                {
+                    return WorkflowValue.Null;
+                }
+            }
         }
+
+        return WorkflowValue.FromJsonElement(element);
     }
 
     private sealed class UnaryExpr(TokenKind op, ExprNode operand) : ExprNode
@@ -1138,6 +1220,21 @@ public sealed class ExpressionEvaluator
         }
     }
 
+    private sealed class TernaryExpr(ExprNode condition, ExprNode whenTrue, ExprNode whenFalse) : ExprNode
+    {
+        public ExprNode Condition => condition;
+        public ExprNode WhenTrue => whenTrue;
+        public ExprNode WhenFalse => whenFalse;
+
+        public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
+        {
+            var cond = await condition.EvalAsync(ctx, ct).ConfigureAwait(false);
+            return cond.AsBool()
+                ? await whenTrue.EvalAsync(ctx, ct).ConfigureAwait(false)
+                : await whenFalse.EvalAsync(ctx, ct).ConfigureAwait(false);
+        }
+    }
+
     private sealed class BinaryExpr(TokenKind op, ExprNode left, ExprNode right) : ExprNode
     {
         public ExprNode Left => left;
@@ -1145,6 +1242,13 @@ public sealed class ExpressionEvaluator
 
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
+            if (op == TokenKind.QuestionQuestion)
+            {
+                var l = await left.EvalAsync(ctx, ct).ConfigureAwait(false);
+                if (l.Kind != WorkflowValueKind.Null) return l;
+                return await right.EvalAsync(ctx, ct).ConfigureAwait(false);
+            }
+
             if (op == TokenKind.AndAnd)
             {
                 var l = await left.EvalAsync(ctx, ct).ConfigureAwait(false);
@@ -1306,7 +1410,25 @@ public sealed class ExpressionEvaluator
             if (segments.Count == 1)
             {
                 var name = segments[0];
-                return name.ToLowerInvariant() switch
+                var lower = name.ToLowerInvariant();
+                if (lower == "$node")
+                {
+                    if (evalArgs.Length < 1)
+                        throw new ExpressionException("$node(nodeId) requires 1 argument.");
+                    var nodeId = evalArgs[0].AsString();
+                    if (!ctx.NodeOutputs.TryGetValue(nodeId, out var outputs))
+                        return WorkflowValue.Null;
+                    var wrapper = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["json"] = WorkflowValue.FromDictionary(outputs)
+                    };
+                    return WorkflowValue.FromDictionary(wrapper);
+                }
+
+                if (ExpressionDataHelpers.TryInvoke(lower, evalArgs, out var helperVal))
+                    return helperVal;
+
+                return lower switch
                 {
                     "itemcount" => await EvalItemCountAsync(evalArgs, ctx, ct, "itemCount").ConfigureAwait(false),
                     "leveallowances" => WorkflowValue.FromInt(snap.LeveAllowances),
@@ -1439,17 +1561,12 @@ public sealed class ExpressionEvaluator
                 return WorkflowValue.FromInt(0);
 
             var arg = evalArgs[0];
-            if (arg.Kind == WorkflowValueKind.Json && !string.IsNullOrWhiteSpace(arg.StringValue))
+            if (arg.TryGetJsonRoot(out var root))
             {
-                try
-                {
-                    using var doc = JsonDocument.Parse(arg.StringValue);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                        return WorkflowValue.FromInt(doc.RootElement.GetArrayLength());
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
-                        return WorkflowValue.FromInt(doc.RootElement.EnumerateObject().Count());
-                }
-                catch (JsonException) { }
+                if (root.ValueKind == JsonValueKind.Array)
+                    return WorkflowValue.FromInt(root.GetArrayLength());
+                if (root.ValueKind == JsonValueKind.Object)
+                    return WorkflowValue.FromInt(root.EnumerateObject().Count());
             }
 
             return WorkflowValue.FromInt(arg.AsString().Length);
@@ -1484,7 +1601,7 @@ public sealed class ExpressionEvaluator
 
         public ExprNode Parse()
         {
-            var expr = ParseOr();
+            var expr = ParseTernary();
             if (Current.Kind != TokenKind.Eof)
                 throw new ExpressionException($"Unexpected token '{Current.Text}' at position {Current.Position}.");
             return expr;
@@ -1497,6 +1614,44 @@ public sealed class ExpressionEvaluator
         }
 
         private void ExitDepth() => _depth--;
+
+        private ExprNode ParseTernary()
+        {
+            var cond = ParseNullCoalesce();
+            if (!Match(TokenKind.Question))
+                return cond;
+
+            EnterDepth();
+            try
+            {
+                var whenTrue = ParseTernary();
+                Expect(TokenKind.Colon, "Expected ':' in ternary expression.");
+                var whenFalse = ParseTernary();
+                return new TernaryExpr(cond, whenTrue, whenFalse);
+            }
+            finally
+            {
+                ExitDepth();
+            }
+        }
+
+        private ExprNode ParseNullCoalesce()
+        {
+            var left = ParseOr();
+            if (!Match(TokenKind.QuestionQuestion))
+                return left;
+
+            EnterDepth();
+            try
+            {
+                var right = ParseNullCoalesce();
+                return new BinaryExpr(TokenKind.QuestionQuestion, left, right);
+            }
+            finally
+            {
+                ExitDepth();
+            }
+        }
 
         private ExprNode ParseOr()
         {
@@ -1619,7 +1774,7 @@ public sealed class ExpressionEvaluator
                     {
                         EnterDepth();
                         stepsEntered++;
-                        var indexExpr = ParseOr();
+                        var indexExpr = ParseTernary();
                         Expect(TokenKind.RBracket, "Expected ']' to close index expression.");
                         expr = new IndexExpr(expr, indexExpr);
                     }
@@ -1632,7 +1787,7 @@ public sealed class ExpressionEvaluator
                         {
                             do
                             {
-                                args.Add(ParseOr());
+                                args.Add(ParseTernary());
                             } while (Match(TokenKind.Comma));
                         }
                         Expect(TokenKind.RParen, "Expected ')' after call arguments.");
@@ -1682,7 +1837,7 @@ public sealed class ExpressionEvaluator
                     try
                     {
                         Consume();
-                        var inner = ParseOr();
+                        var inner = ParseTernary();
                         Expect(TokenKind.RParen, "Expected ')' to close grouped expression.");
                         return inner;
                     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -14,20 +15,205 @@ public enum WorkflowValueKind
     Json
 }
 
+/// <summary>
+/// Immutable cached JSON payload storing both the raw JSON string and a cloned <see cref="JsonElement"/>
+/// root so repeated path lookups inside loops avoid re-parsing.
+/// </summary>
+public sealed class JsonValuePayload
+{
+    public string RawJson { get; }
+    public JsonElement Root { get; }
+
+    private JsonValuePayload(string rawJson, JsonElement root)
+    {
+        RawJson = rawJson;
+        Root = root;
+    }
+
+    public static JsonValuePayload Parse(string rawJson, bool enforceBounds = true)
+    {
+        ArgumentNullException.ThrowIfNull(rawJson);
+
+        if (enforceBounds && Encoding.UTF8.GetByteCount(rawJson) > WorkflowValue.MaxJsonValueBytes)
+            throw new InvalidOperationException($"JSON value exceeds maximum size of {WorkflowValue.MaxJsonValueBytes} bytes (1 MiB).");
+
+        var opts = new JsonDocumentOptions
+        {
+            MaxDepth = enforceBounds ? WorkflowValue.MaxJsonDepth + 1 : 64
+        };
+
+        using var doc = JsonDocument.Parse(rawJson, opts);
+        var cloned = doc.RootElement.Clone();
+        if (enforceBounds && MeasureDepth(cloned) > WorkflowValue.MaxJsonDepth)
+            throw new InvalidOperationException($"JSON value exceeds maximum nesting depth of {WorkflowValue.MaxJsonDepth}.");
+
+        return new JsonValuePayload(rawJson, cloned);
+    }
+
+    public static JsonValuePayload FromElement(JsonElement element, bool enforceBounds = true)
+    {
+        var raw = element.GetRawText();
+        if (enforceBounds && Encoding.UTF8.GetByteCount(raw) > WorkflowValue.MaxJsonValueBytes)
+            throw new InvalidOperationException($"JSON value exceeds maximum size of {WorkflowValue.MaxJsonValueBytes} bytes (1 MiB).");
+
+        var cloned = element.Clone();
+        if (enforceBounds && MeasureDepth(cloned) > WorkflowValue.MaxJsonDepth)
+            throw new InvalidOperationException($"JSON value exceeds maximum nesting depth of {WorkflowValue.MaxJsonDepth}.");
+
+        return new JsonValuePayload(raw, cloned);
+    }
+
+    public static int MeasureDepth(JsonElement element, int currentDepth = 0)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var max = currentDepth + 1;
+            if (max > WorkflowValue.MaxJsonDepth)
+                return max;
+            foreach (var prop in element.EnumerateObject())
+            {
+                var d = MeasureDepth(prop.Value, currentDepth + 1);
+                if (d > max) max = d;
+                if (max > WorkflowValue.MaxJsonDepth)
+                    return max;
+            }
+            return max;
+        }
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            var max = currentDepth + 1;
+            if (max > WorkflowValue.MaxJsonDepth)
+                return max;
+            foreach (var item in element.EnumerateArray())
+            {
+                var d = MeasureDepth(item, currentDepth + 1);
+                if (d > max) max = d;
+                if (max > WorkflowValue.MaxJsonDepth)
+                    return max;
+            }
+            return max;
+        }
+
+        return currentDepth;
+    }
+}
+
 [JsonConverter(typeof(WorkflowValueJsonConverter))]
 public readonly record struct WorkflowValue(
     WorkflowValueKind Kind,
     bool BoolValue = false,
     long IntValue = 0,
     double DoubleValue = 0,
-    string? StringValue = null)
+    string? StringValue = null,
+    JsonValuePayload? JsonPayload = null)
 {
+    public const int MaxJsonValueBytes = 1024 * 1024;
+    public const int MaxJsonDepth = 32;
+
     public static WorkflowValue Null => new(WorkflowValueKind.Null);
     public static WorkflowValue FromBool(bool value) => new(WorkflowValueKind.Bool, BoolValue: value);
     public static WorkflowValue FromInt(long value) => new(WorkflowValueKind.Int, IntValue: value);
     public static WorkflowValue FromDouble(double value) => new(WorkflowValueKind.Double, DoubleValue: value);
     public static WorkflowValue FromString(string? value) => value is null ? Null : new(WorkflowValueKind.String, StringValue: value);
-    public static WorkflowValue FromJson(string json) => new(WorkflowValueKind.Json, StringValue: json);
+
+    public static WorkflowValue FromJson(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        if (Encoding.UTF8.GetByteCount(json) > MaxJsonValueBytes)
+            throw new InvalidOperationException($"JSON value exceeds maximum size of {MaxJsonValueBytes} bytes (1 MiB).");
+
+        if (string.IsNullOrWhiteSpace(json))
+            return new(WorkflowValueKind.Json, StringValue: json);
+
+        try
+        {
+            var payload = JsonValuePayload.Parse(json, enforceBounds: true);
+            return new(WorkflowValueKind.Json, StringValue: payload.RawJson, JsonPayload: payload);
+        }
+        catch (JsonException)
+        {
+            // Keep backwards compatibility for raw unvalidated JSON strings constructed directly.
+            return new(WorkflowValueKind.Json, StringValue: json);
+        }
+    }
+
+    public static WorkflowValue FromJsonStrict(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            throw new InvalidOperationException("JSON string cannot be empty.");
+
+        var payload = JsonValuePayload.Parse(json, enforceBounds: true);
+        return payload.Root.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+            ? new(WorkflowValueKind.Json, StringValue: payload.RawJson, JsonPayload: payload)
+            : FromJsonElement(payload.Root);
+    }
+
+    public static bool TryParseJsonStrict(string json, out WorkflowValue value, out string? error)
+    {
+        value = Null;
+        error = null;
+        try
+        {
+            value = FromJsonStrict(json);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public static WorkflowValue FromDictionary(IReadOnlyDictionary<string, WorkflowValue> dict)
+    {
+        ArgumentNullException.ThrowIfNull(dict);
+        var json = WorkflowJson.Serialize(dict);
+        return FromJson(json);
+    }
+
+    public bool TryGetJsonRoot(out JsonElement root)
+    {
+        if (Kind != WorkflowValueKind.Json)
+        {
+            root = default;
+            return false;
+        }
+
+        if (JsonPayload is not null)
+        {
+            root = JsonPayload.Root;
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(StringValue))
+        {
+            root = default;
+            return false;
+        }
+
+        try
+        {
+            var payload = JsonValuePayload.Parse(StringValue, enforceBounds: true);
+            root = payload.Root;
+            return true;
+        }
+        catch
+        {
+            root = default;
+            return false;
+        }
+    }
+
+    public bool Equals(WorkflowValue other)
+        => Kind == other.Kind
+        && BoolValue == other.BoolValue
+        && IntValue == other.IntValue
+        && DoubleValue.Equals(other.DoubleValue)
+        && string.Equals(StringValue, other.StringValue, StringComparison.Ordinal);
+
+    public override int GetHashCode()
+        => HashCode.Combine(Kind, BoolValue, IntValue, DoubleValue, StringValue);
 
     public bool AsBool() => Kind switch
     {
@@ -90,8 +276,14 @@ public readonly record struct WorkflowValue(
         JsonValueKind.Number when element.TryGetInt64(out var l) => FromInt(l),
         JsonValueKind.Number => FromDouble(element.GetDouble()),
         JsonValueKind.String => FromString(element.GetString()),
-        _ => FromJson(element.GetRawText())
+        _ => CreateCachedJson(element)
     };
+
+    private static WorkflowValue CreateCachedJson(JsonElement element)
+    {
+        var payload = JsonValuePayload.FromElement(element, enforceBounds: true);
+        return new WorkflowValue(WorkflowValueKind.Json, StringValue: payload.RawJson, JsonPayload: payload);
+    }
 }
 
 public sealed class WorkflowValueJsonConverter : JsonConverter<WorkflowValue>
@@ -125,7 +317,11 @@ public sealed class WorkflowValueJsonConverter : JsonConverter<WorkflowValue>
                 writer.WriteStringValue(value.StringValue);
                 break;
             case WorkflowValueKind.Json:
-                if (string.IsNullOrWhiteSpace(value.StringValue))
+                if (value.JsonPayload is not null)
+                {
+                    value.JsonPayload.Root.WriteTo(writer);
+                }
+                else if (string.IsNullOrWhiteSpace(value.StringValue))
                 {
                     writer.WriteNullValue();
                 }

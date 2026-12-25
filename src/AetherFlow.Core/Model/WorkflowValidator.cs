@@ -71,7 +71,7 @@ public static class WorkflowValidator
                 "Workflow Name cannot be empty."));
         }
 
-        foreach (var varName in graph.Variables.Keys)
+        foreach (var (varName, variable) in graph.Variables)
         {
             if (ExpressionCatalog.IsReservedNamespace(varName))
             {
@@ -79,6 +79,29 @@ public static class WorkflowValidator
                     ValidationSeverity.Warning,
                     "SHADOWS_RESERVED_NAMESPACE",
                     $"Variable '{varName}' shadows reserved Game State namespace '{varName.ToLowerInvariant()}'. Reference it explicitly as 'vars.{varName}'."));
+            }
+
+            if (string.Equals(variable.Type, "json", StringComparison.OrdinalIgnoreCase))
+            {
+                if (variable.Default.Kind == WorkflowValueKind.Json)
+                {
+                    if (!string.IsNullOrWhiteSpace(variable.Default.StringValue) && variable.Default.JsonPayload is null)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_JSON_VARIABLE",
+                            $"JSON variable '{varName}' has invalid JSON default value."));
+                    }
+                }
+                else if (variable.Default.Kind == WorkflowValueKind.String &&
+                         !string.IsNullOrWhiteSpace(variable.Default.StringValue) &&
+                         !WorkflowValue.TryParseJsonStrict(variable.Default.StringValue, out _, out var jsonErr))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_JSON_VARIABLE",
+                        $"JSON variable '{varName}' has invalid JSON default value: {jsonErr}"));
+                }
             }
         }
 
@@ -468,11 +491,33 @@ public static class WorkflowValidator
                     continue;
 
                 checkedKeys.Add(param.Key);
+                if (!WorkflowGraphEditor.IsParameterVisible(param, node, handler.Definition))
+                    continue;
                 if (rawVal.Kind != WorkflowValueKind.String || rawVal.StringValue is null)
                     continue;
 
                 if (param.FieldType == ParameterFieldType.Expression)
                 {
+                    var allowEmpty = string.IsNullOrEmpty(param.DefaultValue.AsString())
+                        || (string.Equals(node.Type, "core.transform", StringComparison.Ordinal) &&
+                            string.Equals(param.Key, "sourceExpression", StringComparison.Ordinal));
+                    if (allowEmpty && string.IsNullOrWhiteSpace(rawVal.StringValue))
+                        continue;
+
+                    if (rawVal.StringValue.Contains("{{", StringComparison.Ordinal))
+                    {
+                        var tmplErr = ExpressionEvaluator.ValidateTemplate(rawVal.StringValue);
+                        if (tmplErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TEMPLATE",
+                                $"Node '{node.Id}' parameter '{param.Key}' has invalid template syntax: {tmplErr}",
+                                NodeId: node.Id));
+                        }
+                        continue;
+                    }
+
                     var exprErr = ExpressionEvaluator.ValidateSyntax(rawVal.StringValue);
                     if (exprErr is not null)
                     {
@@ -532,6 +577,22 @@ public static class WorkflowValidator
                         NodeId: node.Id));
                 }
             }
+            else if (node.Type == "core.forEach" &&
+                     node.Config.TryGetValue("itemsExpression", out var itemsVal) &&
+                     itemsVal.Kind == WorkflowValueKind.String &&
+                     itemsVal.StringValue is not null)
+            {
+                checkedKeys.Add("itemsExpression");
+                var exprErr = ExpressionEvaluator.ValidateSyntax(itemsVal.StringValue);
+                if (exprErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_EXPRESSION",
+                        $"Node '{node.Id}' parameter 'itemsExpression' has invalid expression syntax: {exprErr}",
+                        NodeId: node.Id));
+                }
+            }
         }
 
         // Validate {{ }} template syntax on any remaining string config entries.
@@ -553,7 +614,7 @@ public static class WorkflowValidator
             }
         }
 
-        // Static literal bounds for loop/timing nodes.
+        // Static literal bounds for loop/timing/data nodes.
         if (string.Equals(node.Type, "core.for", StringComparison.Ordinal) &&
             TryGetLiteralInt(node.Config, "step", out var stepVal) &&
             stepVal <= 0)
@@ -574,6 +635,88 @@ public static class WorkflowValidator
                 "INVALID_MAX_ITERATIONS",
                 $"Node '{node.Id}' While loop 'maxIterations' must be greater than 0 (got {maxIter}).",
                 NodeId: node.Id));
+        }
+
+        if (string.Equals(node.Type, "core.forEach", StringComparison.Ordinal))
+        {
+            if (TryGetLiteralInt(node.Config, "batchSize", out var batchSize) && (batchSize < 1 || batchSize > 1000))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_BATCH_SIZE",
+                    $"Node '{node.Id}' ForEach 'batchSize' must be between 1 and 1000 (got {batchSize}).",
+                    NodeId: node.Id));
+            }
+            if (TryGetLiteralInt(node.Config, "maxIterations", out var feMaxIter) && (feMaxIter < 1 || feMaxIter > 10_000))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_MAX_ITERATIONS",
+                    $"Node '{node.Id}' ForEach 'maxIterations' must be between 1 and 10000 (got {feMaxIter}).",
+                    NodeId: node.Id));
+            }
+        }
+
+        if (string.Equals(node.Type, "core.switch", StringComparison.Ordinal))
+        {
+            var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
+                ? modeVal.StringValue?.Trim()
+                : "value";
+            if (!string.IsNullOrEmpty(mode) &&
+                !mode.Contains("{{", StringComparison.Ordinal) &&
+                !string.Equals(mode, "value", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(mode, "rules", StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_SWITCH_MODE",
+                    $"Node '{node.Id}' has invalid switch mode '{mode}'. Use 'value' or 'rules'.",
+                    NodeId: node.Id));
+            }
+
+            if (TryGetLiteralInt(node.Config, "caseCount", out var caseCount) && (caseCount < 2 || caseCount > 4))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_SWITCH_CASES",
+                    $"Node '{node.Id}' Switch 'caseCount' must be between 2 and 4 (got {caseCount}).",
+                    NodeId: node.Id));
+            }
+        }
+
+        if (string.Equals(node.Type, "core.transform", StringComparison.Ordinal))
+        {
+            var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
+                ? (modeVal.StringValue ?? "setFields").Trim()
+                : "setFields";
+            if (!mode.Contains("{{", StringComparison.Ordinal) &&
+                mode is not ("setFields" or "parseJson" or "filterArray" or "mapArray"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_TRANSFORM_MODE",
+                    $"Node '{node.Id}' has invalid transform mode '{mode}'. Use 'setFields', 'parseJson', 'filterArray', or 'mapArray'.",
+                    NodeId: node.Id));
+            }
+
+            if (mode is "setFields" or "mapArray" &&
+                node.Config.TryGetValue("fields", out var fieldsVal) &&
+                fieldsVal.Kind == WorkflowValueKind.String &&
+                fieldsVal.StringValue is not null)
+            {
+                if (!Nodes.TransformNodeHandler.TryParseFieldsObject(fieldsVal.StringValue, out var fieldsDoc, out var parseErr))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_TRANSFORM_CONFIG",
+                        $"Node '{node.Id}' parameter 'fields' is not a valid JSON object: {parseErr}",
+                        NodeId: node.Id));
+                }
+                else
+                {
+                    fieldsDoc.Dispose();
+                }
+            }
         }
 
         if (string.Equals(node.Type, "core.delay", StringComparison.Ordinal) &&
