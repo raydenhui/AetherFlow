@@ -13,6 +13,7 @@ public sealed class ItemMetadataCache
 {
     private readonly IDataManager _dataManager;
     private readonly ConcurrentDictionary<uint, ItemSearchEntry> _byId = new();
+    private readonly object _buildLock = new();
     private ItemSearchEntry[]? _catalog;
     private int _catalogBuilding;
 
@@ -139,28 +140,35 @@ public sealed class ItemMetadataCache
         if (existing is not null)
             return existing;
 
-        var list = new List<ItemSearchEntry>(40_000);
-        var sheet = _dataManager.GetExcelSheet<Item>();
-        if (sheet is not null)
+        lock (_buildLock)
         {
-            foreach (var row in sheet)
+            existing = Volatile.Read(ref _catalog);
+            if (existing is not null)
+                return existing;
+
+            var list = new List<ItemSearchEntry>(40_000);
+            var sheet = _dataManager.GetExcelSheet<Item>();
+            if (sheet is not null)
             {
-                if (row.RowId == 0)
-                    continue;
+                foreach (var row in sheet)
+                {
+                    if (row.RowId == 0)
+                        continue;
 
-                var name = row.Name.ExtractText().Trim();
-                if (string.IsNullOrEmpty(name))
-                    continue;
+                    var name = row.Name.ExtractText().Trim();
+                    if (string.IsNullOrEmpty(name))
+                        continue;
 
-                var entry = new ItemSearchEntry(row.RowId, name, row.Icon, row.CanBeHq);
-                list.Add(entry);
-                _byId.TryAdd(row.RowId, entry);
+                    var entry = new ItemSearchEntry(row.RowId, name, row.Icon, row.CanBeHq);
+                    list.Add(entry);
+                    _byId.TryAdd(row.RowId, entry);
+                }
             }
-        }
 
-        var array = list.ToArray();
-        Volatile.Write(ref _catalog, array);
-        return array;
+            var array = list.ToArray();
+            Volatile.Write(ref _catalog, array);
+            return array;
+        }
     }
 
     private IReadOnlyList<ItemSearchEntry> SearchArray(ItemSearchEntry[] catalog, string? rawQuery, int limit)
@@ -170,9 +178,10 @@ public sealed class ItemMetadataCache
             return [];
 
         var results = new List<ItemSearchEntry>(Math.Min(limit, 32));
+        var isAllDigits = IsAllAsciiDigits(q);
         uint exactMatchId = 0;
 
-        if (uint.TryParse(q, out var parsedId))
+        if (isAllDigits && uint.TryParse(q, out var parsedId))
         {
             var normId = WorkflowItemExtractor.NormalizeItemId(parsedId);
             if (normId != 0 && _byId.TryGetValue(normId, out var exact))
@@ -195,10 +204,13 @@ public sealed class ItemMetadataCache
                 results.Add(entry);
         }
 
-        // Then substring matches by name or numeric ID.
+        // Then substring matches by name, or zero-alloc numeric ID substring when query is all ASCII digits.
         if (results.Count < limit)
         {
             var prefixCount = results.Count;
+            Span<char> idBuf = stackalloc char[16];
+            var qSpan = q.AsSpan();
+
             for (var i = 0; i < catalog.Length && results.Count < limit; i++)
             {
                 var entry = catalog[i];
@@ -208,8 +220,11 @@ public sealed class ItemMetadataCache
                 if (entry.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                if (entry.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    (exactMatchId == 0 && entry.ItemId.ToString().Contains(q, StringComparison.Ordinal)))
+                var matched = entry.Name.Contains(q, StringComparison.OrdinalIgnoreCase);
+                if (!matched && isAllDigits && entry.ItemId.TryFormat(idBuf, out var idLen))
+                    matched = idBuf[..idLen].Contains(qSpan, StringComparison.Ordinal);
+
+                if (matched)
                 {
                     var dup = false;
                     for (var j = 0; j < prefixCount; j++)
@@ -228,5 +243,15 @@ public sealed class ItemMetadataCache
         }
 
         return results;
+    }
+
+    private static bool IsAllAsciiDigits(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if ((uint)(text[i] - '0') > 9u)
+                return false;
+        }
+        return text.Length > 0;
     }
 }

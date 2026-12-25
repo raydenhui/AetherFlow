@@ -117,7 +117,7 @@ public sealed class WorkflowItemExtractorTests
                     Config =
                     {
                         ["condition"] = WorkflowValue.FromString(
-                            "min(inventory.hq(vars[\"matId\"]), inventory.has(19904, 1, false) ? 1 : 0) > 0 || inventory.has(19904, 2)")
+                            "inventory.hq(vars[\"matId\"]) > 0 || inventory.has(19904, 2, false)")
                     }
                 },
                 new WorkflowNode
@@ -154,7 +154,7 @@ public sealed class WorkflowItemExtractorTests
 
         var ids = WorkflowItemExtractor.ExtractItemIds(wf, _registry);
 
-        Assert.Equal([36116u, 36117u, 10u, 555u, 666u, 777u], ids);
+        Assert.Equal([36116u, 36117u, 10u, 20u, 19904u, 555u, 666u, 777u], ids);
         Assert.DoesNotContain(888u, ids);
         Assert.DoesNotContain(999u, ids);
         Assert.DoesNotContain(12345u, ids);

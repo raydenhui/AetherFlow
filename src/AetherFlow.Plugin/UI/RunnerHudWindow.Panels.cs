@@ -889,8 +889,30 @@ public sealed partial class RunnerHudWindow
         var hasExactId = uint.TryParse(trimmed, out var rawInputId) &&
                          WorkflowItemExtractor.NormalizeItemId(rawInputId) != 0;
 
+        IReadOnlyList<ItemSearchEntry> matches;
+        if (trimmed.Length == 0)
+        {
+            if (_lastInventorySearchQuery.Length > 0 || _cachedInventorySearchMatches.Count > 0)
+            {
+                _lastInventorySearchQuery = string.Empty;
+                _cachedInventorySearchMatches = [];
+            }
+            matches = _cachedInventorySearchMatches;
+        }
+        else
+        {
+            var catalogReady = _itemMetadataCache.IsCatalogReady;
+            if (!string.Equals(trimmed, _lastInventorySearchQuery, StringComparison.Ordinal) ||
+                catalogReady != _lastInventorySearchCatalogReady)
+            {
+                _lastInventorySearchQuery = trimmed;
+                _lastInventorySearchCatalogReady = catalogReady;
+                _cachedInventorySearchMatches = _itemMetadataCache.SearchCached(trimmed, 8);
+            }
+            matches = _cachedInventorySearchMatches;
+        }
+
         ImGui.SameLine();
-        var matches = trimmed.Length > 0 ? _itemMetadataCache.SearchCached(trimmed, 8) : [];
         var canPinDirect = hasExactId || matches.Count > 0;
         ImGui.BeginDisabled(!canPinDirect);
         if ((ImGui.Button("+ Pin###gsInvPinBtn", new Vector2(pinBtnWidth, 0f)) || (submitted && canPinDirect)))
@@ -898,6 +920,8 @@ public sealed partial class RunnerHudWindow
             var targetId = hasExactId ? rawInputId : matches[0].ItemId;
             PinWatchedItem(targetId);
             _inventoryPinQuery = string.Empty;
+            _lastInventorySearchQuery = string.Empty;
+            _cachedInventorySearchMatches = [];
         }
         ImGui.EndDisabled();
 
@@ -905,7 +929,11 @@ public sealed partial class RunnerHudWindow
         {
             ImGui.SameLine();
             if (ImGui.Button("Clear###gsInvPinClear", new Vector2(clearWidth, 0f)))
+            {
                 _inventoryPinQuery = string.Empty;
+                _lastInventorySearchQuery = string.Empty;
+                _cachedInventorySearchMatches = [];
+            }
         }
 
         if (trimmed.Length == 0)
@@ -937,6 +965,8 @@ public sealed partial class RunnerHudWindow
                     {
                         PinWatchedItem(entry.ItemId);
                         _inventoryPinQuery = string.Empty;
+                        _lastInventorySearchQuery = string.Empty;
+                        _cachedInventorySearchMatches = [];
                     }
                 }
             }
@@ -1056,8 +1086,13 @@ public sealed partial class RunnerHudWindow
         var next = new List<uint>(current.Count + 1);
         next.AddRange(current);
         next.Add(itemId);
-        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
-        SetFeedback($"Pinned Item #{itemId} to Watched Inventory.", isError: false);
+
+        // Run off-thread so Lumina item name resolution in SetWatchedItemIds never touches the main thread.
+        RunBackgroundIo(() =>
+        {
+            _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
+            return $"Pinned Item #{itemId} to Watched Inventory.";
+        });
     }
 
     private void UnpinWatchedItem(uint rawItemId)
@@ -1065,7 +1100,11 @@ public sealed partial class RunnerHudWindow
         var itemId = WorkflowItemExtractor.NormalizeItemId(rawItemId);
         var current = _settingsBridge.GetSettings().WatchedItemIds;
         var next = current.Where(id => id != itemId).ToList();
-        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
-        SetFeedback($"Unpinned Item #{itemId}.", isError: false);
+
+        RunBackgroundIo(() =>
+        {
+            _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = next });
+            return $"Unpinned Item #{itemId}.";
+        });
     }
 }

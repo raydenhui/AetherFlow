@@ -217,6 +217,30 @@ public sealed class WatchedInventoryRpcTests : IDisposable
         Assert.Equal(normalized.WatchedItemIds.Count, normalized.WatchedItemIds.Distinct().Count());
     }
 
+    [Fact]
+    public void SettingsUpdate_WhenWatchedItemIdsUnchanged_DoesNotRedundantlyResyncGateway()
+    {
+        var gw = new FakeGameGateway();
+        var repo = new WorkflowRepository(_tempDir);
+        repo.EnsureStarterWorkflow();
+        var registry = new BuiltInNodeRegistry();
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { WatchedItemIds = [36116u] });
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, _ => null, settings);
+
+        var initialCalls = gw.SetWatchedItemsCalls;
+        Assert.Equal(1, initialCalls);
+
+        // Updating unrelated settings must not trigger redundant SetWatchedItemIds / Lumina work
+        settings.UpdateSettings(new PluginSettingsUpdate { Theme = "light", PauseOnDeath = false });
+        Assert.Equal(initialCalls, gw.SetWatchedItemsCalls);
+
+        // Updating WatchedItemIds triggers exactly one resync
+        settings.UpdateSettings(new PluginSettingsUpdate { WatchedItemIds = [36116u, 2u] });
+        Assert.Equal(initialCalls + 1, gw.SetWatchedItemsCalls);
+        Assert.Equal([36116u, 2u], gw.LastPinnedItemIds);
+    }
+
     private static async Task<ClientWebSocket> ConnectAsync(LocalWebBridge bridge)
     {
         var ws = new ClientWebSocket();

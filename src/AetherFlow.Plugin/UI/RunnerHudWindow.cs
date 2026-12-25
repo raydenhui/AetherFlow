@@ -61,6 +61,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private string _logLevelFilter = "ALL";
     private string _gameStateFilter = string.Empty;
     private string _inventoryPinQuery = string.Empty;
+    private string _lastInventorySearchQuery = string.Empty;
+    private bool _lastInventorySearchCatalogReady;
+    private IReadOnlyList<ItemSearchEntry> _cachedInventorySearchMatches = [];
 
     private int _refreshRunning;
     private int _refreshPending;

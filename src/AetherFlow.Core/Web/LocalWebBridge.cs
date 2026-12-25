@@ -43,6 +43,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly object _stateLock = new();
     private readonly object _watchLock = new();
     private IReadOnlyList<uint> _autoDiscoveredItemIds = [];
+    private IReadOnlyList<uint> _lastSyncedPinnedItemIds = [];
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -74,7 +75,9 @@ public sealed class LocalWebBridge : IDisposable
         _settings.SettingsChanged += OnSettingsChanged;
         _expressionCatalog.CatalogChanged += OnExpressionCatalogChanged;
 
-        SyncWatchedItemsToGateway(_settings.GetSettings().WatchedItemIds);
+        var initialPinned = _settings.GetSettings().WatchedItemIds;
+        if (initialPinned.Count > 0)
+            SyncWatchedItemsToGateway(initialPinned);
     }
 
     public string SessionToken { get; }
@@ -704,14 +707,14 @@ public sealed class LocalWebBridge : IDisposable
     public IReadOnlyList<uint> WatchWorkflow(WorkflowGraph? workflow)
     {
         var autoIds = WorkflowItemExtractor.ExtractItemIds(workflow, _registry);
-        IReadOnlyList<uint> pinnedIds;
         lock (_watchLock)
         {
             _autoDiscoveredItemIds = autoIds;
-            pinnedIds = _settings.GetSettings().WatchedItemIds;
+            var pinnedIds = _settings.GetSettings().WatchedItemIds;
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, autoIds);
         }
 
-        _game.SetWatchedItemIds(pinnedIds, autoIds);
         return autoIds;
     }
 
@@ -785,13 +788,25 @@ public sealed class LocalWebBridge : IDisposable
         };
     }
 
-    private void SyncWatchedItemsToGateway(IReadOnlyCollection<uint> pinnedIds)
+    private void SyncWatchedItemsToGateway(IReadOnlyList<uint> pinnedIds)
     {
-        IReadOnlyList<uint> autoIds;
         lock (_watchLock)
-            autoIds = _autoDiscoveredItemIds;
+        {
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, _autoDiscoveredItemIds);
+        }
+    }
 
-        _game.SetWatchedItemIds(pinnedIds, autoIds);
+    private void SyncWatchedItemsIfPinnedChanged(IReadOnlyList<uint> pinnedIds)
+    {
+        lock (_watchLock)
+        {
+            if (_lastSyncedPinnedItemIds.SequenceEqual(pinnedIds))
+                return;
+
+            _lastSyncedPinnedItemIds = pinnedIds;
+            _game.SetWatchedItemIds(pinnedIds, _autoDiscoveredItemIds);
+        }
     }
 
     private object SetBreakpoints(JsonElement? p)
@@ -873,7 +888,7 @@ public sealed class LocalWebBridge : IDisposable
 
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
-        SyncWatchedItemsToGateway(snapshot.WatchedItemIds);
+        SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
         Broadcast(new ServerPushEvent("settings.changed", snapshot));
     }
 
