@@ -42,7 +42,15 @@ public sealed record RunSummary(
     int StepsExecuted,
     DateTimeOffset StartedAtUtc,
     DateTimeOffset FinishedAtUtc,
-    double DurationMs);
+    double DurationMs,
+    string TriggerSource = "manual",
+    string? TriggerId = null,
+    string? FailedNodeId = null,
+    string? ErrorCode = null,
+    int NodeCount = 0,
+    int LogCount = 0,
+    bool LogsTruncated = false,
+    bool TraceTruncated = false);
 
 public sealed record RunSnapshot(
     string? RunId,

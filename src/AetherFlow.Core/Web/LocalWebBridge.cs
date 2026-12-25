@@ -38,6 +38,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly Func<string, (byte[] Bytes, string ContentType)?> _assetResolver;
     private readonly IPluginSettingsStore _settings;
     private readonly ExpressionCatalog _expressionCatalog;
+    private readonly IExecutionHistoryStore? _historyStore;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -57,7 +58,8 @@ public sealed class LocalWebBridge : IDisposable
         IGameGateway game,
         Func<string, (byte[] Bytes, string ContentType)?> assetResolver,
         IPluginSettingsStore? settings = null,
-        ExpressionCatalog? expressionCatalog = null)
+        ExpressionCatalog? expressionCatalog = null,
+        IExecutionHistoryStore? historyStore = null)
     {
         _runner = runner;
         _repository = repository;
@@ -66,6 +68,7 @@ public sealed class LocalWebBridge : IDisposable
         _assetResolver = assetResolver;
         _settings = settings ?? new InMemoryPluginSettingsStore();
         _expressionCatalog = expressionCatalog ?? ExpressionCatalog.Default;
+        _historyStore = historyStore;
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -74,6 +77,8 @@ public sealed class LocalWebBridge : IDisposable
         _repository.Changed += OnRepositoryChanged;
         _settings.SettingsChanged += OnSettingsChanged;
         _expressionCatalog.CatalogChanged += OnExpressionCatalogChanged;
+        if (_historyStore is not null)
+            _historyStore.HistoryChanged += OnHistoryChanged;
 
         var initialPinned = _settings.GetSettings().WatchedItemIds;
         if (initialPinned.Count > 0)
@@ -501,8 +506,13 @@ public sealed class LocalWebBridge : IDisposable
                 "run.step" => StepWorkflow(),
                 "run.stop" => StopWorkflow(),
                 "run.logs" => _runner.RecentLogs,
-                "run.history" => _runner.RecentRuns,
+                "run.history" => _historyStore?.GetSummaries() ?? _runner.RecentRuns,
                 "run.testNode" => await TestSingleNodeAsync(req.Params, ct).ConfigureAwait(false),
+                "history.list" => ListHistory(req.Params),
+                "history.get" => await GetHistoryDetailAsync(req.Params, ct).ConfigureAwait(false),
+                "history.delete" => await DeleteHistoryAsync(req.Params, ct).ConfigureAwait(false),
+                "history.clear" => await ClearHistoryAsync(req.Params, ct).ConfigureAwait(false),
+                "history.export" => await ExportHistoryAsync(req.Params, ct).ConfigureAwait(false),
                 "logs.clear" => ClearLogs(),
                 "debug.setBreakpoints" => SetBreakpoints(req.Params),
                 "capture.targetNpc" => await _game.CaptureTargetNpcAsync(ct).ConfigureAwait(false),
@@ -847,6 +857,96 @@ public sealed class LocalWebBridge : IDisposable
         return null;
     }
 
+    private ExecutionHistoryListResult ListHistory(JsonElement? p)
+    {
+        var query = new ExecutionHistoryQuery(
+            WorkflowId: GetOptionalString(p, "workflowId"),
+            Status: GetOptionalString(p, "status"),
+            Search: GetOptionalString(p, "search"),
+            Limit: GetOptionalInt(p, "limit") ?? 50,
+            Offset: GetOptionalInt(p, "offset") ?? 0);
+
+        if (_historyStore is not null)
+            return _historyStore.QuerySummaries(query);
+
+        // Fallback when running standalone without a persisted store: query in-memory RecentRuns newest-first.
+        var all = _runner.RecentRuns.Reverse().ToList();
+        var filtered = all.Where(r =>
+            (string.IsNullOrWhiteSpace(query.WorkflowId) || string.Equals(r.WorkflowId, query.WorkflowId, StringComparison.Ordinal)) &&
+            (string.IsNullOrWhiteSpace(query.Status) || string.Equals(query.Status, "all", StringComparison.OrdinalIgnoreCase) || string.Equals(r.Status.ToString(), query.Status, StringComparison.OrdinalIgnoreCase)) &&
+            (string.IsNullOrWhiteSpace(query.Search) ||
+             r.RunId.Contains(query.Search, StringComparison.OrdinalIgnoreCase) ||
+             r.WorkflowId.Contains(query.Search, StringComparison.OrdinalIgnoreCase) ||
+             (r.WorkflowName?.Contains(query.Search, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
+        var offset = Math.Max(0, query.Offset);
+        var limit = Math.Clamp(query.Limit <= 0 ? 50 : query.Limit, 1, 1000);
+        var page = offset >= filtered.Count ? (IReadOnlyList<RunSummary>)[] : filtered.Skip(offset).Take(limit).ToArray();
+        var snap = _settings.GetSettings();
+        return new ExecutionHistoryListResult(page, filtered.Count, snap.MaxExecutionHistoryRecords, false);
+    }
+
+    private async Task<RunHistoryDetail> GetHistoryDetailAsync(JsonElement? p, CancellationToken ct)
+    {
+        var runId = GetRequiredString(p, "runId");
+        if (!WorkflowGraph.IsValidId(runId))
+            throw new InvalidOperationException($"Invalid runId '{runId}'.");
+
+        if (_historyStore is null)
+            throw new InvalidOperationException("Execution history store is not configured.");
+
+        return await _historyStore.GetDetailAsync(runId, ct).ConfigureAwait(false)
+               ?? throw new InvalidOperationException($"Execution record '{runId}' not found or expired.");
+    }
+
+    private async Task<object> DeleteHistoryAsync(JsonElement? p, CancellationToken ct)
+    {
+        var runId = GetRequiredString(p, "runId");
+        if (!WorkflowGraph.IsValidId(runId))
+            throw new InvalidOperationException($"Invalid runId '{runId}'.");
+
+        if (_historyStore is null)
+            return new { deleted = false };
+
+        var deleted = await _historyStore.DeleteAsync(runId, ct).ConfigureAwait(false);
+        return new { deleted };
+    }
+
+    private async Task<object> ClearHistoryAsync(JsonElement? p, CancellationToken ct)
+    {
+        var workflowId = GetOptionalString(p, "workflowId");
+        if (_historyStore is null)
+            return new { deletedCount = 0 };
+
+        var deletedCount = await _historyStore.ClearAsync(workflowId, ct).ConfigureAwait(false);
+        return new { deletedCount };
+    }
+
+    private async Task<object> ExportHistoryAsync(JsonElement? p, CancellationToken ct)
+    {
+        var runId = GetRequiredString(p, "runId");
+        if (!WorkflowGraph.IsValidId(runId))
+            throw new InvalidOperationException($"Invalid runId '{runId}'.");
+
+        if (_historyStore is null)
+            throw new InvalidOperationException("Execution history store is not configured.");
+
+        var json = await _historyStore.ExportJsonAsync(runId, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"Execution record '{runId}' not found or expired.");
+        return new { runId, json };
+    }
+
+    private static int? GetOptionalInt(JsonElement? p, string name)
+    {
+        if (p is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty(name, out var prop) &&
+            prop.ValueKind == JsonValueKind.Number &&
+            prop.TryGetInt32(out var val))
+        {
+            return val;
+        }
+        return null;
+    }
+
     private static bool? GetOptionalBool(JsonElement? p, string name)
     {
         if (p is { ValueKind: JsonValueKind.Object } obj &&
@@ -886,9 +986,19 @@ public sealed class LocalWebBridge : IDisposable
             previousWorkflowId = args.PreviousWorkflowId
         }));
 
+    private void OnHistoryChanged(ExecutionHistoryChangedEventArgs args)
+        => Broadcast(new ServerPushEvent("history.changed", new
+        {
+            kind = args.Kind.ToString().ToLowerInvariant(),
+            runId = args.RunId,
+            totalCount = args.TotalCount
+        }));
+
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
         SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
+        _runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);
+        _historyStore?.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);
         Broadcast(new ServerPushEvent("settings.changed", snapshot));
     }
 
@@ -1308,6 +1418,8 @@ public sealed class LocalWebBridge : IDisposable
         _repository.Changed -= OnRepositoryChanged;
         _settings.SettingsChanged -= OnSettingsChanged;
         _expressionCatalog.CatalogChanged -= OnExpressionCatalogChanged;
+        if (_historyStore is not null)
+            _historyStore.HistoryChanged -= OnHistoryChanged;
         Stop();
     }
 }
