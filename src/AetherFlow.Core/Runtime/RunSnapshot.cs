@@ -52,6 +52,14 @@ public sealed record RunSummary(
     bool LogsTruncated = false,
     bool TraceTruncated = false);
 
+public sealed record RunStartOptions(
+    bool StartPaused = false,
+    string? StartFromNodeId = null,
+    bool DryRun = false,
+    IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? SeededNodeOutputs = null,
+    string? TriggerSource = null,
+    string? TriggerId = null);
+
 public sealed record RunSnapshot(
     string? RunId,
     string? WorkflowId,
@@ -68,4 +76,5 @@ public sealed record RunSnapshot(
     DateTimeOffset? StartedAtUtc = null,
     DateTimeOffset? FinishedAtUtc = null,
     double ElapsedMs = 0,
-    string? ActiveNodeLabel = null);
+    string? ActiveNodeLabel = null,
+    bool IsDryRun = false);

@@ -662,9 +662,36 @@ public sealed class LocalWebBridge : IDisposable
         }
 
         var startPaused = GetOptionalBool(p, "startPaused") ?? false;
+        var dryRun = GetOptionalBool(p, "dryRun") ?? false;
+        var startFromNodeId = GetOptionalString(p, "startFromNodeId") ?? GetOptionalString(p, "startNodeId");
+
+        Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededOutputs = null;
+        if (p is { ValueKind: JsonValueKind.Object } seedParent &&
+            seedParent.TryGetProperty("seededNodeOutputs", out var seedEl) &&
+            seedEl.ValueKind == JsonValueKind.Object)
+        {
+            seededOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+            foreach (var nodeProp in seedEl.EnumerateObject())
+            {
+                if (nodeProp.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+                var map = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+                foreach (var field in nodeProp.Value.EnumerateObject())
+                    map[field.Name] = WorkflowValue.FromJsonElement(field.Value);
+                seededOutputs[nodeProp.Name] = map;
+            }
+        }
+
         WatchWorkflow(wf);
-        _ = _runner.StartAsync(wf, overrides, startPaused);
-        return new { started = true, startPaused };
+        _ = _runner.StartAsync(
+            wf,
+            new RunStartOptions(
+                StartPaused: startPaused,
+                StartFromNodeId: startFromNodeId,
+                DryRun: dryRun,
+                SeededNodeOutputs: seededOutputs),
+            overrides);
+        return new { started = true, startPaused, dryRun, startFromNodeId };
     }
 
     private object PauseWorkflow() { _runner.Pause(); return new { paused = true }; }

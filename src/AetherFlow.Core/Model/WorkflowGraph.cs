@@ -23,6 +23,9 @@ public sealed record WorkflowNode
     public Dictionary<string, WorkflowValue> Config { get; init; } = new(StringComparer.Ordinal);
     public NodeResilienceConfig Resilience { get; init; } = new();
     public NodeCompletionConfig? Completion { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Disabled { get; init; }
 }
 
 public sealed record WorkflowEdge
