@@ -108,6 +108,8 @@ export const HQ_ITEM_ID_OFFSET = 1000000;
 export const MIN_STUCK_WATCHDOG_THRESHOLD = 5;
 export const MAX_STUCK_WATCHDOG_THRESHOLD = 100;
 
+export const ANNOTATION_COLORS = Object.freeze(['amber', 'indigo', 'emerald', 'rose', 'slate']);
+
 export const DEFAULT_STUDIO_SETTINGS = {
   webServerPort: 38412,
   autoStartWebServer: true,
@@ -129,6 +131,7 @@ export const DEFAULT_STUDIO_SETTINGS = {
   showEdgeArrows: true,
   snapToGrid: false,
   autoFitOnOpen: true,
+  showMinimap: true,
   canvasWheelMode: 'zoom',
   logLevel: 'INFO',
   sessionLogPath: '',
@@ -473,6 +476,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     showEdgeArrows: Boolean(merged.showEdgeArrows),
     snapToGrid: Boolean(merged.snapToGrid),
     autoFitOnOpen: Boolean(merged.autoFitOnOpen),
+    showMinimap: merged.showMinimap !== undefined ? Boolean(merged.showMinimap) : Boolean(base.showMinimap),
     canvasWheelMode,
     logLevel,
     sessionLogPath: String(merged.sessionLogPath || ''),
@@ -658,11 +662,12 @@ export function inferGhostPorts(node, edges = []) {
  * Compute pan `{ x, y }` and `zoom` to frame all workflow nodes comfortably
  * inside the given viewport dimensions.
  */
-export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 60) {
+export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 60, annotations = null) {
   const safePad = Number.isFinite(padding) && padding >= 0 ? padding : 60;
+  const nodeList = Array.isArray(nodes) ? nodes : [];
+  const annotList = Array.isArray(annotations) ? annotations : [];
   if (
-    !Array.isArray(nodes) ||
-    nodes.length === 0 ||
+    (nodeList.length === 0 && annotList.length === 0) ||
     !Number.isFinite(viewportWidth) ||
     !Number.isFinite(viewportHeight) ||
     viewportWidth <= 0 ||
@@ -676,17 +681,55 @@ export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 6
   let maxX = -Infinity;
   let maxY = -Infinity;
 
-  for (const node of nodes) {
-    const pos = node && node.position ? node.position : { x: 0, y: 0 };
-    const nx = Number.isFinite(pos.x) ? pos.x : 0;
-    const ny = Number.isFinite(pos.y) ? pos.y : 0;
-    const nw = Number.isFinite(node && node.width) && node.width > 0 ? node.width : 215;
-    const nh = Number.isFinite(node && node.height) && node.height > 0 ? node.height : 110;
+  const includeRect = (x, y, w, h) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + w > maxX) maxX = x + w;
+    if (y + h > maxY) maxY = y + h;
+  };
 
-    if (nx < minX) minX = nx;
-    if (ny < minY) minY = ny;
-    if (nx + nw > maxX) maxX = nx + nw;
-    if (ny + nh > maxY) maxY = ny + nh;
+  if (nodeList.length > 0) {
+    for (const node of nodeList) {
+      const pos = node && node.position ? node.position : { x: 0, y: 0 };
+      const nx = Number.isFinite(pos.x) ? pos.x : 0;
+      const ny = Number.isFinite(pos.y) ? pos.y : 0;
+      const nw = Number.isFinite(node && node.width) && node.width > 0 ? node.width : 215;
+      const nh = Number.isFinite(node && node.height) && node.height > 0 ? node.height : 110;
+      includeRect(nx, ny, nw, nh);
+    }
+
+    // Include group frames only if doing so does not push zoom below MIN_ZOOM
+    const availW = Math.max(1, viewportWidth - safePad * 2);
+    const availH = Math.max(1, viewportHeight - safePad * 2);
+    for (const ann of annotList) {
+      if (!ann || ann.kind !== 'frame') continue;
+      const pos = ann.position || { x: 0, y: 0 };
+      const ax = Number.isFinite(pos.x) ? pos.x : 0;
+      const ay = Number.isFinite(pos.y) ? pos.y : 0;
+      const aw = Number.isFinite(ann.width) && ann.width > 0 ? ann.width : 240;
+      const ah = Number.isFinite(ann.height) && ann.height > 0 ? ann.height : 140;
+      const candMinX = Math.min(minX, ax);
+      const candMinY = Math.min(minY, ay);
+      const candMaxX = Math.max(maxX, ax + aw);
+      const candMaxY = Math.max(maxY, ay + ah);
+      const candZoom = Math.min(availW / Math.max(1, candMaxX - candMinX), availH / Math.max(1, candMaxY - candMinY));
+      if (candZoom >= MIN_ZOOM) {
+        minX = candMinX;
+        minY = candMinY;
+        maxX = candMaxX;
+        maxY = candMaxY;
+      }
+    }
+  } else {
+    for (const ann of annotList) {
+      if (!ann) continue;
+      const pos = ann.position || { x: 0, y: 0 };
+      const ax = Number.isFinite(pos.x) ? pos.x : 0;
+      const ay = Number.isFinite(pos.y) ? pos.y : 0;
+      const aw = Number.isFinite(ann.width) && ann.width > 0 ? ann.width : 240;
+      const ah = Number.isFinite(ann.height) && ann.height > 0 ? ann.height : 140;
+      includeRect(ax, ay, aw, ah);
+    }
   }
 
   const graphW = Math.max(1, maxX - minX);
@@ -702,6 +745,366 @@ export function computeFitView(nodes, viewportWidth, viewportHeight, padding = 6
   const y = Math.round((viewportHeight - graphH * zoom) / 2 - minY * zoom);
 
   return { x, y, zoom };
+}
+
+/**
+ * Return IDs of nodes whose visual center lies inside a Group Frame annotation.
+ */
+export function getNodesInsideFrame(frame, nodes, measureFn = defaultMeasureNode) {
+  if (!frame || !Array.isArray(nodes) || nodes.length === 0) return [];
+  const pos = frame.position && typeof frame.position === 'object' ? frame.position : { x: 0, y: 0 };
+  const fx = Number.isFinite(pos.x) ? pos.x : 0;
+  const fy = Number.isFinite(pos.y) ? pos.y : 0;
+  const fw = Number.isFinite(frame.width) && frame.width > 0 ? frame.width : 240;
+  const fh = Number.isFinite(frame.height) && frame.height > 0 ? frame.height : 140;
+  const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+
+  const inside = [];
+  for (const node of nodes) {
+    if (!node || typeof node.id !== 'string' || !node.position) continue;
+    const nx = Number.isFinite(node.position.x) ? node.position.x : 0;
+    const ny = Number.isFinite(node.position.y) ? node.position.y : 0;
+    const dims = measure(node) || defaultMeasureNode(node);
+    const nw = Number.isFinite(dims.w) && dims.w > 0 ? dims.w : DEFAULT_NODE_WIDTH;
+    const nh = Number.isFinite(dims.h) && dims.h > 0 ? dims.h : DEFAULT_NODE_HEIGHT;
+    const cx = nx + nw / 2;
+    const cy = ny + nh / 2;
+    if (cx >= fx && cx <= fx + fw && cy >= fy && cy <= fy + fh) {
+      inside.push(node.id);
+    }
+  }
+  return inside;
+}
+
+function scoreCommandPaletteMatch(query, primary, secondary = '') {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return 1;
+  const p = String(primary || '').toLowerCase();
+  const s = String(secondary || '').toLowerCase();
+  const combined = `${p} ${s}`;
+
+  if (p === q) return 120;
+  if (p.startsWith(q)) return 100;
+  const pIdx = p.indexOf(q);
+  if (pIdx !== -1) {
+    const boundary = pIdx === 0 || /[\s._\-/(:]/.test(p[pIdx - 1]);
+    return boundary ? 85 : 70;
+  }
+  const sIdx = s.indexOf(q);
+  if (sIdx !== -1) return 55;
+
+  // Multi-word token AND match
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every(t => combined.includes(t))) {
+    return 48;
+  }
+
+  // Fuzzy ordered subsequence match against primary or combined text
+  let qi = 0;
+  let consecutive = 0;
+  let maxConsecutive = 0;
+  for (let i = 0; i < combined.length && qi < q.length; i++) {
+    if (combined[i] === q[qi]) {
+      qi++;
+      consecutive++;
+      if (consecutive > maxConsecutive) maxConsecutive = consecutive;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi === q.length) {
+    return 15 + Math.min(25, maxConsecutive * 5);
+  }
+  return 0;
+}
+
+/**
+ * Pure Ctrl+K command palette builder returning grouped, fuzzy-ranked items across
+ * Jump to Node, Add Node, Actions, and Switch Workflow.
+ */
+export function buildCommandPaletteItems({
+  view = 'editor',
+  workflow = null,
+  workflows = [],
+  schemas = [],
+  query = ''
+} = {}) {
+  const q = String(query || '').trim();
+  const groups = [];
+
+  // 1. Jump to Node (current graph labels, IDs, types, and parameter values)
+  if (workflow && Array.isArray(workflow.nodes) && workflow.nodes.length > 0) {
+    const nodeItems = [];
+    for (const node of workflow.nodes) {
+      if (!node || typeof node.id !== 'string') continue;
+      const paramText = node.config && typeof node.config === 'object'
+        ? Object.entries(node.config)
+            .map(([k, v]) => `${k} ${v === null || v === undefined ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v))}`)
+            .join(' ')
+        : '';
+      const title = (typeof node.label === 'string' && node.label.trim() !== '') ? node.label.trim() : node.type;
+      const subtitle = `${node.id} · ${node.type}`;
+      const score = scoreCommandPaletteMatch(q, title, `${subtitle} ${paramText}`);
+      if (score > 0) {
+        nodeItems.push({
+          kind: 'jump-node',
+          id: `jump:${node.id}`,
+          nodeId: node.id,
+          title,
+          subtitle,
+          score
+        });
+      }
+    }
+    if (nodeItems.length > 0) {
+      nodeItems.sort((a, b) => (b.score - a.score) || a.title.localeCompare(b.title));
+      groups.push({ id: 'nodes', title: 'Jump to Node', items: nodeItems });
+    }
+  }
+
+  // 2. Add Node (dynamic catalog, excluding core.start)
+  if (Array.isArray(schemas) && schemas.length > 0) {
+    const addItems = [];
+    for (const schema of schemas) {
+      if (!schema || typeof schema.typeId !== 'string' || schema.typeId === 'core.start') continue;
+      const title = schema.displayName || schema.typeId;
+      const subtitle = `${schema.category || 'Custom'} · ${schema.typeId}`;
+      const score = scoreCommandPaletteMatch(q, title, `${subtitle} ${schema.description || ''}`);
+      if (score > 0) {
+        addItems.push({
+          kind: 'add-node',
+          id: `add:${schema.typeId}`,
+          typeId: schema.typeId,
+          title,
+          subtitle,
+          category: schema.category || 'Custom',
+          accentColor: schema.accentColor || null,
+          score
+        });
+      }
+    }
+    if (addItems.length > 0) {
+      addItems.sort((a, b) => (b.score - a.score) || a.title.localeCompare(b.title));
+      groups.push({ id: 'add-node', title: 'Add Node', items: addItems });
+    }
+  }
+
+  // 3. Actions
+  const allActions = [
+    { actionId: 'run', title: 'Run Workflow', subtitle: 'Start off-thread execution of the active workflow', shortcut: '', keywords: 'start play execute' },
+    { actionId: 'pause-resume', title: 'Pause / Resume Workflow', subtitle: 'Pause or resume the active run', shortcut: '', keywords: 'continue break' },
+    { actionId: 'step', title: 'Step Execution', subtitle: 'Execute one node step', shortcut: '', keywords: 'debug next' },
+    { actionId: 'stop', title: 'Stop Workflow', subtitle: 'Emergency stop the active run', shortcut: '', keywords: 'abort cancel halt' },
+    { actionId: 'save', title: 'Save Workflow', subtitle: 'Save active workflow and create rolling backup', shortcut: 'Ctrl+S', keywords: 'write persist' },
+    { actionId: 'tidy', title: 'Tidy Layout', subtitle: 'Auto-arrange nodes without overlaps', shortcut: '', keywords: 'layout arrange format' },
+    { actionId: 'fit', title: 'Fit View', subtitle: 'Center and fit graph inside viewport', shortcut: '', keywords: 'zoom center reset' },
+    { actionId: 'add-note', title: 'Add Sticky Note', subtitle: 'Place a pure-metadata sticky note on the canvas', shortcut: '', keywords: 'annotation comment memo' },
+    { actionId: 'add-frame', title: 'Add Group Frame', subtitle: 'Place a colored group frame around related nodes', shortcut: '', keywords: 'annotation section box group' },
+    { actionId: 'toggle-minimap', title: 'Toggle Minimap', subtitle: 'Show or hide the bottom-right SVG minimap', shortcut: 'M', keywords: 'overview map wayfinding' },
+    { actionId: 'settings', title: 'Open Settings', subtitle: 'Open Plugin & Studio Settings modal', shortcut: '', keywords: 'preferences config theme' }
+  ];
+  const actionItems = [];
+  for (const act of allActions) {
+    const score = scoreCommandPaletteMatch(q, act.title, `${act.subtitle} ${act.keywords}`);
+    if (score > 0) {
+      const editorBoost = view === 'editor' ? 2 : 0;
+      actionItems.push({
+        kind: 'action',
+        id: `action:${act.actionId}`,
+        actionId: act.actionId,
+        title: act.title,
+        subtitle: act.subtitle,
+        shortcut: act.shortcut,
+        score: score + editorBoost
+      });
+    }
+  }
+  if (actionItems.length > 0) {
+    actionItems.sort((a, b) => (b.score - a.score) || a.title.localeCompare(b.title));
+    groups.push({ id: 'actions', title: 'Actions', items: actionItems });
+  }
+
+  // 4. Switch Workflow
+  if (Array.isArray(workflows) && workflows.length > 0) {
+    const wfItems = [];
+    for (const wf of workflows) {
+      if (!wf || typeof wf.id !== 'string') continue;
+      const title = wf.name || wf.id;
+      const isCurrent = Boolean(workflow && workflow.id === wf.id);
+      const subtitle = `${wf.id}${isCurrent ? ' · Current' : ''}`;
+      const score = scoreCommandPaletteMatch(q, title, `${wf.id} ${wf.description || ''}`);
+      if (score > 0) {
+        wfItems.push({
+          kind: 'switch-workflow',
+          id: `wf:${wf.id}`,
+          workflowId: wf.id,
+          title,
+          subtitle,
+          isCurrent,
+          score
+        });
+      }
+    }
+    if (wfItems.length > 0) {
+      wfItems.sort((a, b) => (b.score - a.score) || a.title.localeCompare(b.title));
+      groups.push({ id: 'workflows', title: 'Switch Workflow', items: wfItems });
+    }
+  }
+
+  return {
+    groups,
+    items: groups.flatMap(g => g.items)
+  };
+}
+
+/**
+ * Pure projection math for the SVG minimap widget. Handles empty and extreme-coordinate
+ * graphs safely with zero NaN or Infinity values.
+ */
+export function computeMinimapLayout(
+  nodes,
+  annotations,
+  viewportRect,
+  pan,
+  zoom,
+  minimapSize = { width: 196, height: 128 }
+) {
+  const mw = Number.isFinite(minimapSize && minimapSize.width) && minimapSize.width > 0 ? minimapSize.width : 196;
+  const mh = Number.isFinite(minimapSize && minimapSize.height) && minimapSize.height > 0 ? minimapSize.height : 128;
+  const pad = 8;
+  const innerW = Math.max(1, mw - pad * 2);
+  const innerH = Math.max(1, mh - pad * 2);
+
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const px = pan && Number.isFinite(pan.x) ? pan.x : 0;
+  const py = pan && Number.isFinite(pan.y) ? pan.y : 0;
+  const vwPx = viewportRect && Number.isFinite(viewportRect.width) && viewportRect.width > 0 ? viewportRect.width : 800;
+  const vhPx = viewportRect && Number.isFinite(viewportRect.height) && viewportRect.height > 0 ? viewportRect.height : 600;
+
+  const vpWorldX = -px / safeZoom;
+  const vpWorldY = -py / safeZoom;
+  const vpWorldW = vwPx / safeZoom;
+  const vpWorldH = vhPx / safeZoom;
+
+  let minX = vpWorldX;
+  let minY = vpWorldY;
+  let maxX = vpWorldX + vpWorldW;
+  let maxY = vpWorldY + vpWorldH;
+
+  const rawNodes = [];
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || typeof node.id !== 'string') continue;
+    const pos = node.position && typeof node.position === 'object' ? node.position : { x: 0, y: 0 };
+    const nx = Number.isFinite(pos.x) ? pos.x : 0;
+    const ny = Number.isFinite(pos.y) ? pos.y : 0;
+    const nw = Number.isFinite(node.width) && node.width > 0
+      ? node.width
+      : (node.type === 'core.start' ? DEFAULT_START_WIDTH : DEFAULT_NODE_WIDTH);
+    const nh = Number.isFinite(node.height) && node.height > 0
+      ? node.height
+      : (node.type === 'core.start' ? DEFAULT_START_HEIGHT : DEFAULT_NODE_HEIGHT);
+    rawNodes.push({ id: node.id, type: node.type, x: nx, y: ny, w: nw, h: nh });
+    if (nx < minX) minX = nx;
+    if (ny < minY) minY = ny;
+    if (nx + nw > maxX) maxX = nx + nw;
+    if (ny + nh > maxY) maxY = ny + nh;
+  }
+
+  const rawFrames = [];
+  for (const ann of Array.isArray(annotations) ? annotations : []) {
+    if (!ann || typeof ann.id !== 'string') continue;
+    const pos = ann.position && typeof ann.position === 'object' ? ann.position : { x: 0, y: 0 };
+    const ax = Number.isFinite(pos.x) ? pos.x : 0;
+    const ay = Number.isFinite(pos.y) ? pos.y : 0;
+    const aw = Number.isFinite(ann.width) && ann.width > 0 ? ann.width : 240;
+    const ah = Number.isFinite(ann.height) && ann.height > 0 ? ann.height : 140;
+    rawFrames.push({ id: ann.id, kind: ann.kind || 'note', color: ann.color || 'amber', x: ax, y: ay, w: aw, h: ah });
+    if (ax < minX) minX = ax;
+    if (ay < minY) minY = ay;
+    if (ax + aw > maxX) maxX = ax + aw;
+    if (ay + ah > maxY) maxY = ay + ah;
+  }
+
+  const worldPad = 80;
+  minX -= worldPad;
+  minY -= worldPad;
+  maxX += worldPad;
+  maxY += worldPad;
+
+  const worldW = Math.max(1, maxX - minX);
+  const worldH = Math.max(1, maxY - minY);
+  const rawScale = Math.min(innerW / worldW, innerH / worldH);
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1e-6;
+
+  const contentW = worldW * scale;
+  const contentH = worldH * scale;
+  const offsetX = pad + (innerW - contentW) / 2;
+  const offsetY = pad + (innerH - contentH) / 2;
+
+  const projX = (wx) => offsetX + (wx - minX) * scale;
+  const projY = (wy) => offsetY + (wy - minY) * scale;
+
+  const nodeRects = rawNodes.map(n => ({
+    id: n.id,
+    type: n.type,
+    x: projX(n.x),
+    y: projY(n.y),
+    width: Math.max(3, n.w * scale),
+    height: Math.max(2.5, n.h * scale)
+  }));
+
+  const frameRects = rawFrames.map(f => ({
+    id: f.id,
+    kind: f.kind,
+    color: f.color,
+    x: projX(f.x),
+    y: projY(f.y),
+    width: Math.max(4, f.w * scale),
+    height: Math.max(3, f.h * scale)
+  }));
+
+  const vpRect = {
+    x: projX(vpWorldX),
+    y: projY(vpWorldY),
+    width: Math.max(8, vpWorldW * scale),
+    height: Math.max(6, vpWorldH * scale)
+  };
+
+  return {
+    scale,
+    minX,
+    minY,
+    offsetX,
+    offsetY,
+    width: mw,
+    height: mh,
+    nodeRects,
+    frameRects,
+    viewportRect: vpRect
+  };
+}
+
+/**
+ * Convert a click/drag point `(mx, my)` inside the SVG minimap into canvas pan `{ x, y }`
+ * centering that world point in the viewport.
+ */
+export function minimapPointToPan(mx, my, layout, viewportRect, zoom) {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const vw = viewportRect && Number.isFinite(viewportRect.width) && viewportRect.width > 0 ? viewportRect.width : 800;
+  const vh = viewportRect && Number.isFinite(viewportRect.height) && viewportRect.height > 0 ? viewportRect.height : 600;
+  if (!layout || !Number.isFinite(layout.scale) || layout.scale <= 0) {
+    return { x: 0, y: 0 };
+  }
+  const safeMx = Number.isFinite(mx) ? mx : layout.offsetX;
+  const safeMy = Number.isFinite(my) ? my : layout.offsetY;
+  const wx = layout.minX + (safeMx - layout.offsetX) / layout.scale;
+  const wy = layout.minY + (safeMy - layout.offsetY) / layout.scale;
+  const x = Math.round(vw / 2 - wx * safeZoom);
+  const y = Math.round(vh / 2 - wy * safeZoom);
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0
+  };
 }
 
 /**
@@ -3577,5 +3980,198 @@ export class GraphStore {
       return true;
     }
     return false;
+  }
+
+  getAnnotation(id) {
+    if (!this._workflow || !Array.isArray(this._workflow.annotations) || typeof id !== 'string') return null;
+    return this._workflow.annotations.find(a => a && a.id === id) || null;
+  }
+
+  addAnnotation({
+    kind = 'note',
+    title = '',
+    text = '',
+    position = { x: 200, y: 140 },
+    width,
+    height,
+    color
+  } = {}) {
+    if (!this._workflow) return null;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+
+    if (!Array.isArray(this._workflow.annotations)) {
+      this._workflow.annotations = [];
+    }
+    const existingIds = new Set(this._workflow.annotations.filter(a => a && a.id).map(a => a.id));
+    const safeKind = kind === 'frame' ? 'frame' : 'note';
+    const defaultW = safeKind === 'frame' ? 460 : 240;
+    const defaultH = safeKind === 'frame' ? 280 : 140;
+    const safeColor = typeof color === 'string' && ANNOTATION_COLORS.includes(color)
+      ? color
+      : (safeKind === 'frame' ? 'indigo' : 'amber');
+
+    const annotation = {
+      id: this._nextUniqueId(safeKind === 'frame' ? 'f' : 'a', existingIds),
+      kind: safeKind,
+      title: typeof title === 'string' ? title : (safeKind === 'frame' ? 'Group Frame' : 'Note'),
+      text: typeof text === 'string' ? text : '',
+      position: {
+        x: position && Number.isFinite(position.x) ? Math.round(position.x) : 200,
+        y: position && Number.isFinite(position.y) ? Math.round(position.y) : 140
+      },
+      width: Number.isFinite(width) ? Math.max(140, Math.round(width)) : defaultW,
+      height: Number.isFinite(height) ? Math.max(80, Math.round(height)) : defaultH,
+      color: safeColor
+    };
+
+    this._workflow.annotations.push(annotation);
+    this._pushUndo(before);
+    this._notify();
+    return annotation;
+  }
+
+  updateAnnotation(id, patch, recordHistory = true) {
+    const ann = this.getAnnotation(id);
+    if (!ann || !patch || typeof patch !== 'object') return false;
+
+    let before = null;
+    if (recordHistory) {
+      this._flushPendingDrag();
+      before = serializeWorkflow(this._workflow);
+    } else {
+      if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    }
+
+    if (typeof patch.kind === 'string' && (patch.kind === 'note' || patch.kind === 'frame')) {
+      ann.kind = patch.kind;
+    }
+    if (typeof patch.title === 'string') ann.title = patch.title;
+    if (typeof patch.text === 'string') ann.text = patch.text;
+    if (typeof patch.color === 'string' && ANNOTATION_COLORS.includes(patch.color)) {
+      ann.color = patch.color;
+    } else if (patch.color === null) {
+      delete ann.color;
+    }
+    if (patch.position && Number.isFinite(patch.position.x) && Number.isFinite(patch.position.y)) {
+      ann.position = { x: Math.round(patch.position.x), y: Math.round(patch.position.y) };
+    }
+    if (Number.isFinite(patch.width)) ann.width = Math.max(140, Math.round(patch.width));
+    if (Number.isFinite(patch.height)) ann.height = Math.max(80, Math.round(patch.height));
+
+    if (recordHistory) {
+      if (serializeWorkflow(this._workflow) !== before) {
+        this._pushUndo(before);
+        this._notify();
+        return true;
+      }
+      return false;
+    }
+
+    this._notify();
+    return true;
+  }
+
+  moveAnnotation(id, x, y, recordHistory = true) {
+    const ann = this.getAnnotation(id);
+    if (!ann || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    if (ann.position && ann.position.x === rx && ann.position.y === ry) return false;
+
+    if (recordHistory) {
+      this._flushPendingDrag();
+      const before = serializeWorkflow(this._workflow);
+      ann.position = { x: rx, y: ry };
+      this._pushUndo(before);
+      this._notify();
+      return true;
+    }
+
+    if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    ann.position = { x: rx, y: ry };
+    this._notify();
+    return true;
+  }
+
+  moveAnnotationWithNodes(id, x, y, nodePositionsMap = null, recordHistory = true) {
+    const ann = this.getAnnotation(id);
+    if (!ann || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    let before = null;
+    if (recordHistory) {
+      this._flushPendingDrag();
+      before = serializeWorkflow(this._workflow);
+    } else {
+      if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    }
+
+    ann.position = { x: rx, y: ry };
+    if (nodePositionsMap) {
+      const entries = nodePositionsMap instanceof Map
+        ? Array.from(nodePositionsMap.entries())
+        : Object.entries(nodePositionsMap);
+      for (const [nodeId, p] of entries) {
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        const node = this.getNode(nodeId);
+        if (node) {
+          node.position = { x: Math.round(p.x), y: Math.round(p.y) };
+        }
+      }
+    }
+
+    if (recordHistory) {
+      if (serializeWorkflow(this._workflow) !== before) {
+        this._pushUndo(before);
+        this._notify();
+        return true;
+      }
+      return false;
+    }
+
+    this._notify();
+    return true;
+  }
+
+  resizeAnnotation(id, width, height, recordHistory = true) {
+    const ann = this.getAnnotation(id);
+    if (!ann || !Number.isFinite(width) || !Number.isFinite(height)) return false;
+    const rw = Math.max(140, Math.round(width));
+    const rh = Math.max(80, Math.round(height));
+    if (ann.width === rw && ann.height === rh) return false;
+
+    if (recordHistory) {
+      this._flushPendingDrag();
+      const before = serializeWorkflow(this._workflow);
+      ann.width = rw;
+      ann.height = rh;
+      this._pushUndo(before);
+      this._notify();
+      return true;
+    }
+
+    if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    ann.width = rw;
+    ann.height = rh;
+    this._notify();
+    return true;
+  }
+
+  deleteAnnotation(id) {
+    if (!this._workflow || !Array.isArray(this._workflow.annotations) || typeof id !== 'string') return false;
+    const idx = this._workflow.annotations.findIndex(a => a && a.id === id);
+    if (idx === -1) return false;
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    this._workflow.annotations.splice(idx, 1);
+    if (this._workflow.annotations.length === 0) {
+      delete this._workflow.annotations;
+    }
+    this._pushUndo(before);
+    this._notify();
+    return true;
   }
 }
