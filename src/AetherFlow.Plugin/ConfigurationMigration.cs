@@ -1,3 +1,4 @@
+using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 
 namespace AetherFlow.Plugin;
@@ -55,6 +56,13 @@ public static class ConfigurationMigration
         if (config.DefaultMaxRetries != normalizedRetries)
         {
             config.DefaultMaxRetries = normalizedRetries;
+            changed = true;
+        }
+
+        var normalizedWatchdog = PluginSettingsSnapshot.NormalizeStuckWatchdogThreshold(config.StuckWatchdogThreshold);
+        if (config.StuckWatchdogThreshold != normalizedWatchdog)
+        {
+            config.StuckWatchdogThreshold = normalizedWatchdog;
             changed = true;
         }
 

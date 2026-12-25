@@ -45,6 +45,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly ItemMetadataCache _itemMetadataCache;
     private readonly IExecutionHistoryStore _historyStore;
     private readonly IUiBuilder _uiBuilder;
+    private readonly Action _toggleMiniHud;
+    private readonly Func<bool> _isMiniHudOpen;
     private readonly FileDialogManager _fileDialog = new();
 
     private readonly ConcurrentQueue<Action> _uiThreadCallbacks = new();
@@ -92,7 +94,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         PluginSettingsBridge settingsBridge,
         ItemMetadataCache itemMetadataCache,
         IExecutionHistoryStore historyStore,
-        IUiBuilder uiBuilder)
+        IUiBuilder uiBuilder,
+        Action toggleMiniHud,
+        Func<bool> isMiniHudOpen)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
         _config = config;
@@ -105,6 +109,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _itemMetadataCache = itemMetadataCache;
         _historyStore = historyStore;
         _uiBuilder = uiBuilder;
+        _toggleMiniHud = toggleMiniHud;
+        _isMiniHudOpen = isMiniHudOpen;
 
         Size = new Vector2(960f, 680f);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -171,7 +177,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
         // Anchor quick controls to bottom of sidebar (matching Sinophone's sidebar layout)
         var isRunning = snap.Status is RunStatus.Running or RunStatus.Paused;
-        var footerLines = isRunning ? 3f : 2f;
+        var footerLines = isRunning ? 4f : 3f;
         var footerHeight = ImGui.GetFrameHeightWithSpacing() * footerLines + 14f;
         var remaining = ImGui.GetContentRegionAvail().Y - footerHeight;
         if (remaining > 0f)
@@ -186,6 +192,10 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
                 _runner.Stop("Stopped from sidebar Emergency Stop");
             ImGui.Spacing();
         }
+
+        var miniLabel = _isMiniHudOpen() ? "Hide Mini-HUD###sideMini" : "Show Mini-HUD###sideMini";
+        if (ImGui.Button(miniLabel, new Vector2(-1f, 0f)))
+            _toggleMiniHud();
 
         if (UiTheme.DrawAccentButton("Open Web Studio###sideWeb", new Vector2(-1f, 0f)))
         {

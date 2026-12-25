@@ -219,6 +219,7 @@ public sealed partial class RunnerHudWindow
             var showPosZ = charTitleMatch || MatchesGameStateFilter(filter, "Position Z", "character.pos.z");
             var showLoggedIn = charTitleMatch || MatchesGameStateFilter(filter, "Logged In", "character.isLoggedIn", "isLoggedIn()");
             var showOccupied = charTitleMatch || MatchesGameStateFilter(filter, "Occupied", "character.isOccupied", "isOccupied()");
+            var showCutscene = charTitleMatch || MatchesGameStateFilter(filter, "In Cutscene", "Cutscene", "character.isInCutscene");
             var showCombat = charTitleMatch || MatchesGameStateFilter(filter, "Combat", "character.isInCombat", "isInCombat()");
             var showMounted = charTitleMatch || MatchesGameStateFilter(filter, "Mounted", "character.isMounted", "isMounted()");
             var showDead = charTitleMatch || MatchesGameStateFilter(filter, "Dead", "character.isDead", "isDead()");
@@ -228,7 +229,7 @@ public sealed partial class RunnerHudWindow
                 .ToList();
             var showConds = !hasFilter || charTitleMatch || matchedConds.Count > 0 || MatchesGameStateFilter(filter, "Conditions", "character.hasCondition", "hasCondition");
 
-            if (!hasFilter || showGil || showPosX || showPosY || showPosZ || showLoggedIn || showOccupied || showCombat || showMounted || showDead || showConds)
+            if (!hasFilter || showGil || showPosX || showPosY || showPosZ || showLoggedIn || showOccupied || showCutscene || showCombat || showMounted || showDead || showConds)
             {
                 anyGroupVisible = true;
                 if (DrawGameStateGroupHeader($"Character ({gs.ActiveConditions.Count} conditions)###gsGrpChar", defaultOpen: true, forceOpen: hasFilter))
@@ -245,12 +246,13 @@ public sealed partial class RunnerHudWindow
                         }
                     }
 
-                    if (showLoggedIn || showOccupied || showCombat || showMounted || showDead)
+                    if (showLoggedIn || showOccupied || showCutscene || showCombat || showMounted || showDead)
                     {
                         ImGui.Spacing();
                         var placed = false;
                         if (showLoggedIn) { DrawFlagBadge("Logged In", gs.IsLoggedIn, UiTheme.ActiveGreenColor, "character.isLoggedIn", "isLoggedIn()"); placed = true; }
                         if (showOccupied) { if (placed) ImGui.SameLine(); DrawFlagBadge("Occupied", gs.IsOccupied, UiTheme.WarningColor, "character.isOccupied", "isOccupied()"); placed = true; }
+                        if (showCutscene) { if (placed) ImGui.SameLine(); DrawFlagBadge("Cutscene", gs.IsInCutscene, UiTheme.WarningColor, "character.isInCutscene"); placed = true; }
                         if (showCombat) { if (placed) ImGui.SameLine(); DrawFlagBadge("Combat", gs.IsInCombat, UiTheme.ErrorColor, "character.isInCombat", "isInCombat()"); placed = true; }
                         if (showMounted) { if (placed) ImGui.SameLine(); DrawFlagBadge("Mounted", gs.IsMounted, UiTheme.WarningColor, "character.isMounted", "isMounted()"); placed = true; }
                         if (showDead) { if (placed) ImGui.SameLine(); DrawFlagBadge("Dead", gs.IsDead, UiTheme.ErrorColor, "character.isDead", "isDead()"); }
@@ -291,7 +293,8 @@ public sealed partial class RunnerHudWindow
             var showTerritory = worldTitleMatch || MatchesGameStateFilter(filter, "Territory ID", "world.territoryId", "territoryId()");
             var showPosDist = worldTitleMatch || MatchesGameStateFilter(filter, "Player Position", "world.distanceTo", "distanceTo(x, y, z)");
             var showZoning = worldTitleMatch || MatchesGameStateFilter(filter, "Zoning", "world.isBetweenAreas", "isBetweenAreas()");
-            if (!hasFilter || showTerritory || showPosDist || showZoning)
+            var showBoundByDuty = worldTitleMatch || MatchesGameStateFilter(filter, "Bound by Duty", "Duty", "world.isBoundByDuty");
+            if (!hasFilter || showTerritory || showPosDist || showZoning || showBoundByDuty)
             {
                 anyGroupVisible = true;
                 if (DrawGameStateGroupHeader("World###gsGrpWorld", defaultOpen: true, forceOpen: hasFilter))
@@ -305,10 +308,12 @@ public sealed partial class RunnerHudWindow
                             ImGui.EndTable();
                         }
                     }
-                    if (showZoning)
+                    if (showZoning || showBoundByDuty)
                     {
                         ImGui.Spacing();
-                        DrawFlagBadge("Zoning", gs.IsBetweenAreas, UiTheme.WarningColor, "world.isBetweenAreas", "isBetweenAreas()");
+                        var placed = false;
+                        if (showZoning) { DrawFlagBadge("Zoning", gs.IsBetweenAreas, UiTheme.WarningColor, "world.isBetweenAreas", "isBetweenAreas()"); placed = true; }
+                        if (showBoundByDuty) { if (placed) ImGui.SameLine(); DrawFlagBadge("Bound by Duty", gs.IsBoundByDuty, UiTheme.WarningColor, "world.isBoundByDuty"); }
                     }
                     ImGui.Spacing();
                 }
@@ -415,15 +420,21 @@ public sealed partial class RunnerHudWindow
 
             // 6. UI & Addons
             var uiTitleMatch = MatchesGameStateFilter(filter, "UI & Addons", "ui.addonVisible", "addonVisible");
+            var showDutyPopped = uiTitleMatch || MatchesGameStateFilter(filter, "Duty Popped", "ContentsFinderConfirm", "ui.isDutyPopped");
             var matchedAddons = gs.VisibleAddons
                 .Where(a => !hasFilter || uiTitleMatch || MatchesGameStateFilter(filter, a))
                 .OrderBy(static a => a, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            if (!hasFilter || uiTitleMatch || matchedAddons.Count > 0)
+            if (!hasFilter || uiTitleMatch || showDutyPopped || matchedAddons.Count > 0)
             {
                 anyGroupVisible = true;
                 if (DrawGameStateGroupHeader($"UI & Addons ({gs.VisibleAddons.Count})###gsGrpUi", defaultOpen: true, forceOpen: hasFilter))
                 {
+                    if (showDutyPopped)
+                    {
+                        DrawFlagBadge("Duty Popped", gs.IsDutyPopped, UiTheme.WarningColor, "ui.isDutyPopped");
+                        ImGui.Spacing();
+                    }
                     if (matchedAddons.Count == 0)
                     {
                         ImGui.TextDisabled("No tracked UI addons open.");
@@ -906,7 +917,7 @@ public sealed partial class RunnerHudWindow
     {
         var snap = _settingsBridge.GetSettings();
 
-        UiTheme.DrawCard(IconFont, "settingsSafetyCard", "Global Safety Supervisors", () =>
+        UiTheme.DrawCard(IconFont, "settingsSafetyCard", "Global Safety Supervisors & Mini-HUD", () =>
         {
             var abortLogout = snap.AbortOnLogout;
             if (ImGui.Checkbox("Abort active workflow on logout", ref abortLogout))
@@ -920,8 +931,55 @@ public sealed partial class RunnerHudWindow
             if (ImGui.Checkbox("Pause active workflow on unexpected zone change", ref pauseZone))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnZoneChange = pauseZone });
 
+            var pauseCutscene = snap.PauseOnCutscene;
+            if (ImGui.Checkbox("Pause active workflow on cutscene", ref pauseCutscene))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnCutscene = pauseCutscene });
+
+            var pauseDutyPop = snap.PauseOnDutyPop;
+            if (ImGui.Checkbox("Pause active workflow on Duty Finder pop (ContentsFinderConfirm)", ref pauseDutyPop))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnDutyPop = pauseDutyPop });
+
+            var pauseTell = snap.PauseOnTell;
+            if (ImGui.Checkbox("Pause active workflow on incoming Tell (opt-in)", ref pauseTell))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnTell = pauseTell });
+
+            var pauseGmChat = snap.PauseOnGmChat;
+            if (ImGui.Checkbox("Abort active workflow immediately on GM chat", ref pauseGmChat))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PauseOnGmChat = pauseGmChat });
+
             ImGui.Spacing();
-            ImGui.TextDisabled($"Global Emergency Stop Hotkey: {snap.EmergencyStopHotkey} (or /af stop)");
+            var watchdog = snap.StuckWatchdogThreshold;
+            ImGui.SetNextItemWidth(140f);
+            if (ImGui.InputInt("Stuck Loop Watchdog (0 = off, 5–100)", ref watchdog, 1, 5))
+            {
+                if (snap.StuckWatchdogThreshold >= PluginSettingsSnapshot.MinStuckWatchdogThreshold &&
+                    watchdog is > 0 and < PluginSettingsSnapshot.MinStuckWatchdogThreshold)
+                {
+                    watchdog = 0;
+                }
+                else if (snap.StuckWatchdogThreshold == 0 &&
+                         watchdog is > 0 and < PluginSettingsSnapshot.MinStuckWatchdogThreshold)
+                {
+                    watchdog = PluginSettingsSnapshot.MinStuckWatchdogThreshold;
+                }
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { StuckWatchdogThreshold = watchdog });
+            }
+            UiTheme.DrawHelpMarker("Pauses if the same game.* action node repeats N consecutive times without changing Territory, Gil, Leves, or visible UI addons. Set to 0 to disable.");
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+
+            var autoMiniHud = snap.ShowMiniHudWhenRunning;
+            if (ImGui.Checkbox("Auto-show compact pinned Mini-HUD while running or paused", ref autoMiniHud))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { ShowMiniHudWhenRunning = autoMiniHud });
+
+            ImGui.SameLine();
+            if (ImGui.Button(_isMiniHudOpen() ? "Hide Mini-HUD###setMiniToggle" : "Show Mini-HUD###setMiniToggle"))
+                _toggleMiniHud();
+
+            ImGui.Spacing();
+            ImGui.TextDisabled($"Global Emergency Stop Hotkey: {snap.EmergencyStopHotkey} (or /af stop)  |  Mini-HUD: /af mini");
         }, FontAwesomeIcon.ShieldAlt);
 
         ImGui.Spacing();

@@ -25,6 +25,24 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Pause active workflow if TerritoryType changes unexpectedly.</summary>
     public bool PauseOnZoneChange { get; set; } = true;
 
+    /// <summary>Pause active workflow when entering a cutscene.</summary>
+    public bool PauseOnCutscene { get; set; } = true;
+
+    /// <summary>Pause active workflow when Duty Finder confirmation (ContentsFinderConfirm) pops.</summary>
+    public bool PauseOnDutyPop { get; set; } = true;
+
+    /// <summary>Pause active workflow when an incoming Tell is received (opt-in).</summary>
+    public bool PauseOnTell { get; set; } = false;
+
+    /// <summary>Abort active workflow immediately if a GM chat message is received.</summary>
+    public bool PauseOnGmChat { get; set; } = true;
+
+    /// <summary>Opt-in stuck/no-progress watchdog threshold (0 = off, or 5..100 consecutive stagnant game.* node runs).</summary>
+    public int StuckWatchdogThreshold { get; set; } = 0;
+
+    /// <summary>Automatically show the compact pinned Mini-HUD overlay while a workflow is running or paused.</summary>
+    public bool ShowMiniHudWhenRunning { get; set; } = false;
+
     /// <summary>Default timeout in milliseconds applied to newly created nodes.</summary>
     public int DefaultNodeTimeoutMs { get; set; } = 10_000;
 
