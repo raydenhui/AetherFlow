@@ -59,7 +59,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 - Node IDs and edge IDs must be unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
 - Expression syntax, `{{ ... }}` templates, loop/delay bounds, completion condition syntax/bounds/presets, regex patterns, and static sub-workflow cycles are checked before execution.
 - `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, completion timeouts that meet or exceed node timeout (`COMPLETION_EXCEEDS_NODE_TIMEOUT`), and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
-- Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
+- **Variable types:** `"string"`, `"int"`, `"float"`, `"bool"`, and `"json"` (cached `JsonValuePayload` with `1 MiB` size cap and max nesting depth `32`). Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
 
 ### Resilience, Post-Action Completion & Error Routing
 Every node inherits a `resilience` block handled uniformly by `WorkflowRunner`:
@@ -77,17 +77,17 @@ Nodes where `NodeDefinition.supportsCompletionCondition` is `true` (all 8 `game.
 
 Expressions run completely off-thread using a pure-C# Pratt parser with shared `ParsePostfix()` chains (`.prop`, `[expr]`, `(args...)`) and bounded cached ASTs (`MaxParseDepth = 128`, `MaxCacheEntries = 2048`).
 
-- **Field interpolation:** Any string parameter containing `{{ expr }}` is rendered as a template. If the entire parameter is a single `{{ expr }}` block (for example `"{{ vars.npcDataId }}"`), `ResolveValueAsync` preserves the typed `WorkflowValue` (`int`, `bool`, `double`, `string`).
+- **Field interpolation:** Any string parameter containing `{{ expr }}` is rendered as a template. If the entire parameter is a single `{{ expr }}` block (for example `"{{ vars.npcDataId }}"`), `ResolveValueAsync` preserves the typed `WorkflowValue` (`int`, `bool`, `double`, `string`, `json`).
 - **3-tier root precedence:**
-  1. **Explicit workflow roots:** `vars` / `$vars`, `nodes` / `$nodes`, `$before` (pre-action baseline during completion evaluation), and reserved future roots (`$node`, `$json`, `$prev`, `$item`, `$index`, `$trigger`).
+  1. **Explicit workflow roots:** `vars` / `$vars`, `nodes.<id>` / `$nodes.<id>` (single step materializes the node's outputs as a JSON object; two+ steps read a specific output key), `$node["id"].json.<path>` / `$node("id").json.<path>`, `$json.<path>` / `$prev.<path>` (immediately preceding executed node's outputs), `$item` / `$index` (active `core.forEach` or `mapArray` element and index), `$before` (pre-action baseline during completion evaluation), and reserved future root `$trigger`.
   2. **Reserved Game State namespaces (case-insensitive):** `character`, `world`, `target`, `inventory`, `leves`, `ui`, `crafting`, `ext`. If a workflow variable shares a namespace name, `WorkflowValidator` emits `SHADOWS_RESERVED_NAMESPACE` and authors can reference it unambiguously via `vars.<name>`.
   3. **Bare variable fallback:** Any other single identifier resolves against `ctx.Variables`.
 - **Zero-arg call tolerance:** Zero-arg namespaced properties (for example `character.gil` or `world.territoryId`) accept empty parentheses (`character.gil()`) as well as property access, while passing arguments (`character.gil(1)`) throws `ExpressionException`.
-- **Operators:** `+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `!`, short-circuiting `&&` and `||`, and parentheses `(...)`.
+- **Operators:** `+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `!`, short-circuiting `&&` and `||`, right-associative strict null-coalescing `??` (falls back to RHS only on `Null`, never on `0`, `false`, or `""`), short-circuiting ternary `cond ? thenExpr : elseExpr`, and parentheses `(...)`.
 
 ### Canonical Namespaced Symbols & Legacy Flat Aliases
 
-All 20 legacy flat functions remain permanently supported as first-class aliases alongside the canonical namespaced syntax exposed by `ExpressionCatalog`:
+All 20 legacy flat functions remain permanently supported as first-class aliases alongside the canonical namespaced syntax and global pure data helpers exposed by `ExpressionCatalog`:
 
 | Namespace / Group | Canonical Syntax | Legacy Alias | Threading | Returns |
 | :--- | :--- | :--- | :--- | :--- |
@@ -109,7 +109,7 @@ All 20 legacy flat functions remain permanently supported as first-class aliases
 | | `ui.isDutyPopped` | — | Lock-free `LatestSnapshot` | True while Duty Finder confirmation (`ContentsFinderConfirm`) is open (`bool`). |
 | **Crafting** | `crafting.isCrafting` | — | Lock-free `LatestSnapshot` | True when the `Crafting` condition flag is active (`bool`). |
 | **Extensions** | `ext.<plugin>.<field>` | — | Lock-free `LatestSnapshot` | Dynamic third-party addon state (`GameStateSnapshot.ExtensionValues`). |
-| **Utilities** | `len(value)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` | — | Pure off-thread | Global string, JSON, and math helpers. |
+| **Utilities** | `len(value)` / `contains(haystack, needle)` / `min(a, b)` / `max(a, b)` / `jsonParse(str)` / `jsonStringify(val[, pretty])` / `keys(obj)` / `values(obj)` / `hasKey(obj, key)` / `jsonMerge(objA, objB)` / `first(arr)` / `last(arr)` / `slice(arr, start[, end])` / `pluck(arr, fieldPath)` / `where(arr, fieldPath, op, value)` / `find(arr, fieldPath, value)` / `includes(arr, value)` / `sum(arr[, fieldPath])` / `split(str, sep)` / `join(arr, sep)` / `trim(s)` / `lower(s)` / `upper(s)` / `round(n[, digits])` / `coalesce(a, b, ...)` / `typeOf(v)` / `isNull(v)` | — | Pure off-thread | Global JSON, object, array, string, math, and type helpers (`ExpressionDataHelpers`). |
 
 ### Watched Inventory Auto-Discovery (`WorkflowItemExtractor`)
 
@@ -118,7 +118,7 @@ Live `GameStateSnapshot.WatchedItems` tracks up to 64 items across player bags (
 - **Normalization & priority:** FFXIV HQ ID offsets (`>= 1_000_000`) normalize to `itemId % 1_000_000`, item `0` is ignored, duplicates are merged, and user-pinned IDs (`Configuration.WatchedItemIds`) take strict priority within the 64-item cap.
 - **Authoritative runtime reads:** Workflow execution still evaluates `itemCount(...)` and `inventory.*(...)` via micro-dispatched `IGameGateway.GetItemCountAsync` so branch conditions always read exact authoritative counts.
 
-## Built-In MVP Node Catalog (17 Nodes)
+## Built-In MVP Node Catalog (20 Nodes)
 
 All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode. All 8 `game.*` nodes set `supportsCompletionCondition: true`, clamp `settleMs` up to `10000 ms`, and ship safer real-game settle defaults (`400–600 ms`) while honoring explicit `settleMs` values saved in existing v1 workflows.
 
@@ -126,12 +126,15 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | :--- | :--- | :--- | :--- |
 | **Control Flow** | `core.start` | `exec.out` | Entry point; outputs `startedAtUtc`. |
 | | `core.if` | `exec.true`, `exec.false`, `exec.error` | Branches on a boolean expression. |
+| | `core.switch` | `exec.case1`, `exec.case2`, `exec.case3`, `exec.case4`, `exec.default`, `exec.error` | Multi-branch router supporting `value` matching and ordered boolean `rules` (`caseCount` 2–4). |
 | | `core.while` | `exec.body`, `exec.done`, `exec.error` | Condition loop with `maxIterations` safety cap. |
 | | `core.for` | `exec.body`, `exec.done`, `exec.error` | Numeric range loop (`from`, `to`, `step`, `indexVar`). |
+| | `core.forEach` | `exec.body`, `exec.done`, `exec.error` | Iterates a snapshotted JSON array item-by-item or in batches (`batchSize` 1–1000), exposing `itemVar`/`indexVar` and `$item`/`$index`. |
 | | `core.delay` | `exec.out` | Off-thread async wait (`durationMs`). |
 | | `core.waitUntil` | `exec.out`, `exec.error` | Polls an expression off-thread every `pollIntervalMs` until true. |
 | | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by ID with isolated variables, optional input/output bindings, and call-depth protection. |
 | **State & Data** | `core.setVariable` | `exec.out`, `exec.error` | Evaluates an expression and writes `vars.<name>`. |
+| | `core.transform` | `exec.out`, `exec.error` | Reshapes JSON payloads off-thread (`setFields`, `parseJson`, `filterArray`, `mapArray`) and optionally stores into `targetVar`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
 | **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles (default `450 ms`). |
 | | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip (default `400 ms`). |

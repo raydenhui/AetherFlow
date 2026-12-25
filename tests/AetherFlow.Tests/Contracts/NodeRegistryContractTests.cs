@@ -15,7 +15,7 @@ public sealed class NodeRegistryContractTests
         var registry = new BuiltInNodeRegistry();
         var defs = registry.GetDefinitions();
 
-        Assert.Equal(17, defs.Count);
+        Assert.Equal(20, defs.Count);
         Assert.Equal(defs.Count, defs.Select(d => d.TypeId).Distinct(StringComparer.Ordinal).Count());
 
         foreach (var def in defs)
