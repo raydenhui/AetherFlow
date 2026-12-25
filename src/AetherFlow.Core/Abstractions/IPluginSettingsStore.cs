@@ -15,6 +15,12 @@ public sealed record PluginSettingsSnapshot
     public const int MaxDefaultTimeoutMs = 300_000;
     public const int MaxDefaultRetries = 20;
     public const int MaxWatchedItems = WorkflowItemExtractor.MaxWatchedItems;
+    public const int DefaultMaxExecutionHistoryRecords = 200;
+    public const int MinExecutionHistoryRecords = 10;
+    public const int MaxExecutionHistoryRecordsLimit = 1000;
+    public const int DefaultMaxLogsPerRunRecord = 500;
+    public const int MinLogsPerRunRecord = 50;
+    public const int MaxLogsPerRunRecordLimit = 2000;
 
     public int WebServerPort { get; init; } = DefaultWebServerPort;
     public bool AutoStartWebServer { get; init; } = true;
@@ -34,6 +40,9 @@ public sealed record PluginSettingsSnapshot
     public string LogLevel { get; init; } = "INFO";
     public string SessionLogPath { get; init; } = string.Empty;
     public IReadOnlyList<uint> WatchedItemIds { get; init; } = [];
+    public bool PersistExecutionHistory { get; init; } = true;
+    public int MaxExecutionHistoryRecords { get; init; } = DefaultMaxExecutionHistoryRecords;
+    public int MaxLogsPerRunRecord { get; init; } = DefaultMaxLogsPerRunRecord;
 
     public static PluginSettingsSnapshot Default { get; } = new();
 
@@ -47,6 +56,12 @@ public sealed record PluginSettingsSnapshot
 
         var timeout = Math.Clamp(raw.DefaultNodeTimeoutMs, MinDefaultTimeoutMs, MaxDefaultTimeoutMs);
         var retries = Math.Clamp(raw.DefaultMaxRetries, 0, MaxDefaultRetries);
+        var maxHistory = raw.MaxExecutionHistoryRecords == 0
+            ? DefaultMaxExecutionHistoryRecords
+            : Math.Clamp(raw.MaxExecutionHistoryRecords, MinExecutionHistoryRecords, MaxExecutionHistoryRecordsLimit);
+        var maxLogsPerRun = raw.MaxLogsPerRunRecord == 0
+            ? DefaultMaxLogsPerRunRecord
+            : Math.Clamp(raw.MaxLogsPerRunRecord, MinLogsPerRunRecord, MaxLogsPerRunRecordLimit);
 
         var theme = string.Equals(raw.Theme, "light", StringComparison.OrdinalIgnoreCase)
             ? "light"
@@ -90,7 +105,9 @@ public sealed record PluginSettingsSnapshot
             LogLevel = logLevel,
             EmergencyStopHotkey = hotkey,
             SessionLogPath = raw.SessionLogPath ?? string.Empty,
-            WatchedItemIds = watchedItemIds
+            WatchedItemIds = watchedItemIds,
+            MaxExecutionHistoryRecords = maxHistory,
+            MaxLogsPerRunRecord = maxLogsPerRun
         };
     }
 }
@@ -117,6 +134,9 @@ public sealed record PluginSettingsUpdate
     public string? CanvasWheelMode { get; init; }
     public string? LogLevel { get; init; }
     public IReadOnlyList<uint>? WatchedItemIds { get; init; }
+    public bool? PersistExecutionHistory { get; init; }
+    public int? MaxExecutionHistoryRecords { get; init; }
+    public int? MaxLogsPerRunRecord { get; init; }
 
     public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
     {
@@ -139,7 +159,10 @@ public sealed record PluginSettingsUpdate
             AutoFitOnOpen = AutoFitOnOpen ?? current.AutoFitOnOpen,
             CanvasWheelMode = CanvasWheelMode ?? current.CanvasWheelMode,
             LogLevel = LogLevel ?? current.LogLevel,
-            WatchedItemIds = WatchedItemIds ?? current.WatchedItemIds
+            WatchedItemIds = WatchedItemIds ?? current.WatchedItemIds,
+            PersistExecutionHistory = PersistExecutionHistory ?? current.PersistExecutionHistory,
+            MaxExecutionHistoryRecords = MaxExecutionHistoryRecords ?? current.MaxExecutionHistoryRecords,
+            MaxLogsPerRunRecord = MaxLogsPerRunRecord ?? current.MaxLogsPerRunRecord
         });
     }
 }

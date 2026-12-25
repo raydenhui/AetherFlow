@@ -30,6 +30,14 @@
           <span id="nav-wf-count" class="dash-nav-count tabular">0</span>
         </button>
 
+        <button id="nav-dash-executions" class="dash-nav-item" type="button">
+          <span class="dash-nav-left">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+            <span>Executions</span>
+          </span>
+          <span id="nav-exec-count" class="dash-nav-count tabular">0</span>
+        </button>
+
         <button id="nav-dash-nodes" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
@@ -123,6 +131,62 @@
       </div>
 
       <div id="dash-wf-list" class="wf-collection mode-list"></div>
+    </section>
+
+    <!-- VIEW 1C: Persisted Execution History -->
+    <section id="dash-pane-executions" class="dash-main hidden" aria-label="Execution history">
+      <div class="dash-header">
+        <div>
+          <h1 class="dash-title">Executions</h1>
+          <p class="dash-subtitle">Inspect persisted workflow runs, chronological node traces, scoped logs, and final variables.</p>
+        </div>
+        <div class="dash-header-actions">
+          <button id="exec-btn-refresh" class="btn btn-ghost" type="button" title="Refresh execution history">Refresh</button>
+          <button id="exec-btn-clear" class="btn btn-danger" type="button" title="Clear stored execution history">Clear History</button>
+        </div>
+      </div>
+
+      <div id="exec-stat-strip" class="stat-strip">
+        <button class="stat-card active" data-exec-stat="all" type="button">
+          <span class="stat-label"><span>Total Runs</span></span>
+          <span id="exec-stat-total" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-valid" data-exec-stat="completed" type="button">
+          <span class="stat-label"><span>Completed</span><span class="chip-dot" style="color:var(--success);"></span></span>
+          <span id="exec-stat-completed" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-invalid" data-exec-stat="faulted" type="button">
+          <span class="stat-label"><span>Faulted</span><span class="chip-dot" style="color:var(--danger);"></span></span>
+          <span id="exec-stat-faulted" class="stat-val tabular">0</span>
+        </button>
+        <button class="stat-card stat-warn" data-exec-stat="aborted" type="button">
+          <span class="stat-label"><span>Aborted</span><span class="chip-dot" style="color:var(--warning);"></span></span>
+          <span id="exec-stat-aborted" class="stat-val tabular">0</span>
+        </button>
+      </div>
+
+      <div class="dash-controls">
+        <div class="dash-controls-left">
+          <input id="exec-search" class="input dash-search" type="search" placeholder="Search run ID, workflow, error code, or message..." />
+          <select id="exec-wf-filter" class="input" style="width:190px;height:32px;">
+            <option value="">All Workflows</option>
+          </select>
+          <div class="filter-pills" role="tablist">
+            <button class="filter-pill active" data-exec-filter="all" type="button">All</button>
+            <button class="filter-pill" data-exec-filter="completed" type="button">Completed</button>
+            <button class="filter-pill" data-exec-filter="faulted" type="button">Faulted</button>
+            <button class="filter-pill" data-exec-filter="aborted" type="button">Aborted</button>
+          </div>
+        </div>
+        <div class="dash-controls-right">
+          <button id="exec-retention-pill" class="exec-retention-pill tabular" type="button" title="Configure execution history retention limit">0 / 200 stored</button>
+        </div>
+      </div>
+
+      <div id="exec-list" class="exec-list"></div>
+      <div id="exec-load-more-wrap" class="exec-load-more hidden">
+        <button id="exec-btn-load-more" class="btn btn-sm" type="button">Load More</button>
+      </div>
     </section>
 
     <!-- VIEW 1B: Clean Grouped Nodes Catalog & Guide -->

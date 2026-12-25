@@ -77,7 +77,10 @@ export const DEFAULT_STUDIO_SETTINGS = {
   canvasWheelMode: 'zoom',
   logLevel: 'INFO',
   sessionLogPath: '',
-  watchedItemIds: []
+  watchedItemIds: [],
+  persistExecutionHistory: true,
+  maxExecutionHistoryRecords: 200,
+  maxLogsPerRunRecord: 500
 };
 
 export const DEFAULT_COMPLETION_CONFIG = {
@@ -339,6 +342,14 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
   const rawLog = String(merged.logLevel || '').toUpperCase();
   const logLevel = rawLog === 'DEBUG' || rawLog === 'WARN' ? rawLog : 'INFO';
   const watchedItemIds = normalizeWatchedItemIds(merged.watchedItemIds);
+  const rawMaxHistory = Number(merged.maxExecutionHistoryRecords);
+  const maxExecutionHistoryRecords = Number.isFinite(rawMaxHistory) && rawMaxHistory > 0
+    ? Math.min(1000, Math.max(10, Math.trunc(rawMaxHistory)))
+    : base.maxExecutionHistoryRecords;
+  const rawMaxLogs = Number(merged.maxLogsPerRunRecord);
+  const maxLogsPerRunRecord = Number.isFinite(rawMaxLogs) && rawMaxLogs > 0
+    ? Math.min(2000, Math.max(50, Math.trunc(rawMaxLogs)))
+    : base.maxLogsPerRunRecord;
 
   return {
     webServerPort: port,
@@ -358,8 +369,88 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     canvasWheelMode,
     logLevel,
     sessionLogPath: String(merged.sessionLogPath || ''),
-    watchedItemIds
+    watchedItemIds,
+    persistExecutionHistory: merged.persistExecutionHistory !== undefined ? Boolean(merged.persistExecutionHistory) : Boolean(base.persistExecutionHistory),
+    maxExecutionHistoryRecords,
+    maxLogsPerRunRecord
   };
+}
+
+/**
+ * Format a duration in milliseconds into a compact human-readable string.
+ */
+export function formatDurationMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '0 ms';
+  if (n < 1000) return `${Math.round(n)} ms`;
+  if (n < 60_000) {
+    const secs = n / 1000;
+    return `${secs < 10 ? secs.toFixed(2) : secs.toFixed(1)} s`;
+  }
+  const totalSec = Math.floor(n / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins < 60) return `${mins}m ${remSec}s`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return `${hrs}h ${remMin}m`;
+}
+
+/**
+ * Compute execution status counts for the Executions page stat strip.
+ */
+export function computeExecutionStats(runs = []) {
+  const stats = { total: 0, completed: 0, faulted: 0, aborted: 0 };
+  if (!Array.isArray(runs)) return stats;
+  for (const run of runs) {
+    if (!run || typeof run !== 'object') continue;
+    stats.total++;
+    const st = String(run.status || '').toLowerCase();
+    if (st === 'completed') stats.completed++;
+    else if (st === 'faulted') stats.faulted++;
+    else if (st === 'aborted') stats.aborted++;
+  }
+  return stats;
+}
+
+/**
+ * Filter and sort execution summaries newest-first by status, workflowId, and search query.
+ */
+export function filterAndSortExecutions(runs = [], { search = '', status = 'all', workflowId = '' } = {}) {
+  if (!Array.isArray(runs) || runs.length === 0) return [];
+  const q = String(search || '').trim().toLowerCase();
+  const stFilter = String(status || 'all').trim().toLowerCase();
+  const wfFilter = String(workflowId || '').trim();
+
+  const filtered = runs.filter((run) => {
+    if (!run || typeof run !== 'object') return false;
+    if (wfFilter && String(run.workflowId || '') !== wfFilter) return false;
+    if (stFilter && stFilter !== 'all' && String(run.status || '').toLowerCase() !== stFilter) return false;
+    if (q) {
+      const hay = [
+        run.runId,
+        run.workflowId,
+        run.workflowName,
+        run.statusReason,
+        run.errorCode,
+        run.failedNodeId,
+        run.triggerSource
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const ta = Date.parse(a.startedAtUtc || a.finishedAtUtc || '') || 0;
+    const tb = Date.parse(b.startedAtUtc || b.finishedAtUtc || '') || 0;
+    if (tb !== ta) return tb - ta;
+    const fa = Date.parse(a.finishedAtUtc || '') || 0;
+    const fb = Date.parse(b.finishedAtUtc || '') || 0;
+    return fb - fa;
+  });
+
+  return filtered;
 }
 
 /**

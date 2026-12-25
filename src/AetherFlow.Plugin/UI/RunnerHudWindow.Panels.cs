@@ -587,51 +587,262 @@ public sealed partial class RunnerHudWindow
 
     private void DrawHistorySection()
     {
-        var runs = _runner.RecentRuns;
-        UiTheme.DrawCard(IconFont, "historyCard", $"Recent Workflow Runs ({runs.Count})", () =>
+        var runs = _historyStore.GetSummaries();
+        var maxRecords = _historyStore.MaxRecords;
+
+        UiTheme.DrawCard(IconFont, "historyCard", $"Execution History ({runs.Count} / {maxRecords} stored)", () =>
         {
+            ImGui.SetNextItemWidth(220f);
+            ImGui.InputTextWithHint("###histSearch", "Filter by workflow, run ID, error...", ref _historySearchFilter, 128);
+            ImGui.SameLine();
+
+            foreach (var st in new[] { "ALL", "Completed", "Faulted", "Aborted" })
+            {
+                var active = string.Equals(_historyStatusFilter, st, StringComparison.OrdinalIgnoreCase);
+                if (active ? UiTheme.DrawAccentButton($"{st}###hf_{st}") : ImGui.Button($"{st}###hf_{st}"))
+                    _historyStatusFilter = st;
+                ImGui.SameLine();
+            }
+
+            var ctrlHeld = ImGui.GetIO().KeyCtrl;
+            ImGui.BeginDisabled(!ctrlHeld || runs.Count == 0);
+            if (UiTheme.DrawDangerButton("Clear All###histClearAll"))
+            {
+                RunBackgroundIo(() =>
+                {
+                    var deleted = _historyStore.ClearAsync().GetAwaiter().GetResult();
+                    _uiThreadCallbacks.Enqueue(() =>
+                    {
+                        _selectedHistoryRunId = null;
+                        _loadedHistoryDetail = null;
+                        _historyDetailError = null;
+                    });
+                    return $"Cleared {deleted} execution history record(s).";
+                });
+            }
+            ImGui.EndDisabled();
+            if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                UiTheme.DrawWrappedTooltip("Hold Ctrl to clear all stored execution history.");
+
+            ImGui.Spacing();
+
             if (runs.Count == 0)
             {
-                ImGui.TextDisabled("No completed runs recorded in this session yet.");
+                ImGui.TextDisabled("No completed runs recorded yet.");
                 return;
             }
 
-            if (ImGui.BeginTable("###historyTable", 5,
-                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
-                    new Vector2(0f, Math.Max(220f, ImGui.GetContentRegionAvail().Y - 8f))))
+            var q = _historySearchFilter.Trim();
+            var filtered = new List<RunSummary>(runs.Count);
+            foreach (var r in runs)
             {
-                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 76f);
-                ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 92f);
+                if (!string.Equals(_historyStatusFilter, "ALL", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(r.Status.ToString(), _historyStatusFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (q.Length > 0 &&
+                    !r.RunId.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !r.WorkflowId.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !(r.WorkflowName?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                    !(r.ErrorCode?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                    !(r.StatusReason?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false))
+                {
+                    continue;
+                }
+
+                filtered.Add(r);
+            }
+
+            var availHeight = Math.Max(220f, ImGui.GetContentRegionAvail().Y - 8f);
+            var tableHeight = _selectedHistoryRunId is not null ? Math.Max(140f, availHeight * 0.45f) : availHeight;
+
+            if (ImGui.BeginTable("###historyTable", 6,
+                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
+                    new Vector2(0f, tableHeight)))
+            {
+                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 92f);
+                ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 90f);
                 ImGui.TableSetupColumn("Workflow", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Steps / Time", ImGuiTableColumnFlags.WidthFixed, 115f);
+                ImGui.TableSetupColumn("Steps / Time", ImGuiTableColumnFlags.WidthFixed, 118f);
                 ImGui.TableSetupColumn("Detail", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 95f);
                 ImGui.TableHeadersRow();
 
-                for (var i = runs.Count - 1; i >= 0; i--)
+                for (var i = 0; i < filtered.Count; i++)
                 {
-                    var run = runs[i];
+                    var run = filtered[i];
                     var title = string.IsNullOrWhiteSpace(run.WorkflowName) ? run.WorkflowId : run.WorkflowName;
+                    var isSel = string.Equals(_selectedHistoryRunId, run.RunId, StringComparison.Ordinal);
+
                     ImGui.TableNextRow();
+                    ImGui.PushID(run.RunId);
 
                     ImGui.TableNextColumn();
-                    ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("HH:mm:ss"));
+                    ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm"));
 
                     ImGui.TableNextColumn();
                     UiTheme.DrawStatusPill(StatusColor(run.Status), run.Status.ToString());
 
                     ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(title);
+                    if (ImGui.Selectable($"{title}###hrow", isSel))
+                        RequestLoadHistoryDetail(run.RunId);
 
                     ImGui.TableNextColumn();
                     ImGui.TextUnformatted($"{run.StepsExecuted} / {run.DurationMs:0}ms");
 
                     ImGui.TableNextColumn();
-                    ImGui.TextWrapped(string.IsNullOrWhiteSpace(run.StatusReason) ? "—" : run.StatusReason);
+                    var detailText = !string.IsNullOrWhiteSpace(run.ErrorCode)
+                        ? $"[{run.ErrorCode}] {run.StatusReason}"
+                        : (string.IsNullOrWhiteSpace(run.StatusReason) ? "—" : run.StatusReason);
+                    ImGui.TextUnformatted(detailText);
+
+                    ImGui.TableNextColumn();
+                    if (ImGui.SmallButton("Del###hdel"))
+                    {
+                        var targetRunId = run.RunId;
+                        RunBackgroundIo(() =>
+                        {
+                            _historyStore.DeleteAsync(targetRunId).GetAwaiter().GetResult();
+                            _uiThreadCallbacks.Enqueue(() =>
+                            {
+                                if (string.Equals(_selectedHistoryRunId, targetRunId, StringComparison.Ordinal))
+                                {
+                                    _selectedHistoryRunId = null;
+                                    _loadedHistoryDetail = null;
+                                }
+                            });
+                            return $"Deleted execution record '{targetRunId}'.";
+                        });
+                    }
+
+                    ImGui.PopID();
                 }
 
                 ImGui.EndTable();
             }
+
+            if (_selectedHistoryRunId is not null)
+            {
+                ImGui.Spacing();
+                ImGui.Separator();
+                ImGui.Spacing();
+                DrawLoadedHistoryDetailPane();
+            }
         }, FontAwesomeIcon.History);
+    }
+
+    private void RequestLoadHistoryDetail(string runId)
+    {
+        _selectedHistoryRunId = runId;
+        _loadedHistoryDetail = null;
+        _historyDetailError = null;
+        _loadingHistoryDetail = true;
+
+        RunBackgroundIo(() =>
+        {
+            var detail = _historyStore.GetDetailAsync(runId).GetAwaiter().GetResult();
+            _uiThreadCallbacks.Enqueue(() =>
+            {
+                if (!string.Equals(_selectedHistoryRunId, runId, StringComparison.Ordinal))
+                    return;
+
+                _loadingHistoryDetail = false;
+                if (detail is null)
+                    _historyDetailError = $"Record '{runId}' has expired or was deleted.";
+                else
+                    _loadedHistoryDetail = detail;
+            });
+            return detail is null ? $"Execution record '{runId}' expired." : $"Loaded execution trace for '{runId}'.";
+        });
+    }
+
+    private void DrawLoadedHistoryDetailPane()
+    {
+        if (_loadingHistoryDetail)
+        {
+            ImGui.TextDisabled($"Loading trace for run '{_selectedHistoryRunId}'...");
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(_historyDetailError))
+        {
+            ImGui.TextColored(UiTheme.WarningColor, _historyDetailError);
+            return;
+        }
+
+        if (_loadedHistoryDetail is not { } detail)
+            return;
+
+        ImGui.TextColored(UiTheme.SectionColor, $"Run {detail.Summary.RunId} — {detail.Summary.WorkflowName} ({detail.Summary.TriggerSource})");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Copy JSON###histCopyJson"))
+        {
+            ImGui.SetClipboardText(WorkflowJson.Serialize(detail));
+            SetFeedback($"Copied execution detail JSON for '{detail.Summary.RunId}'.", isError: false);
+        }
+
+        if (ImGui.BeginTabBar("###histDetailTabs"))
+        {
+            if (ImGui.BeginTabItem($"Node Trace ({detail.Trace.Count})###htTrace"))
+            {
+                if (detail.TraceTruncated)
+                    ImGui.TextColored(UiTheme.WarningColor, "Trace truncated (showing first 50 + latest 450 steps).");
+
+                if (ImGui.BeginChild("###htTraceScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                {
+                    foreach (var step in detail.Trace)
+                    {
+                        var indent = step.Depth > 0 ? new string(' ', step.Depth * 2) : string.Empty;
+                        var label = string.IsNullOrWhiteSpace(step.NodeLabel) ? step.NodeId : step.NodeLabel;
+                        var color = string.Equals(step.Status, "faulted", StringComparison.OrdinalIgnoreCase)
+                            ? UiTheme.ErrorColor
+                            : UiTheme.ActiveGreenColor;
+                        ImGui.TextColored(color, $"{indent}#{step.Seq} [{step.Status.ToUpperInvariant()}] {label} ({step.NodeId}) · {step.ElapsedMs}ms");
+                        if (!string.IsNullOrWhiteSpace(step.ErrorMessage))
+                            ImGui.TextColored(UiTheme.ErrorColor, $"{indent}   [{step.ErrorCode}] {step.ErrorMessage}");
+                    }
+                }
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem($"Logs ({detail.Logs.Count})###htLogs"))
+            {
+                if (detail.LogsTruncated)
+                    ImGui.TextColored(UiTheme.WarningColor, "Logs truncated to per-run cap.");
+
+                if (ImGui.BeginChild("###htLogsScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                {
+                    foreach (var l in detail.Logs)
+                    {
+                        var nodeTag = string.IsNullOrEmpty(l.NodeId) ? string.Empty : $"[{l.NodeId}] ";
+                        ImGui.TextWrapped($"{l.TimestampUtc.ToLocalTime():HH:mm:ss} [{l.Level}] {nodeTag}{l.Message}");
+                    }
+                }
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem($"Variables ({detail.FinalVariables.Count})###htVars"))
+            {
+                if (ImGui.BeginChild("###htVarsScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                {
+                    if (detail.FinalVariables.Count == 0)
+                        ImGui.TextDisabled("No workflow variables recorded.");
+                    else
+                    {
+                        foreach (var (k, v) in detail.FinalVariables)
+                            ImGui.TextWrapped($"{k} = {v.AsString()}");
+                    }
+                }
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+
+            ImGui.EndTabBar();
+        }
     }
 
     private void DrawLogsSection()
@@ -834,6 +1045,57 @@ public sealed partial class RunnerHudWindow
                 SetFeedback("Reset plugin and studio settings to defaults.", isError: false);
             }
         }, FontAwesomeIcon.SlidersH);
+
+        ImGui.Spacing();
+
+        UiTheme.DrawCard(IconFont, "settingsHistoryCard", "Execution History Retention", () =>
+        {
+            var persist = snap.PersistExecutionHistory;
+            if (ImGui.Checkbox("Persist execution history across restarts###setPersistHist", ref persist))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PersistExecutionHistory = persist });
+
+            var maxHistory = snap.MaxExecutionHistoryRecords;
+            ImGui.SetNextItemWidth(160f);
+            if (ImGui.InputInt("Max Stored Executions (10-1000)###setMaxHist", ref maxHistory, 10, 50))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxExecutionHistoryRecords = maxHistory });
+
+            ImGui.TextDisabled("Presets:");
+            foreach (var preset in new[] { 50, 100, 250, 500, 1000 })
+            {
+                ImGui.SameLine();
+                if (snap.MaxExecutionHistoryRecords == preset
+                    ? UiTheme.DrawAccentButton($"{preset}###histPre_{preset}")
+                    : ImGui.SmallButton($"{preset}###histPre_{preset}"))
+                {
+                    _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxExecutionHistoryRecords = preset });
+                }
+            }
+
+            var maxLogs = snap.MaxLogsPerRunRecord;
+            ImGui.SetNextItemWidth(160f);
+            if (ImGui.InputInt("Max Logs Per Run (50-2000)###setMaxLogsRun", ref maxLogs, 50, 100))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxLogsPerRunRecord = maxLogs });
+
+            ImGui.Spacing();
+            var ctrlHeld = ImGui.GetIO().KeyCtrl;
+            ImGui.BeginDisabled(!ctrlHeld);
+            if (UiTheme.DrawDangerButton("Clear Stored History###setClearHist"))
+            {
+                RunBackgroundIo(() =>
+                {
+                    var deleted = _historyStore.ClearAsync().GetAwaiter().GetResult();
+                    _uiThreadCallbacks.Enqueue(() =>
+                    {
+                        _selectedHistoryRunId = null;
+                        _loadedHistoryDetail = null;
+                    });
+                    return $"Cleared {deleted} stored execution record(s).";
+                });
+            }
+            ImGui.EndDisabled();
+            if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                UiTheme.DrawWrappedTooltip("Hold Ctrl to clear stored execution history.");
+        }, FontAwesomeIcon.History);
     }
 
     private void TryStartSelectedWorkflow(WorkflowGraph selected, IReadOnlyList<WorkflowGraph> cachedWorkflows)

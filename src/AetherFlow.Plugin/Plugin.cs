@@ -33,6 +33,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly BuiltInNodeRegistry _registry;
     private readonly WorkflowRepository _repository;
     private readonly ItemMetadataCache _itemMetadataCache;
+    private readonly ExecutionHistoryStore _historyStore;
     private readonly ECommonsGameGateway _gateway;
     private readonly WorkflowRunner _runner;
     private readonly GlobalSafetySupervisor _supervisor;
@@ -60,13 +61,32 @@ public sealed class Plugin : IDalamudPlugin
         _repository = new WorkflowRepository(workflowsDir);
         _repository.EnsureStarterWorkflow();
 
+        var historyDir = Path.Combine(configDir, "history");
+        _historyStore = new ExecutionHistoryStore(
+            historyDir,
+            persistEnabled: _config.PersistExecutionHistory,
+            maxRecords: _config.MaxExecutionHistoryRecords,
+            onWarning: msg => _log.Warning(msg, "History"));
+
         _registry = new BuiltInNodeRegistry();
         _itemMetadataCache = new ItemMetadataCache(DataManager);
         _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, _itemMetadataCache);
-        _runner = new WorkflowRunner(_registry, _gateway, workflowResolver: _repository);
+        _runner = new WorkflowRunner(
+            _registry,
+            _gateway,
+            workflowResolver: _repository,
+            historyStore: _historyStore,
+            maxLogsPerRun: _config.MaxLogsPerRunRecord);
         _supervisor = new GlobalSafetySupervisor(_config, KeyState, _runner);
         _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
-        _webBridge = new LocalWebBridge(_runner, _repository, _registry, _gateway, ResolveWebAsset, _settingsBridge);
+        _webBridge = new LocalWebBridge(
+            _runner,
+            _repository,
+            _registry,
+            _gateway,
+            ResolveWebAsset,
+            _settingsBridge,
+            historyStore: _historyStore);
 
         if (_config.AutoStartWebServer)
         {
@@ -90,6 +110,7 @@ public sealed class Plugin : IDalamudPlugin
             _webBridge,
             _settingsBridge,
             _itemMetadataCache,
+            _historyStore,
             PluginInterface.UiBuilder);
         _windowSystem.AddWindow(_hudWindow);
 
@@ -198,6 +219,7 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_webBridge.Dispose);
         SafeDispose(_settingsBridge.Dispose);
         SafeDispose(_runner.Dispose);
+        SafeDispose(_historyStore.Dispose);
         SafeDispose(_gateway.Dispose);
         SafeDispose(ECommonsMain.Dispose);
         SafeDispose(_log.Dispose);

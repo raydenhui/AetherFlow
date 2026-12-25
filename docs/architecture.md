@@ -12,7 +12,7 @@ AetherFlow separates workflow logic, game actuation, and visual editing into thr
 | `src/AetherFlow.Core/Runtime/` | `net10.0` | `WorkflowRunner` (background async engine with sub-workflow call stacks, post-action completion polling, single-node testing, and run history), `MainThreadMicroDispatcher`, `SafetyPolicy`, `INodeHandler`, `NodeExecutionContext`, `RunSnapshot`. |
 | `src/AetherFlow.Core/Nodes/` | `net10.0` | Thread-safe `BuiltInNodeRegistry` (`INodeProvider` + `CatalogChanged`) and the 17 standalone MVP nodes. |
 | `src/AetherFlow.Core/Diagnostics/` | `net10.0` | Bounded async `SessionLogFile` writer for dev diagnostics. |
-| `src/AetherFlow.Core/Storage/` | `net10.0` | Atomic `WorkflowRepository` (`IWorkflowResolver`, `Rename`, `Duplicate`, `ImportJson`, `ExportJson`, `Changed`) and starter Levequest Turn-In template. |
+| `src/AetherFlow.Core/Storage/` | `net10.0` | Atomic `WorkflowRepository` (`IWorkflowResolver`, `Rename`, `Duplicate`, `ImportJson`, `ExportJson`, `Changed`), starter Levequest Turn-In template, and off-thread `ExecutionHistoryStore` (`ExecutionHistoryModels`, atomic `index.json` + `runs/<runId>.json`, retention/25 MiB cap pruning, corrupt-index recovery, zero-I/O `Volatile.Read` summaries). |
 | `src/AetherFlow.Core/Web/` | `net10.0` | Wine-safe `LocalWebBridge` (`TcpListener` + `WebSocket.CreateFromStream`) and JSON-RPC DTOs. |
 | `src/AetherFlow.Plugin/` | `net10.0-windows7.0` | `Plugin`, `Configuration`, `ConfigurationMigration`, and `PluginSettingsBridge`. |
 | `src/AetherFlow.Plugin/Diagnostics/` | `net10.0-windows7.0` | `AetherFlowLog` (`IPluginLog` + dev `SessionLogFile`) and rate-limited fail-open `FrameGuard`. |
@@ -93,7 +93,8 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | `workflow.list` / `workflow.get` / `workflow.save` / `workflow.rename` / `workflow.duplicate` / `workflow.delete` | Lists (with validation health summaries), reads, saves, renames, duplicates, and deletes workflow JSON files in `<PluginConfigDir>/workflows/`. |
 | `workflow.import` / `workflow.export` | Validates and imports raw workflow JSON into storage or exports formatted JSON by workflow ID. |
 | `workflow.validate` | Runs `WorkflowValidator.ValidateForSave` and `ValidateForRun` on `{ workflow }` or `{ id }` and returns `{ saveIssues, runIssues, canSave, canRun }`. |
-| `run.start` / `run.pause` / `run.resume` / `run.step` / `run.stop` / `run.logs` / `run.history` / `run.testNode` | Controls `WorkflowRunner` execution (including optional `startPaused` for clean step-from-idle), reads recent logs and completed run history (`RecentRuns`), and dry-runs individual nodes live via `TestSingleNodeAsync`. |
+| `run.start` / `run.pause` / `run.resume` / `run.step` / `run.stop` / `run.logs` / `run.history` / `run.testNode` | Controls `WorkflowRunner` execution (including optional `startPaused` for clean step-from-idle), reads recent logs and completed run summaries (`run.history` backed by `IExecutionHistoryStore`), and dry-runs individual nodes live via `TestSingleNodeAsync`. |
+| `history.list` / `history.get` / `history.delete` / `history.clear` / `history.export` | Queries paginated persisted execution summaries, loads full `RunHistoryDetail` traces/logs off-thread (with `WorkflowGraph.IsValidId` path-traversal checks), deletes/clears records, and exports run detail JSON. |
 | `logs.clear` | Clears `WorkflowRunner`'s structured log ring buffer. |
 | `debug.setBreakpoints` | Updates active breakpoint node IDs. |
 | `capture.targetNpc` / `capture.openAddons` / `game.status` | Live game pickers and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
@@ -107,6 +108,7 @@ Server push events follow `{ "event": "<name>", "payload": ... }`:
 - `registry.changed` — Published whenever `INodeRegistry.CatalogChanged` fires, carrying the updated `NodeDefinition` list.
 - `expression.catalogChanged` — Published whenever `ExpressionCatalog.CatalogChanged` fires (for example when third-party extension namespaces register or unload).
 - `workflow.changed` — Published whenever `WorkflowRepository.Changed` fires (`saved`, `renamed`, `deleted`) so connected editors stay live-synced with in-game edits.
+- `history.changed` — Published whenever `IExecutionHistoryStore.HistoryChanged` fires (`added`, `deleted`, `cleared`, `pruned`) with `{ kind, runId, totalCount }`.
 - `settings.changed` — Published whenever `IPluginSettingsStore.SettingsChanged` fires so plugin and browser settings stay live-synced.
 
 For details on the browser studio layout, wire rendering, and pure ES module split, see [docs/web-editor.md](web-editor.md).

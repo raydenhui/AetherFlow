@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Storage;
 
 namespace AetherFlow.Core.Runtime;
 
@@ -16,12 +17,15 @@ public sealed class WorkflowRunner : IDisposable
     public const int MaxGlobalStepsPerRun = 50_000;
     public const int MaxCallDepth = 16;
     public const int MaxRunHistory = 50;
+    public const int MaxTraceStepsPerRun = 500;
 
     private readonly INodeRegistry _registry;
     private readonly IGameGateway _game;
     private readonly ExpressionEvaluator _expressions;
     private readonly TimeProvider _time;
     private readonly IWorkflowResolver? _workflowResolver;
+    private readonly IExecutionHistoryStore? _historyStore;
+    private int _maxLogsPerRun;
 
     private readonly object _gate = new();
     private readonly HashSet<string> _breakpoints = new(StringComparer.Ordinal);
@@ -35,6 +39,7 @@ public sealed class WorkflowRunner : IDisposable
     private bool _stepOnce;
     private string? _stopReason;
     private string? _activeRunId;
+    private BoundedHeadTailBuffer<RunLogEntry>? _activeRunLogs;
     private bool _disposed;
 
     private RunSnapshot _latestSnapshot = new(
@@ -56,17 +61,25 @@ public sealed class WorkflowRunner : IDisposable
         IGameGateway game,
         ExpressionEvaluator? expressions = null,
         TimeProvider? time = null,
-        IWorkflowResolver? workflowResolver = null)
+        IWorkflowResolver? workflowResolver = null,
+        IExecutionHistoryStore? historyStore = null,
+        int maxLogsPerRun = PluginSettingsSnapshot.DefaultMaxLogsPerRunRecord)
     {
         _registry = registry;
         _game = game;
         _expressions = expressions ?? new ExpressionEvaluator();
         _time = time ?? TimeProvider.System;
         _workflowResolver = workflowResolver;
+        _historyStore = historyStore;
+        _maxLogsPerRun = Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit);
     }
 
     public event Action<RunSnapshot>? SnapshotChanged;
     public event Action<RunLogEntry>? LogAdded;
+    public event Action<RunHistoryDetail>? RunCompleted;
+
+    public void SetMaxLogsPerRunRecord(int maxLogsPerRun)
+        => Volatile.Write(ref _maxLogsPerRun, Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit));
 
     public RunSnapshot LatestSnapshot => Volatile.Read(ref _latestSnapshot);
 
@@ -171,7 +184,9 @@ public sealed class WorkflowRunner : IDisposable
     public Task StartAsync(
         WorkflowGraph graph,
         IReadOnlyDictionary<string, WorkflowValue>? variableOverrides = null,
-        bool startPaused = false)
+        bool startPaused = false,
+        string triggerSource = "manual",
+        string? triggerId = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
 
@@ -185,6 +200,8 @@ public sealed class WorkflowRunner : IDisposable
         var runId = Guid.NewGuid().ToString("N")[..10];
         var startedAtUtc = _time.GetUtcNow();
         var runStartTs = _time.GetTimestamp();
+        var effectiveTriggerSource = string.IsNullOrWhiteSpace(triggerSource) ? "manual" : triggerSource.Trim();
+        var runLogs = new BoundedHeadTailBuffer<RunLogEntry>(Volatile.Read(ref _maxLogsPerRun));
 
         Task runTask;
         RunSnapshot initialSnapshot;
@@ -203,6 +220,7 @@ public sealed class WorkflowRunner : IDisposable
             _stepOnce = false;
             _stopReason = null;
             _activeRunId = runId;
+            _activeRunLogs = runLogs;
 
             var startNode = graph.Nodes.First(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
             var initVars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
@@ -234,7 +252,7 @@ public sealed class WorkflowRunner : IDisposable
 
             // Do not pass cts.Token to Task.Run so ExecuteGraphLoopAsync always executes its
             // cancellation/finalization path and owns cts disposal in finally.
-            runTask = Task.Run(() => ExecuteGraphLoopAsync(runId, graph, variableOverrides, startedAtUtc, runStartTs, cts));
+            runTask = Task.Run(() => ExecuteGraphLoopAsync(runId, graph, variableOverrides, startedAtUtc, runStartTs, effectiveTriggerSource, triggerId, runLogs, cts));
             _runTask = runTask;
         }
 
@@ -355,6 +373,9 @@ public sealed class WorkflowRunner : IDisposable
         IReadOnlyDictionary<string, WorkflowValue>? variableOverrides,
         DateTimeOffset startedAtUtc,
         long runStartTs,
+        string triggerSource,
+        string? triggerId,
+        BoundedHeadTailBuffer<RunLogEntry> runLogs,
         CancellationTokenSource cts)
     {
         var ct = cts.Token;
@@ -363,10 +384,13 @@ public sealed class WorkflowRunner : IDisposable
         callStack.Push(rootFrame);
 
         var nodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
+        var traceBuffer = new BoundedHeadTailBuffer<ExecutionStepTrace>(MaxTraceStepsPerRun);
+        var executedNodes = new HashSet<string>(StringComparer.Ordinal);
         var steps = 0;
+        var traceSeq = 0;
         string? lastEdgeId = null;
 
-        void LogForRun(string level, string? nodeId, string message) => AppendLog(level, nodeId, message, runId);
+        void LogForRun(string level, string? nodeId, string message) => AppendLog(level, nodeId, message, runId, runLogs);
 
         LogForRun("INFO", rootFrame.CurrentNode?.Id, $"Started workflow '{rootGraph.Name}' (run {runId}).");
 
@@ -404,6 +428,18 @@ public sealed class WorkflowRunner : IDisposable
                     if (parent.Depth == 0)
                         nodePins[callNodeId] = new NodePinSnapshot(callNodeId, "completed", callElapsed, callOutputs);
 
+                    parent.NodesById.TryGetValue(callNodeId, out var callNode);
+                    traceBuffer.Add(new ExecutionStepTrace(
+                        Seq: ++traceSeq,
+                        NodeId: callNodeId,
+                        NodeLabel: callNode?.Label,
+                        NodeType: callNode?.Type ?? "core.subWorkflow",
+                        Status: "completed",
+                        StartedAtUtc: _time.GetUtcNow(),
+                        ElapsedMs: (long)Math.Round(callElapsed),
+                        Outputs: ExecutionHistorySanitizer.SanitizeDictionary(callOutputs),
+                        Depth: parent.Depth));
+
                     AdvanceFrameOnPort(parent, callNodeId, "exec.out", ref lastEdgeId);
                     ArmPauseIfStepOnce();
                     await Task.Yield();
@@ -416,18 +452,32 @@ public sealed class WorkflowRunner : IDisposable
                 {
                     var msg = $"Aborted: exceeded safety cap of {MaxGlobalStepsPerRun} node transitions.";
                     LogForRun("ERROR", currentNode.Id, msg);
-                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, currentNode.Id, "MAX_STEPS_EXCEEDED", executedNodes.Count, traceBuffer, runLogs);
                     return;
                 }
 
                 // Honor breakpoint or pause/step gate before executing this node.
                 await WaitIfPausedOrBreakpointAsync(runId, rootGraph, currentNode.Id, lastEdgeId, steps, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, ct).ConfigureAwait(false);
 
+                executedNodes.Add(currentNode.Id);
+
                 if (!_registry.TryGet(currentNode.Type, out var handler))
                 {
                     var msg = $"Missing node handler for type '{currentNode.Type}'.";
                     if (frame.Depth == 0)
                         nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "faulted", 0, new Dictionary<string, WorkflowValue>(), "MISSING_NODE", msg);
+                    traceBuffer.Add(new ExecutionStepTrace(
+                        Seq: ++traceSeq,
+                        NodeId: currentNode.Id,
+                        NodeLabel: currentNode.Label,
+                        NodeType: currentNode.Type,
+                        Status: "faulted",
+                        StartedAtUtc: _time.GetUtcNow(),
+                        ElapsedMs: 0,
+                        Outputs: new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+                        ErrorCode: "MISSING_NODE",
+                        ErrorMessage: msg,
+                        Depth: frame.Depth));
                     LogForRun("ERROR", currentNode.Id, msg);
 
                     if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, "MISSING_NODE", msg, nodePins, ref lastEdgeId, LogForRun))
@@ -437,7 +487,7 @@ public sealed class WorkflowRunner : IDisposable
                         continue;
                     }
 
-                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, msg, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, currentNode.Id, "MISSING_NODE", executedNodes.Count, traceBuffer, runLogs);
                     return;
                 }
 
@@ -446,6 +496,7 @@ public sealed class WorkflowRunner : IDisposable
 
                 PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
 
+                var nodeStartUtc = _time.GetUtcNow();
                 var nodeStartTs = _time.GetTimestamp();
                 var result = await ExecuteWithResilienceAsync(
                     handler,
@@ -482,6 +533,18 @@ public sealed class WorkflowRunner : IDisposable
                             currentNode.Id, "faulted", nodeElapsedMs,
                             outputs, errCode, errMessage);
                     }
+                    traceBuffer.Add(new ExecutionStepTrace(
+                        Seq: ++traceSeq,
+                        NodeId: currentNode.Id,
+                        NodeLabel: currentNode.Label ?? handler.Definition.DisplayName,
+                        NodeType: currentNode.Type,
+                        Status: "faulted",
+                        StartedAtUtc: nodeStartUtc,
+                        ElapsedMs: (long)Math.Round(nodeElapsedMs),
+                        Outputs: ExecutionHistorySanitizer.SanitizeDictionary(outputs),
+                        ErrorCode: errCode,
+                        ErrorMessage: errMessage,
+                        Depth: frame.Depth));
                     LogForRun("ERROR", currentNode.Id, $"[{errCode}] {errMessage}");
 
                     if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, nodePins, ref lastEdgeId, LogForRun))
@@ -491,7 +554,7 @@ public sealed class WorkflowRunner : IDisposable
                         continue;
                     }
 
-                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, errMessage, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+                    PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, currentNode.Id, lastEdgeId, steps, errMessage, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, currentNode.Id, errCode, executedNodes.Count, traceBuffer, runLogs);
                     return;
                 }
 
@@ -500,6 +563,17 @@ public sealed class WorkflowRunner : IDisposable
                     nodePins[currentNode.Id] = new NodePinSnapshot(
                         currentNode.Id, "completed", nodeElapsedMs, outputs);
                 }
+
+                traceBuffer.Add(new ExecutionStepTrace(
+                    Seq: ++traceSeq,
+                    NodeId: currentNode.Id,
+                    NodeLabel: currentNode.Label ?? handler.Definition.DisplayName,
+                    NodeType: currentNode.Type,
+                    Status: "completed",
+                    StartedAtUtc: nodeStartUtc,
+                    ElapsedMs: (long)Math.Round(nodeElapsedMs),
+                    Outputs: ExecutionHistorySanitizer.SanitizeDictionary(outputs),
+                    Depth: frame.Depth));
 
                 var outPort = result.ExecOutPort ?? "exec.out";
                 if (AdvanceFrameOnPort(frame, currentNode.Id, outPort, ref lastEdgeId))
@@ -510,7 +584,7 @@ public sealed class WorkflowRunner : IDisposable
             }
 
             LogForRun("INFO", null, $"Workflow '{rootGraph.Name}' completed in {steps} step(s).");
-            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Completed, null, lastEdgeId, steps, "Completed", rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Completed, null, lastEdgeId, steps, "Completed", rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, null, null, executedNodes.Count, traceBuffer, runLogs);
         }
         catch (OperationCanceledException)
         {
@@ -519,13 +593,13 @@ public sealed class WorkflowRunner : IDisposable
                 stopReason = _stopReason ?? "Aborted";
 
             var activeNode = callStack.Count > 0 ? callStack.Peek().CurrentNode?.Id : LatestSnapshot.ActiveNodeId;
-            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Aborted, activeNode, lastEdgeId, steps, stopReason, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Aborted, activeNode, lastEdgeId, steps, stopReason, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, null, null, executedNodes.Count, traceBuffer, runLogs);
         }
         catch (Exception ex)
         {
             var activeNode = callStack.Count > 0 ? callStack.Peek().CurrentNode?.Id : LatestSnapshot.ActiveNodeId;
             LogForRun("ERROR", activeNode, $"Unhandled exception: {ex.Message}");
-            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, activeNode, lastEdgeId, steps, ex.Message, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs);
+            PublishTerminalSnapshot(runId, rootGraph, RunStatus.Faulted, activeNode, lastEdgeId, steps, ex.Message, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, triggerSource, triggerId, activeNode, "UNHANDLED_EXCEPTION", executedNodes.Count, traceBuffer, runLogs);
         }
         finally
         {
@@ -538,7 +612,10 @@ public sealed class WorkflowRunner : IDisposable
                 _stepOnce = false;
                 _stopReason = null;
                 if (string.Equals(_activeRunId, runId, StringComparison.Ordinal))
+                {
                     _activeRunId = null;
+                    _activeRunLogs = null;
+                }
             }
 
             cts.Dispose();
@@ -978,11 +1055,20 @@ public sealed class WorkflowRunner : IDisposable
         Dictionary<string, NodePinSnapshot> nodePins,
         Stack<ExecutionFrame> callStack,
         DateTimeOffset startedAtUtc,
-        long runStartTs)
+        long runStartTs,
+        string triggerSource,
+        string? triggerId,
+        string? failedNodeId,
+        string? errorCode,
+        int nodeCount,
+        BoundedHeadTailBuffer<ExecutionStepTrace> traceBuffer,
+        BoundedHeadTailBuffer<RunLogEntry> runLogs)
     {
         var finishedAtUtc = _time.GetUtcNow();
         var durationMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
         var stackSnapshot = BuildCallStackSnapshot(callStack);
+        var varsSnapshot = new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal);
+        var pinsSnapshot = new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
         RunSnapshot snapshot;
 
         lock (_gate)
@@ -996,8 +1082,8 @@ public sealed class WorkflowRunner : IDisposable
                 LastEdgeId: lastEdgeId,
                 StepsExecuted: steps,
                 StatusReason: reason,
-                Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
-                NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
+                Variables: varsSnapshot,
+                NodePins: pinsSnapshot,
                 Breakpoints: GetBreakpointsSnapshotLocked(),
                 CallStack: stackSnapshot,
                 StartedAtUtc: startedAtUtc,
@@ -1007,6 +1093,8 @@ public sealed class WorkflowRunner : IDisposable
             Volatile.Write(ref _latestSnapshot, snapshot);
         }
 
+        var logsArray = runLogs.ToArray();
+        var traceArray = traceBuffer.ToArray();
         var summary = new RunSummary(
             RunId: runId,
             WorkflowId: rootGraph.Id,
@@ -1016,13 +1104,59 @@ public sealed class WorkflowRunner : IDisposable
             StepsExecuted: steps,
             StartedAtUtc: startedAtUtc,
             FinishedAtUtc: finishedAtUtc,
-            DurationMs: durationMs);
+            DurationMs: durationMs,
+            TriggerSource: triggerSource,
+            TriggerId: triggerId,
+            FailedNodeId: failedNodeId,
+            ErrorCode: errorCode,
+            NodeCount: nodeCount,
+            LogCount: logsArray.Length,
+            LogsTruncated: runLogs.IsTruncated,
+            TraceTruncated: traceBuffer.IsTruncated);
 
         _recentRuns.Enqueue(summary);
         while (_recentRuns.Count > MaxRunHistory)
             _recentRuns.TryDequeue(out _);
 
+        var detail = ExecutionHistorySanitizer.SanitizeDetail(new RunHistoryDetail(
+            Summary: summary,
+            Trace: traceArray,
+            Logs: logsArray,
+            NodePins: pinsSnapshot,
+            FinalVariables: varsSnapshot,
+            CallStack: stackSnapshot,
+            TraceTruncated: traceBuffer.IsTruncated,
+            LogsTruncated: runLogs.IsTruncated));
+
+        try
+        {
+            _historyStore?.Record(detail);
+        }
+        catch
+        {
+            // Never let history store faults interrupt runner completion.
+        }
+
+        NotifyRunCompleted(detail);
         NotifySnapshotChanged(snapshot);
+    }
+
+    private void NotifyRunCompleted(RunHistoryDetail detail)
+    {
+        var handlers = RunCompleted;
+        if (handlers is null) return;
+
+        foreach (var d in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<RunHistoryDetail>)d)(detail);
+            }
+            catch
+            {
+                // Isolate subscriber exceptions from runner finalization.
+            }
+        }
     }
 
     private static IReadOnlyList<ExecutionFrameSnapshot> BuildCallStackSnapshot(Stack<ExecutionFrame> callStack)
@@ -1059,12 +1193,23 @@ public sealed class WorkflowRunner : IDisposable
         }
     }
 
-    private void AppendLog(string level, string? nodeId, string message, string? runId)
+    private void AppendLog(string level, string? nodeId, string message, string? runId, BoundedHeadTailBuffer<RunLogEntry>? explicitRunLogs = null)
     {
         var entry = new RunLogEntry(_time.GetUtcNow(), level, nodeId, message, runId);
         _logs.Enqueue(entry);
         while (_logs.Count > MaxLogEntries)
             _logs.TryDequeue(out _);
+
+        var targetRunLogs = explicitRunLogs;
+        if (targetRunLogs is null && !string.IsNullOrEmpty(runId))
+        {
+            lock (_gate)
+            {
+                if (string.Equals(_activeRunId, runId, StringComparison.Ordinal))
+                    targetRunLogs = _activeRunLogs;
+            }
+        }
+        targetRunLogs?.Add(entry);
 
         var handlers = LogAdded;
         if (handlers is null) return;
@@ -1078,6 +1223,66 @@ public sealed class WorkflowRunner : IDisposable
             catch
             {
                 // Isolate log subscriber exceptions from runner execution.
+            }
+        }
+    }
+
+    private sealed class BoundedHeadTailBuffer<T>
+    {
+        private const int HeadCount = 50;
+        private readonly object _lock = new();
+        private readonly int _headLimit;
+        private readonly int _tailLimit;
+        private readonly List<T> _head = [];
+        private readonly Queue<T> _tail = new();
+        private bool _truncated;
+
+        public BoundedHeadTailBuffer(int capacity)
+        {
+            var safeCap = Math.Max(1, capacity);
+            _headLimit = Math.Min(HeadCount, safeCap);
+            _tailLimit = Math.Max(0, safeCap - _headLimit);
+        }
+
+        public bool IsTruncated
+        {
+            get { lock (_lock) return _truncated; }
+        }
+
+        public void Add(T item)
+        {
+            lock (_lock)
+            {
+                if (_head.Count < _headLimit)
+                {
+                    _head.Add(item);
+                    return;
+                }
+
+                if (_tailLimit == 0)
+                {
+                    _truncated = true;
+                    return;
+                }
+
+                if (_tail.Count >= _tailLimit)
+                {
+                    _tail.Dequeue();
+                    _truncated = true;
+                }
+
+                _tail.Enqueue(item);
+            }
+        }
+
+        public T[] ToArray()
+        {
+            lock (_lock)
+            {
+                var result = new T[_head.Count + _tail.Count];
+                _head.CopyTo(result, 0);
+                _tail.CopyTo(result, _head.Count);
+                return result;
             }
         }
     }

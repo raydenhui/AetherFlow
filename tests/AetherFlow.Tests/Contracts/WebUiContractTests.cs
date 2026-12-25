@@ -342,4 +342,33 @@ public sealed class WebUiContractTests
         Assert.Contains("getLowSettleHint(", js, StringComparison.Ordinal);
         Assert.Contains("Wait for Completion", js, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ExecutionsPage_WiresSidebarRetentionControlsAndHistoryRpcs()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        Assert.Contains("id=\"nav-dash-executions\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"nav-exec-count\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"dash-pane-executions\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"exec-stat-strip\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"exec-retention-pill\"", html, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "history.list",
+            "history.get",
+            "history.delete",
+            "history.clear",
+            "history.export",
+            "history.changed",
+            "set-max-history",
+            "set-persist-history",
+            "renderExecutionsView"
+        })
+        {
+            Assert.Contains(token, js, StringComparison.Ordinal);
+        }
+    }
 }
