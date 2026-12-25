@@ -105,6 +105,30 @@ public static class WorkflowValidator
             }
         }
 
+        if (graph.Annotations is { Count: > 0 })
+        {
+            var annotationIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var annotation in graph.Annotations)
+            {
+                if (string.IsNullOrWhiteSpace(annotation.Id))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "EMPTY_ANNOTATION_ID",
+                        "Annotation Id cannot be empty."));
+                    continue;
+                }
+
+                if (!annotationIds.Add(annotation.Id))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "DUPLICATE_ANNOTATION_ID",
+                        $"Duplicate annotation Id '{annotation.Id}'."));
+                }
+            }
+        }
+
         var nodesById = new Dictionary<string, WorkflowNode>(StringComparer.Ordinal);
         var startNodes = new List<WorkflowNode>();
 

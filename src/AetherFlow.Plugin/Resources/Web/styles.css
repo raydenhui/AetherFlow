@@ -4261,6 +4261,300 @@ textarea.input {
   font-family: var(--font-mono);
 }
 
+/* ============================================================================
+   Canvas Wayfinding: Sticky Notes, Group Frames, Ctrl+K Palette & SVG Minimap
+   ============================================================================ */
+.annotation-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.annotation-card {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  pointer-events: auto;
+  user-select: none;
+  box-sizing: border-box;
+  border: 1.5px solid var(--ann-border);
+  background: var(--ann-bg);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+.annotation-card.kind-frame {
+  border-style: dashed;
+  background: var(--ann-frame-bg);
+  box-shadow: none;
+}
+.annotation-card.color-amber {
+  --ann-accent: #f59e0b;
+  --ann-border: rgba(245, 158, 11, 0.55);
+  --ann-bg: rgba(245, 158, 11, 0.14);
+  --ann-frame-bg: rgba(245, 158, 11, 0.06);
+  --ann-head: rgba(245, 158, 11, 0.22);
+}
+.annotation-card.color-indigo {
+  --ann-accent: #6366f1;
+  --ann-border: rgba(99, 102, 241, 0.55);
+  --ann-bg: rgba(99, 102, 241, 0.14);
+  --ann-frame-bg: rgba(99, 102, 241, 0.06);
+  --ann-head: rgba(99, 102, 241, 0.22);
+}
+.annotation-card.color-emerald {
+  --ann-accent: #10b981;
+  --ann-border: rgba(16, 185, 129, 0.55);
+  --ann-bg: rgba(16, 185, 129, 0.14);
+  --ann-frame-bg: rgba(16, 185, 129, 0.06);
+  --ann-head: rgba(16, 185, 129, 0.22);
+}
+.annotation-card.color-rose {
+  --ann-accent: #f43f5e;
+  --ann-border: rgba(244, 63, 94, 0.55);
+  --ann-bg: rgba(244, 63, 94, 0.14);
+  --ann-frame-bg: rgba(244, 63, 94, 0.06);
+  --ann-head: rgba(244, 63, 94, 0.22);
+}
+.annotation-card.color-slate {
+  --ann-accent: #94a3b8;
+  --ann-border: rgba(148, 163, 184, 0.52);
+  --ann-bg: rgba(148, 163, 184, 0.14);
+  --ann-frame-bg: rgba(148, 163, 184, 0.06);
+  --ann-head: rgba(148, 163, 184, 0.2);
+}
+[data-theme="light"] .annotation-card.color-amber { --ann-bg: rgba(254, 243, 199, 0.88); --ann-frame-bg: rgba(245, 158, 11, 0.08); --ann-head: rgba(245, 158, 11, 0.18); }
+[data-theme="light"] .annotation-card.color-indigo { --ann-bg: rgba(224, 231, 255, 0.88); --ann-frame-bg: rgba(99, 102, 241, 0.07); --ann-head: rgba(99, 102, 241, 0.16); }
+[data-theme="light"] .annotation-card.color-emerald { --ann-bg: rgba(209, 250, 229, 0.88); --ann-frame-bg: rgba(16, 185, 129, 0.07); --ann-head: rgba(16, 185, 129, 0.16); }
+[data-theme="light"] .annotation-card.color-rose { --ann-bg: rgba(255, 228, 230, 0.88); --ann-frame-bg: rgba(244, 63, 94, 0.07); --ann-head: rgba(244, 63, 94, 0.16); }
+[data-theme="light"] .annotation-card.color-slate { --ann-bg: rgba(241, 245, 249, 0.9); --ann-frame-bg: rgba(148, 163, 184, 0.08); --ann-head: rgba(148, 163, 184, 0.18); }
+
+.annotation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 10px 10px 0 0;
+  background: var(--ann-head);
+  cursor: grab;
+  min-height: 28px;
+}
+.annotation-head:active { cursor: grabbing; }
+.annotation-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+.annotation-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.annotation-card:hover .annotation-controls,
+.annotation-card.is-editing .annotation-controls { opacity: 1; }
+.ann-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  padding: 0;
+  cursor: pointer;
+}
+.ann-color-dot.is-active { transform: scale(1.22); border-color: var(--text); }
+.ann-del-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+.ann-del-btn:hover { color: var(--danger); background: var(--danger-soft); }
+.annotation-body {
+  flex: 1;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+}
+.annotation-card.kind-frame .annotation-body {
+  pointer-events: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.annotation-card.kind-frame.is-editing .annotation-body { pointer-events: auto; }
+.annotation-title-input {
+  width: 100%;
+  height: 22px;
+  padding: 1px 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.annotation-text-input {
+  width: 100%;
+  height: 100%;
+  min-height: 54px;
+  resize: none;
+  font-size: 12px;
+  line-height: 1.42;
+}
+.annotation-resize-handle {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  border-right: 2px solid var(--ann-accent);
+  border-bottom: 2px solid var(--ann-accent);
+  border-radius: 0 0 4px 0;
+  opacity: 0.45;
+  transition: opacity 0.12s ease;
+}
+.annotation-card:hover .annotation-resize-handle { opacity: 0.95; }
+
+/* Ctrl+K Command Palette Modal */
+.cmd-palette-modal {
+  width: min(580px, 94vw);
+  max-height: min(520px, 82vh);
+  border-radius: 15px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.58);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cmd-palette-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface-elevated);
+}
+.cmd-palette-input {
+  flex: 1;
+  height: 34px;
+  font-size: 13.5px;
+}
+.cmd-palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cmd-palette-group {
+  padding: 7px 9px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.cmd-palette-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-palette-row:hover,
+.cmd-palette-row.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.cmd-palette-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cmd-palette-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmd-palette-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Floating Bottom-Right SVG Minimap */
+.canvas-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 26;
+  width: 196px;
+  height: 128px;
+  border-radius: 11px;
+  background: var(--surface-panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+  user-select: none;
+}
+.minimap-svg {
+  display: block;
+  width: 196px;
+  height: 128px;
+  cursor: crosshair;
+}
+.minimap-frame {
+  fill: rgba(99, 102, 241, 0.14);
+  stroke: rgba(99, 102, 241, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+.minimap-node {
+  rx: 1.5;
+  ry: 1.5;
+  fill: var(--accent);
+  opacity: 0.85;
+}
+.minimap-node.is-running { fill: var(--success); opacity: 1; }
+.minimap-node.is-faulted { fill: var(--danger); opacity: 1; }
+.minimap-viewport {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  rx: 2;
+  ry: 2;
+  cursor: grab;
+}
+.minimap-viewport:active { cursor: grabbing; }
+
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   .nodes-main,

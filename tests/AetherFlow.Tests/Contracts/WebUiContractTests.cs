@@ -72,7 +72,15 @@ public sealed class WebUiContractTests
             "dialog-secondary",
             "shortcuts-backdrop",
             "shortcuts-body",
-            "btn-shortcuts-close"
+            "btn-shortcuts-close",
+            "annotation-layer",
+            "btn-minimap",
+            "btn-cmd-palette",
+            "canvas-minimap",
+            "minimap-svg",
+            "cmd-palette-backdrop",
+            "cmd-palette-input",
+            "cmd-palette-list"
         ];
 
         foreach (var id in requiredIds)
@@ -408,6 +416,55 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsWayfindingPaletteAnnotationsAndMinimap()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        foreach (var symbol in new[]
+        {
+            "export const ANNOTATION_COLORS",
+            "export function getNodesInsideFrame(",
+            "export function buildCommandPaletteItems(",
+            "export function computeMinimapLayout(",
+            "export function minimapPointToPan(",
+            "addAnnotation(",
+            "moveAnnotationWithNodes("
+        })
+        {
+            Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
+        }
+
+        foreach (var token in new[]
+        {
+            "renderAnnotations(",
+            "renderMinimap(",
+            "toggleMinimap(",
+            "openCommandPalette(",
+            "executeCommandPaletteItem(",
+            "panFromMinimapClientPoint("
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotMatch(@"\b(?:window\.)?(?:prompt|confirm)\s*\(", appJs);
+
+        foreach (var selector in new[]
+        {
+            ".annotation-layer",
+            ".annotation-card",
+            ".cmd-palette-modal",
+            ".canvas-minimap",
+            ".minimap-viewport"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
     {
         var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
@@ -427,6 +484,8 @@ public sealed class WebUiContractTests
         Assert.Contains("addAndConnectNode", md, StringComparison.Ordinal);
         Assert.Contains("KEYBOARD_SHORTCUTS", md, StringComparison.Ordinal);
         Assert.Contains("workflow.restoreBackup", md, StringComparison.Ordinal);
+        Assert.Contains("buildCommandPaletteItems", md, StringComparison.Ordinal);
+        Assert.Contains("computeMinimapLayout", md, StringComparison.Ordinal);
     }
 
     [Fact]

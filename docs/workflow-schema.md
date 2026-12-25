@@ -50,6 +50,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 ### Optional Metadata Fields
 - **`WorkflowGraph.updatedAtUtc`:** Optional UTC timestamp stamped automatically on save and rename for dashboard sorting.
 - **`WorkflowNode.disabled`:** Optional `bool` flag (default `false`, omitted from JSON when `false` for schema v1 compatibility). When `true`, `WorkflowRunner` bypasses the node's handler and completion wait, records a `"skipped"` pin snapshot, and advances along its primary normal output port (`exec.out`, or first non-`exec.error` port).
+- **`WorkflowGraph.annotations`:** Optional array of pure-metadata canvas annotations (`WorkflowAnnotation`: `id`, `kind` = `"note"` | `"frame"`, `title`, `text`, `position`, `width`, `height`, `color` = `"amber"` | `"indigo"` | `"emerald"` | `"rose"` | `"slate"`). Omitted from JSON when null or empty for 100% `schemaVersion: 1` compatibility, and ignored completely by `WorkflowRunner`.
 - **`WorkflowNode.completion`:** Optional `NodeCompletionConfig` block for post-action verification (`enabled`, `preset`, `presetTarget`, `condition`, `pollIntervalMs`, `timeoutMs`, `stableForMs`, `onTimeout`). Omitted from JSON when `null` for full backward compatibility with schema v1 files.
 - **`WorkflowEdge` visual options:** `routing` (`"bezier"` | `"step"` | `"straight"`), `loopSide` (`"top"` | `"bottom"`), `aboveNodes` (`bool`), `color` (hex CSS color), `label` (wire badge text), and `bend` (`{ x, y }` manual handle point). All visual fields are optional, ignored by `WorkflowRunner`, and omitted from JSON when `null` for full backward compatibility with schema v1 files.
 
@@ -57,7 +58,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 - `schemaVersion` must be `1`.
 - `id` must match `^[a-zA-Z0-9_-]{1,64}$` (enforced by `WorkflowValidator` and `WorkflowRepository` to prevent path traversal).
 - Every workflow must have **exactly one** `core.start` node, and `core.start` cannot be disabled (`START_NODE_DISABLED`).
-- Node IDs and edge IDs must be unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
+- Node IDs, edge IDs, and optional annotation IDs (when `annotations[]` is present) must be non-empty and unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
 - Expression syntax, `{{ ... }}` templates, loop/delay bounds, completion condition syntax/bounds/presets, regex patterns, and static sub-workflow cycles are checked before execution.
 - `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, disabled nodes with multiple normal outgoing branches (`DISABLED_BRANCH_NODE`), completion timeouts that meet or exceed node timeout (`COMPLETION_EXCEEDS_NODE_TIMEOUT`), and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
 - **Variable types:** `"string"`, `"int"`, `"float"`, `"bool"`, and `"json"` (cached `JsonValuePayload` with `1 MiB` size cap and max nesting depth `32`). Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.

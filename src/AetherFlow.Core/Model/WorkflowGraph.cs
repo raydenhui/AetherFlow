@@ -43,9 +43,22 @@ public sealed record WorkflowEdge
     public NodePosition? Bend { get; init; }
 }
 
+public sealed record WorkflowAnnotation
+{
+    public required string Id { get; init; }
+    public string Kind { get; init; } = "note";
+    public string Title { get; init; } = string.Empty;
+    public string Text { get; init; } = string.Empty;
+    public NodePosition Position { get; init; } = new(0, 0);
+    public double Width { get; init; } = 240;
+    public double Height { get; init; } = 140;
+    public string? Color { get; init; }
+}
+
 public sealed partial record WorkflowGraph
 {
     public const int CurrentSchemaVersion = 1;
+    private readonly List<WorkflowAnnotation>? _annotations;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
     public required string Id { get; init; }
@@ -56,6 +69,12 @@ public sealed partial record WorkflowGraph
     public Dictionary<string, WorkflowVariable> Variables { get; init; } = new(StringComparer.Ordinal);
     public List<WorkflowNode> Nodes { get; init; } = [];
     public List<WorkflowEdge> Edges { get; init; } = [];
+
+    public List<WorkflowAnnotation>? Annotations
+    {
+        get => _annotations is { Count: > 0 } ? _annotations : null;
+        init => _annotations = value is { Count: > 0 } ? value : null;
+    }
 
     public static bool IsValidId(string? id)
         => !string.IsNullOrWhiteSpace(id) && SafeIdRegex().IsMatch(id);

@@ -115,6 +115,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             Theme = "light",
             DefaultEdgeStyle = "step",
             SnapToGrid = true,
+            ShowMinimap = false,
             CanvasWheelMode = "auto",
             AbortOnLogout = false,
             PauseOnCutscene = false,
@@ -129,6 +130,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal("light", updated.Theme);
         Assert.Equal("step", updated.DefaultEdgeStyle);
         Assert.True(updated.SnapToGrid);
+        Assert.False(updated.ShowMinimap);
         Assert.Equal("auto", updated.CanvasWheelMode);
         Assert.False(updated.AbortOnLogout);
         Assert.False(updated.PauseOnCutscene);
@@ -145,6 +147,7 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal("dark", reset.Theme);
         Assert.Equal("bezier", reset.DefaultEdgeStyle);
         Assert.False(reset.SnapToGrid);
+        Assert.True(reset.ShowMinimap);
         Assert.Equal("zoom", reset.CanvasWheelMode);
         Assert.True(reset.AbortOnLogout);
         Assert.True(reset.PauseOnCutscene);
