@@ -100,6 +100,7 @@ Client requests follow `{ "id": "<reqId>", "method": "<name>", "params": { ... }
 | `debug.setBreakpoints` | Updates active breakpoint node IDs. |
 | `capture.targetNpc` / `capture.openAddons` / `capture.openMenu` / `capture.openLeves` / `capture.inventoryItems` / `game.status` | Live game pickers (NPC, addons, open menu options, open/accepted leves, player inventory) and `GameStateSnapshot` reads dispatched via `IGameGateway`. |
 | `game.searchItems` / `game.setWatchedItems` / `game.watchWorkflow` | Searches cached Lumina items off-thread, persists pinned watched item IDs (`Configuration.WatchedItemIds`), and updates workflow auto-discovered watched items via `WorkflowItemExtractor`. |
+| `expression.getCatalog` / `expression.eval` | Fetches registered expression symbols and evaluates raw expressions or `{{ ... }}` templates off-thread (1500 ms timeout, side-effect-free) against live `GameStateSnapshot` and active/default variables. |
 | `settings.get` / `settings.update` / `settings.reset` | Reads, persists, and resets plugin & studio settings via `IPluginSettingsStore` (`PluginSettingsBridge`). |
 
 Server push events follow `{ "event": "<name>", "payload": ... }`:

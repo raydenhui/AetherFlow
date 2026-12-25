@@ -526,6 +526,7 @@ public sealed class LocalWebBridge : IDisposable
                 "game.searchItems" => await SearchItemsAsync(req.Params, ct).ConfigureAwait(false),
                 "game.setWatchedItems" => SetWatchedItems(req.Params),
                 "game.watchWorkflow" => WatchWorkflowRpc(req.Params),
+                "expression.eval" => await EvalExpressionAsync(req.Params, ct).ConfigureAwait(false),
                 "settings.get" => _settings.GetSettings(),
                 "settings.update" => UpdateSettings(req.Params),
                 "settings.reset" => _settings.ResetSettings(),
@@ -740,6 +741,39 @@ public sealed class LocalWebBridge : IDisposable
         }
 
         return await _runner.TestSingleNodeAsync(wf, nodeId, overrides, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ExpressionEvalResult> EvalExpressionAsync(JsonElement? p, CancellationToken ct)
+    {
+        var expression = GetOptionalString(p, "expression") ?? string.Empty;
+        var isTemplate = GetOptionalBool(p, "isTemplate") ?? false;
+
+        WorkflowGraph? wf = null;
+        if (p is { ValueKind: JsonValueKind.Object } obj)
+        {
+            if (obj.TryGetProperty("workflow", out var wfEl) && wfEl.ValueKind == JsonValueKind.Object)
+            {
+                wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
+            }
+            else if (obj.TryGetProperty("workflowId", out var wfIdEl) && wfIdEl.ValueKind == JsonValueKind.String)
+            {
+                var wfId = wfIdEl.GetString();
+                if (!string.IsNullOrWhiteSpace(wfId))
+                    wf = _repository.Get(wfId);
+            }
+        }
+
+        Dictionary<string, WorkflowValue>? overrides = null;
+        if (p is { ValueKind: JsonValueKind.Object } ovParent &&
+            ovParent.TryGetProperty("variableOverrides", out var ovEl) &&
+            ovEl.ValueKind == JsonValueKind.Object)
+        {
+            overrides = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            foreach (var prop in ovEl.EnumerateObject())
+                overrides[prop.Name] = WorkflowValue.FromJsonElement(prop.Value);
+        }
+
+        return await _runner.EvaluateExpressionAsync(expression, isTemplate, wf, overrides, ct).ConfigureAwait(false);
     }
 
     private PluginSettingsSnapshot UpdateSettings(JsonElement? p)
