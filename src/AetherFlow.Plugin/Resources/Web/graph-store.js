@@ -1208,6 +1208,149 @@ export function computeTidySelectionLayout(workflow, selectedIds, measureFn = de
   return result;
 }
 
+function extractPortId(port) {
+  if (typeof port === 'string') return port.trim();
+  if (port && typeof port === 'object' && typeof port.id === 'string') return port.id.trim();
+  return '';
+}
+
+/**
+ * Resolve the primary `(inPort, outPort)` pair for inserting a node inline on an
+ * existing wire. Returns `null` if the schema is `core.start`, has zero inputs,
+ * or has zero non-error execution outputs (e.g., terminal nodes like `core.return`).
+ */
+export function getInlineInsertPorts(schema) {
+  if (!schema || typeof schema !== 'object') return null;
+  const typeId = typeof schema.typeId === 'string' && schema.typeId.trim() !== ''
+    ? schema.typeId.trim()
+    : (typeof schema.type === 'string' ? schema.type.trim() : '');
+  if (!typeId || typeId === 'core.start') return null;
+
+  const rawInputs = Array.isArray(schema.execInputs) ? schema.execInputs : [];
+  const rawOutputs = Array.isArray(schema.execOutputs) ? schema.execOutputs : [];
+
+  const inPort = rawInputs.map(extractPortId).find(id => id.length > 0) || '';
+  const outPort = rawOutputs.map(extractPortId).find(id => id.length > 0 && id !== 'exec.error') || '';
+  if (!inPort || !outPort) return null;
+
+  return { inPort, outPort };
+}
+
+/**
+ * Return true when a node schema can be inserted inline onto an existing wire.
+ */
+export function isInlineInsertableSchema(schema) {
+  return getInlineInsertPorts(schema) !== null;
+}
+
+function boxesOverlapWithPadding(a, b, pad) {
+  return (
+    a.x < b.x + b.w + pad &&
+    a.x + a.w + pad > b.x &&
+    a.y < b.y + b.h + pad &&
+    a.y + a.h + pad > b.y
+  );
+}
+
+/**
+ * Compute placement for inserting a node onto an existing wire plus minimal
+ * right-hand auto-nudge deltas for `toNode` and DAG-reachable downstream nodes
+ * when the inserted card would overlap `fromNode` or `toNode`.
+ */
+export function computeInsertNodePlacement(workflow, edgeId, anchorPoint, measureFn = defaultMeasureNode, options = {}) {
+  if (!workflow || !Array.isArray(workflow.nodes) || !Array.isArray(workflow.edges)) return null;
+  const edge = workflow.edges.find(e => e && e.id === edgeId);
+  if (!edge) return null;
+
+  const measure = typeof measureFn === 'function' ? measureFn : defaultMeasureNode;
+  const snap = Boolean(options && options.snapToGrid);
+  const autoNudge = !options || options.autoNudge !== false;
+  const centerAtAnchor = !options || options.centerAtAnchor !== false;
+  const newW = Number.isFinite(options && options.newNodeWidth) && options.newNodeWidth > 0
+    ? options.newNodeWidth
+    : DEFAULT_NODE_WIDTH;
+  const newH = Number.isFinite(options && options.newNodeHeight) && options.newNodeHeight > 0
+    ? options.newNodeHeight
+    : DEFAULT_NODE_HEIGHT;
+  const pad = Number.isFinite(options && options.padding) && options.padding >= 0
+    ? options.padding
+    : 28;
+
+  const ax = anchorPoint && Number.isFinite(anchorPoint.x) ? anchorPoint.x : 200;
+  const ay = anchorPoint && Number.isFinite(anchorPoint.y) ? anchorPoint.y : 160;
+  let nx = centerAtAnchor ? Math.round(ax - newW / 2) : Math.round(ax);
+  let ny = centerAtAnchor ? Math.round(ay - newH / 2) : Math.round(ay);
+  if (snap) {
+    nx = Math.round(nx / 24) * 24;
+    ny = Math.round(ny / 24) * 24;
+  }
+
+  const nudges = new Map();
+  if (!autoNudge) {
+    return { position: { x: nx, y: ny }, nudges };
+  }
+
+  const nodeMap = new Map(workflow.nodes.map(n => [n.id, n]));
+  const fromNode = nodeMap.get(edge.fromNode);
+  const toNode = nodeMap.get(edge.toNode);
+  if (!fromNode || !toNode) {
+    return { position: { x: nx, y: ny }, nudges };
+  }
+
+  const fromPos = fromNode.position || { x: 0, y: 0 };
+  const toPos = toNode.position || { x: 0, y: 0 };
+  const fromDims = measure(fromNode) || defaultMeasureNode(fromNode);
+  const toDims = measure(toNode) || defaultMeasureNode(toNode);
+
+  const fromBox = { x: fromPos.x, y: fromPos.y, w: fromDims.w, h: fromDims.h };
+  const toBox = { x: toPos.x, y: toPos.y, w: toDims.w, h: toDims.h };
+  const newBox = { x: nx, y: ny, w: newW, h: newH };
+
+  if (toBox.x >= fromBox.x) {
+    if (boxesOverlapWithPadding(newBox, fromBox, pad)) {
+      nx = Math.round(fromBox.x + fromBox.w + pad);
+      if (snap) nx = Math.ceil(nx / 24) * 24;
+      newBox.x = nx;
+    }
+
+    if (boxesOverlapWithPadding(newBox, toBox, pad)) {
+      let deltaX = Math.round((newBox.x + newBox.w + pad) - toBox.x);
+      if (snap) deltaX = Math.ceil(deltaX / 24) * 24;
+      if (deltaX > 0) {
+        const backEdgeIds = computeBackEdgeIds(workflow);
+        const dagOut = new Map(workflow.nodes.map(n => [n.id, []]));
+        for (const e of workflow.edges) {
+          if (e && !backEdgeIds.has(e.id) && dagOut.has(e.fromNode) && nodeMap.has(e.toNode)) {
+            dagOut.get(e.fromNode).push(e.toNode);
+          }
+        }
+
+        const downstream = new Set([toNode.id]);
+        const queue = [toNode.id];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          for (const nextId of dagOut.get(cur) || []) {
+            if (nextId === fromNode.id || downstream.has(nextId)) continue;
+            downstream.add(nextId);
+            queue.push(nextId);
+          }
+        }
+
+        for (const id of downstream) {
+          const dn = nodeMap.get(id);
+          if (!dn || !dn.position) continue;
+          nudges.set(id, {
+            x: Math.round(dn.position.x + deltaX),
+            y: Math.round(dn.position.y)
+          });
+        }
+      }
+    }
+  }
+
+  return { position: { x: nx, y: ny }, nudges };
+}
+
 /**
  * Evaluate optional `ParameterDefinition.visibleWhen` metadata so inspectors and
  * node cards automatically hide parameters that do not apply to the active mode.
@@ -1965,18 +2108,37 @@ export class GraphStore {
     return true;
   }
 
-  insertNodeOnEdge(edgeId, schema, position = { x: 200, y: 160 }, resilienceDefaults = null) {
+  insertNodeOnEdge(edgeId, schema, position = { x: 200, y: 160 }, resilienceDefaults = null, options = null) {
     if (!this._workflow || !schema || typeof schema !== 'object') return null;
     const typeId = typeof schema.typeId === 'string' && schema.typeId.trim() !== ''
       ? schema.typeId.trim()
       : (typeof schema.type === 'string' ? schema.type.trim() : '');
-    if (!typeId || typeId === 'core.start') return null;
+    const ports = getInlineInsertPorts(schema);
+    if (!typeId || !ports) return null;
 
     const edge = this.getEdge(edgeId);
     if (!edge) return null;
 
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
+
+    const opts = options && typeof options === 'object' ? options : {};
+    const useAnchor = Boolean(opts.anchorPoint && Number.isFinite(opts.anchorPoint.x) && Number.isFinite(opts.anchorPoint.y));
+    const anchor = useAnchor
+      ? opts.anchorPoint
+      : {
+          x: position && Number.isFinite(position.x) ? position.x : 200,
+          y: position && Number.isFinite(position.y) ? position.y : 160
+        };
+    const placement = computeInsertNodePlacement(this._workflow, edgeId, anchor, opts.measureFn, {
+      snapToGrid: Boolean(opts.snapToGrid),
+      autoNudge: opts.autoNudge !== false,
+      centerAtAnchor: useAnchor,
+      newNodeWidth: opts.newNodeWidth,
+      newNodeHeight: opts.newNodeHeight,
+      padding: opts.padding
+    });
+    const nodePos = placement ? placement.position : { x: Math.round(anchor.x), y: Math.round(anchor.y) };
 
     const existingNodeIds = new Set(this._workflow.nodes.map(n => n.id));
     const existingEdgeIds = new Set(this._workflow.edges.map(e => e.id));
@@ -1994,33 +2156,64 @@ export class GraphStore {
       id: this._nextUniqueId('n', existingNodeIds),
       type: typeId,
       label: typeof schema.displayName === 'string' && schema.displayName.length > 0 ? schema.displayName : typeId,
-      position: {
-        x: position && Number.isFinite(position.x) ? Math.round(position.x) : 200,
-        y: position && Number.isFinite(position.y) ? Math.round(position.y) : 160
-      },
+      position: { x: nodePos.x, y: nodePos.y },
       config,
       resilience: { timeoutMs, maxRetries, retryDelayMs: 500 }
     };
 
-    const inPort = (Array.isArray(schema.execInputs) && schema.execInputs[0] && schema.execInputs[0].id) || 'exec.in';
-    const outPort = (Array.isArray(schema.execOutputs) && schema.execOutputs[0] && schema.execOutputs[0].id) || 'exec.out';
+    if (placement && placement.nudges.size > 0) {
+      const nudgedDeltaById = new Map();
+      for (const n of this._workflow.nodes) {
+        const nextPos = placement.nudges.get(n.id);
+        if (nextPos) {
+          nudgedDeltaById.set(n.id, {
+            dx: nextPos.x - n.position.x,
+            dy: nextPos.y - n.position.y
+          });
+          n.position = { x: nextPos.x, y: nextPos.y };
+        }
+      }
+      for (const existingEdge of this._workflow.edges) {
+        if (!existingEdge.bend || existingEdge.id === edgeId) continue;
+        const fromDelta = nudgedDeltaById.get(existingEdge.fromNode);
+        const toDelta = nudgedDeltaById.get(existingEdge.toNode);
+        if (fromDelta && toDelta && fromDelta.dx === toDelta.dx && fromDelta.dy === toDelta.dy) {
+          existingEdge.bend = {
+            x: Math.round(existingEdge.bend.x + fromDelta.dx),
+            y: Math.round(existingEdge.bend.y + fromDelta.dy)
+          };
+        } else if (fromDelta || toDelta) {
+          delete existingEdge.bend;
+        }
+      }
+    }
 
-    this._workflow.nodes.push(newNode);
-    this._workflow.edges = this._workflow.edges.filter(e => e.id !== edgeId);
-    this._workflow.edges.push({
+    const incomingEdge = {
       id: this._nextUniqueId('e', existingEdgeIds),
       fromNode: edge.fromNode,
       fromPort: edge.fromPort,
       toNode: newNode.id,
-      toPort: inPort
-    });
-    this._workflow.edges.push({
+      toPort: ports.inPort
+    };
+    if (typeof edge.routing === 'string' && edge.routing.length > 0) {
+      incomingEdge.routing = edge.routing;
+    }
+    if (typeof edge.aboveNodes === 'boolean') {
+      incomingEdge.aboveNodes = edge.aboveNodes;
+    }
+
+    const outgoingEdge = {
       id: this._nextUniqueId('e', existingEdgeIds),
       fromNode: newNode.id,
-      fromPort: outPort,
+      fromPort: ports.outPort,
       toNode: edge.toNode,
       toPort: edge.toPort
-    });
+    };
+
+    this._workflow.nodes.push(newNode);
+    this._workflow.edges = this._workflow.edges.filter(e => e.id !== edgeId);
+    this._workflow.edges.push(incomingEdge);
+    this._workflow.edges.push(outgoingEdge);
 
     this._pushUndo(before);
     this._notify();

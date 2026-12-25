@@ -330,6 +330,7 @@
         <div id="edge-color-swatches" class="color-swatches" title="Wire color"></div>
         <div class="dock-divider"></div>
         <button id="btn-edge-label" class="btn btn-ghost btn-xs" type="button">Label</button>
+        <button id="btn-edge-bend" class="btn btn-ghost btn-xs" type="button" title="Toggle midpoint bend handle (or drag wire directly)">Bend</button>
         <button id="btn-edge-reset" class="btn btn-ghost btn-xs" type="button">Reset Bend</button>
         <button id="btn-edge-delete" class="btn btn-danger-soft btn-xs" type="button">Delete</button>
         <button id="btn-edge-close" class="btn btn-ghost btn-xs" type="button">Done</button>
@@ -423,6 +424,18 @@
 
   <!-- Custom Context Menu Host -->
   <div id="context-menu" class="context-menu hidden" role="menu"></div>
+
+  <!-- Shared Quick Node Picker Popover -->
+  <div id="quick-node-picker" class="quick-picker hidden" role="dialog" aria-label="Insert node">
+    <div class="quick-picker-head">
+      <span id="quick-picker-title" class="quick-picker-title">Insert on wire</span>
+      <span class="kbd-hint">↑↓ · Enter · Esc</span>
+    </div>
+    <div class="quick-picker-search-wrap">
+      <input id="quick-picker-search" class="input quick-picker-search" type="search" placeholder="Search nodes..." autocomplete="off" />
+    </div>
+    <div id="quick-picker-list" class="quick-picker-list" role="listbox"></div>
+  </div>
 
   <!-- Expanded 3-Column n8n-Style Node Studio Modal -->
   <div id="studio-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">

@@ -44,6 +44,7 @@ const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 8000;
 const GS_COLLAPSED_STORAGE_KEY = 'aetherflow.gameStateCollapsedGroups';
 const DRAG_THRESHOLD_PX = 4;
+const EDGE_BEND_DRAG_THRESHOLD_PX = 6;
 
 function loadCollapsedGameStateGroups() {
   try {
@@ -139,6 +140,9 @@ const state = {
   spacePanHeld: false,
   draggingNodes: null,
   draggingEdgeBend: null,
+  pendingEdgeHitDrag: null,
+  bendEditEdgeId: null,
+  quickPicker: null,
   panning: null,
   marquee: null,
   connectingFrom: null,
@@ -267,6 +271,7 @@ const els = {
   btnEdgeAbove: $('btn-edge-above'),
   edgeColorSwatches: $('edge-color-swatches'),
   btnEdgeLabel: $('btn-edge-label'),
+  btnEdgeBend: $('btn-edge-bend'),
   btnEdgeReset: $('btn-edge-reset'),
   btnEdgeDelete: $('btn-edge-delete'),
   btnEdgeClose: $('btn-edge-close'),
@@ -317,6 +322,10 @@ const els = {
   consoleHistoryPane: $('console-history-pane'),
 
   contextMenu: $('context-menu'),
+  quickNodePicker: $('quick-node-picker'),
+  quickPickerTitle: $('quick-picker-title'),
+  quickPickerSearch: $('quick-picker-search'),
+  quickPickerList: $('quick-picker-list'),
   studioBackdrop: $('studio-backdrop'),
   studioCatPill: $('studio-cat-pill'),
   studioTitle: $('studio-title'),
@@ -879,6 +888,8 @@ function renderHistoryPane() {
 async function showView(viewName, workflowId = null, autoRun = false, { syncFit = false } = {}) {
   closeContextMenu();
   closeAlignMenu();
+  closeQuickNodePicker();
+  state.bendEditEdgeId = null;
   setSpacePanHeld(false);
   finishActivePointerInteraction(null, true);
   els.wfMenu.classList.add('hidden');
@@ -2861,6 +2872,7 @@ function renderCanvas() {
       e.stopPropagation();
       closeContextMenu();
       closeAlignMenu();
+      closeQuickNodePicker();
       selectEdge(null);
 
       if (e.shiftKey || e.ctrlKey || e.metaKey) {
@@ -3007,13 +3019,15 @@ function renderEdges() {
 
     const color = ed.color || defaultPortColor(ed.fromPort, geom.isLoopBack);
     const isSelected = state.selectedEdgeId === ed.id;
+    const isBendEdit = state.bendEditEdgeId === ed.id;
+    const isPickerTarget = Boolean(state.quickPicker && state.quickPicker.edgeId === ed.id);
     const isActive = Boolean(activeEdgeId) && activeEdgeId === ed.id;
     const isInSelection = multiSelected && state.selectedNodeIds.has(ed.fromNode) && state.selectedNodeIds.has(ed.toNode);
 
     const g = document.createElementNS(ns, 'g');
     g.setAttribute(
       'class',
-      `edge-group ${portClass(ed.fromPort)}${geom.isLoopBack ? ' is-loop' : ''}${isSelected ? ' is-selected' : ''}${isInSelection ? ' is-in-selection' : ''}${isActive ? ' active-edge' : ''}`
+      `edge-group ${portClass(ed.fromPort)}${geom.isLoopBack ? ' is-loop' : ''}${isSelected ? ' is-selected' : ''}${isBendEdit ? ' is-bend-edit' : ''}${isPickerTarget ? ' is-picker-target' : ''}${isInSelection ? ' is-in-selection' : ''}${isActive ? ' active-edge' : ''}`
     );
     g.style.setProperty('--edge-color', color);
     g.dataset.edgeId = ed.id;
@@ -3057,8 +3071,9 @@ function renderEdges() {
     if (labelText) {
       const lg = document.createElementNS(ns, 'g');
       lg.setAttribute('class', 'edge-label-g');
-      const labelY = geom.hy - (isSelected ? 22 : 14);
-      lg.setAttribute('transform', `translate(${geom.hx}, ${labelY})`);
+      lg.setAttribute('transform', `translate(${geom.hx}, ${geom.hy - 16})`);
+      const inner = document.createElementNS(ns, 'g');
+      inner.setAttribute('class', 'edge-label-inner');
       const w = Math.max(54, labelText.length * 6.8 + 18);
       const rect = document.createElementNS(ns, 'rect');
       rect.setAttribute('class', 'edge-label-bg');
@@ -3069,8 +3084,9 @@ function renderEdges() {
       const txt = document.createElementNS(ns, 'text');
       txt.setAttribute('class', 'edge-label-text');
       txt.textContent = labelText;
-      lg.appendChild(rect);
-      lg.appendChild(txt);
+      inner.appendChild(rect);
+      inner.appendChild(txt);
+      lg.appendChild(inner);
       lg.addEventListener('pointerdown', (e) => {
         if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
         e.stopPropagation();
@@ -3084,69 +3100,132 @@ function renderEdges() {
       g.appendChild(lg);
     }
 
-    const bendG = document.createElementNS(ns, 'g');
-    bendG.setAttribute('class', 'edge-bend-handle');
-    bendG.setAttribute('transform', `translate(${geom.hx}, ${geom.hy})`);
-    const outerC = document.createElementNS(ns, 'circle');
-    outerC.setAttribute('r', '7.5');
-    outerC.setAttribute('class', 'edge-bend-outer');
-    const innerC = document.createElementNS(ns, 'circle');
-    innerC.setAttribute('r', '2.8');
-    innerC.setAttribute('class', 'edge-bend-inner');
-    bendG.appendChild(outerC);
-    bendG.appendChild(innerC);
-    bendG.addEventListener('pointerdown', (e) => {
+    if (isBendEdit) {
+      const bendG = document.createElementNS(ns, 'g');
+      bendG.setAttribute('class', 'edge-bend-handle');
+      bendG.setAttribute('transform', `translate(${geom.hx}, ${geom.hy})`);
+      const diamond = document.createElementNS(ns, 'rect');
+      diamond.setAttribute('x', '-6.5');
+      diamond.setAttribute('y', '-6.5');
+      diamond.setAttribute('width', '13');
+      diamond.setAttribute('height', '13');
+      diamond.setAttribute('rx', '2.5');
+      diamond.setAttribute('transform', 'rotate(45)');
+      diamond.setAttribute('class', 'edge-bend-diamond');
+      const innerC = document.createElementNS(ns, 'circle');
+      innerC.setAttribute('r', '2.4');
+      innerC.setAttribute('class', 'edge-bend-inner');
+      bendG.appendChild(diamond);
+      bendG.appendChild(innerC);
+      bendG.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        closeContextMenu();
+        closeAlignMenu();
+        closeQuickNodePicker();
+        selectEdge(ed.id);
+        state.draggingEdgeBend = { pointerId: e.pointerId, edgeId: ed.id };
+        captureStagePointer(e.pointerId);
+      });
+      bendG.addEventListener('contextmenu', openCtxForEdge);
+      g.appendChild(bendG);
+    } else {
+      const pillG = document.createElementNS(ns, 'g');
+      pillG.setAttribute('class', 'edge-action-pill');
+      pillG.setAttribute('transform', `translate(${geom.hx}, ${geom.hy})`);
+
+      // Transparent hover bridge keeps :hover stable between wire, '+', and 'x'
+      const bridge = document.createElementNS(ns, 'rect');
+      bridge.setAttribute('x', '-28');
+      bridge.setAttribute('y', '-16');
+      bridge.setAttribute('width', '56');
+      bridge.setAttribute('height', '32');
+      bridge.setAttribute('rx', '14');
+      bridge.setAttribute('class', 'edge-pill-bridge');
+      bridge.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
+      bridge.addEventListener('contextmenu', openCtxForEdge);
+      pillG.appendChild(bridge);
+
+      const insertG = document.createElementNS(ns, 'g');
+      insertG.setAttribute('class', 'edge-insert-g');
+      insertG.setAttribute('transform', 'translate(-12, 0)');
+      insertG.setAttribute('role', 'button');
+      insertG.setAttribute('aria-label', 'Insert node on wire');
+      const insCirc = document.createElementNS(ns, 'circle');
+      insCirc.setAttribute('r', '10');
+      insCirc.setAttribute('class', 'edge-insert-circle');
+      const insPlus = document.createElementNS(ns, 'path');
+      insPlus.setAttribute('class', 'edge-insert-plus');
+      insPlus.setAttribute('d', 'M 0 -4.2 L 0 4.2 M -4.2 0 L 4.2 0');
+      insertG.appendChild(insCirc);
+      insertG.appendChild(insPlus);
+      insertG.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
+      insertG.addEventListener('click', (e) => {
+        if (isHandModeActive()) return;
+        e.stopPropagation();
+        const r = insertG.getBoundingClientRect();
+        openWireInsertPicker(ed.id, r.left + r.width / 2, r.bottom + 8, { x: geom.hx, y: geom.hy });
+      });
+      insertG.addEventListener('contextmenu', openCtxForEdge);
+      pillG.appendChild(insertG);
+
+      const delG = document.createElementNS(ns, 'g');
+      delG.setAttribute('class', 'edge-del-g');
+      delG.setAttribute('transform', 'translate(12, 0)');
+      delG.setAttribute('role', 'button');
+      delG.setAttribute('aria-label', 'Disconnect wire');
+      const circ = document.createElementNS(ns, 'circle');
+      circ.setAttribute('r', '10');
+      circ.setAttribute('class', 'edge-del-circle');
+      const cross = document.createElementNS(ns, 'path');
+      cross.setAttribute('class', 'edge-del-cross');
+      cross.setAttribute('d', 'M -3.4 -3.4 L 3.4 3.4 M 3.4 -3.4 L -3.4 3.4');
+      delG.appendChild(circ);
+      delG.appendChild(cross);
+      delG.addEventListener('pointerdown', (e) => {
+        if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
+        e.stopPropagation();
+      });
+      delG.addEventListener('click', (e) => {
+        if (isHandModeActive()) return;
+        e.stopPropagation();
+        closeQuickNodePicker();
+        if (store.deleteEdge(ed.id)) {
+          if (state.selectedEdgeId === ed.id) selectEdge(null);
+          renderCanvas();
+          showToast('Disconnected wire');
+        }
+      });
+      delG.addEventListener('contextmenu', openCtxForEdge);
+      pillG.appendChild(delG);
+
+      g.appendChild(pillG);
+    }
+
+    hit.addEventListener('pointerdown', (e) => {
       if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
       if (e.button !== 0) return;
       e.stopPropagation();
       closeContextMenu();
       closeAlignMenu();
-      selectEdge(ed.id);
-      state.draggingEdgeBend = { pointerId: e.pointerId, edgeId: ed.id };
+      closeQuickNodePicker();
+      state.pendingEdgeHitDrag = {
+        pointerId: e.pointerId,
+        edgeId: ed.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY
+      };
       captureStagePointer(e.pointerId);
-    });
-    bendG.addEventListener('contextmenu', openCtxForEdge);
-
-    const delG = document.createElementNS(ns, 'g');
-    delG.setAttribute('class', 'edge-del-g');
-    delG.setAttribute('transform', `translate(${geom.hx + 22}, ${geom.hy})`);
-    const circ = document.createElementNS(ns, 'circle');
-    circ.setAttribute('r', '9.5');
-    circ.setAttribute('class', 'edge-del-circle');
-    const cross = document.createElementNS(ns, 'path');
-    cross.setAttribute('class', 'edge-del-cross');
-    cross.setAttribute('d', 'M -3.2 -3.2 L 3.2 3.2 M 3.2 -3.2 L -3.2 3.2');
-    delG.appendChild(circ);
-    delG.appendChild(cross);
-    delG.addEventListener('pointerdown', (e) => {
-      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
-      e.stopPropagation();
-    });
-    delG.addEventListener('click', (e) => {
-      if (isHandModeActive()) return;
-      e.stopPropagation();
-      if (store.deleteEdge(ed.id)) {
-        if (state.selectedEdgeId === ed.id) selectEdge(null);
-        renderCanvas();
-        showToast('Disconnected wire');
-      }
-    });
-    delG.addEventListener('contextmenu', openCtxForEdge);
-
-    hit.addEventListener('pointerdown', (e) => {
-      if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
-      if (e.button === 0) e.stopPropagation();
-    });
-    hit.addEventListener('click', (e) => {
-      if (isHandModeActive()) return;
-      e.stopPropagation();
-      closeContextMenu();
-      selectEdge(ed.id);
     });
     hit.addEventListener('contextmenu', openCtxForEdge);
 
-    g.appendChild(bendG);
-    g.appendChild(delG);
     targetLayer.appendChild(g);
   }
 
@@ -3249,15 +3328,32 @@ function renderSelectionBar() {
 
 function selectEdge(edgeId) {
   state.selectedEdgeId = edgeId;
+  if (!edgeId || state.bendEditEdgeId !== edgeId) {
+    state.bendEditEdgeId = null;
+  }
   if (edgeId) setSelectedNodes([], { openDrawer: false });
   renderEdgeCustomizer();
   renderSelectionBar();
   renderEdges();
 }
 
+function toggleEdgeBendEdit(edgeId) {
+  const ed = edgeId && store.getEdge(edgeId);
+  if (!ed) return;
+  closeQuickNodePicker();
+  if (state.selectedEdgeId !== edgeId) {
+    state.selectedEdgeId = edgeId;
+    setSelectedNodes([], { openDrawer: false });
+  }
+  state.bendEditEdgeId = state.bendEditEdgeId === edgeId ? null : edgeId;
+  renderEdgeCustomizer();
+  renderEdges();
+}
+
 function renderEdgeCustomizer() {
   const ed = state.selectedEdgeId && store.getEdge(state.selectedEdgeId);
   if (!ed) {
+    state.bendEditEdgeId = null;
     els.edgeCustomizer.classList.add('hidden');
     return;
   }
@@ -3270,6 +3366,8 @@ function renderEdgeCustomizer() {
   const effectiveStyle = (ed.routing && ed.routing !== 'auto') ? ed.routing : state.settings.defaultEdgeStyle;
   const effectiveLoopSide = ed.loopSide === 'bottom' ? 'bottom' : 'top';
   const pinnedAbove = isEdgePinnedAbove(ed, isLoop, state.settings.floatLoopEdgesAboveNodes);
+  const isBendEditing = state.bendEditEdgeId === ed.id;
+  const hasBend = Boolean(ed.bend);
 
   els.edgeStyleTabs.querySelectorAll('[data-edge-style]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.edgeStyle === effectiveStyle);
@@ -3280,7 +3378,9 @@ function renderEdgeCustomizer() {
   });
 
   els.btnEdgeAbove.className = pinnedAbove ? 'btn btn-primary btn-xs' : 'btn btn-ghost btn-xs';
-  els.btnEdgeReset.disabled = !ed.bend;
+  els.btnEdgeBend.className = `${isBendEditing ? 'btn btn-primary btn-xs' : 'btn btn-ghost btn-xs'}${hasBend ? ' has-bend' : ''}`;
+  els.btnEdgeBend.setAttribute('aria-pressed', String(isBendEditing));
+  els.btnEdgeReset.disabled = !hasBend;
 
   els.edgeColorSwatches.innerHTML = '';
   for (const sw of EDGE_COLOR_PALETTE) {
@@ -3316,6 +3416,175 @@ function openEdgeLabelDialog(edgeId) {
 }
 
 // =============================================================================
+// 7b. Shared Quick Node Picker Popover (Wire '+' Insert & Port Actions)
+// =============================================================================
+
+function insertSchemaOnEdgeWithNudge(edgeId, schema, anchorPoint) {
+  if (!schema || !store.workflow) return null;
+  const inserted = store.insertNodeOnEdge(
+    edgeId,
+    schema,
+    anchorPoint,
+    {
+      timeoutMs: state.settings.defaultNodeTimeoutMs,
+      maxRetries: state.settings.defaultMaxRetries
+    },
+    {
+      anchorPoint,
+      measureFn: getNodeDimensions,
+      autoNudge: true,
+      snapToGrid: state.settings.snapToGrid
+    }
+  );
+  if (inserted) {
+    state.bendEditEdgeId = null;
+    selectEdge(null);
+    selectNode(inserted.id, true);
+    renderCanvas();
+    showToast(`Inserted "${schema.displayName}" onto wire`);
+  }
+  return inserted;
+}
+
+function closeQuickNodePicker() {
+  if (!state.quickPicker && els.quickNodePicker.classList.contains('hidden')) return;
+  const hadEdge = Boolean(state.quickPicker && state.quickPicker.edgeId);
+  state.quickPicker = null;
+  els.quickNodePicker.classList.add('hidden');
+  els.quickPickerList.innerHTML = '';
+  if (hadEdge && state.activeView === 'editor') renderEdges();
+}
+
+function setQuickPickerActiveIndex(nextIndex) {
+  const qp = state.quickPicker;
+  if (!qp || qp.flatItems.length === 0) return;
+  const len = qp.flatItems.length;
+  qp.activeIndex = ((nextIndex % len) + len) % len;
+  const rows = els.quickPickerList.querySelectorAll('.quick-picker-row');
+  rows.forEach((row, i) => {
+    const active = i === qp.activeIndex;
+    row.classList.toggle('is-active', active);
+    row.setAttribute('aria-selected', String(active));
+    if (active) row.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function renderQuickNodePickerList() {
+  const qp = state.quickPicker;
+  if (!qp) return;
+  const search = els.quickPickerSearch.value;
+  const catalog = groupNodeCatalog(state.schemas, {
+    search,
+    includeStart: false,
+    inlineInsertOnly: Boolean(qp.inlineInsertOnly),
+    filter: qp.filter || null
+  });
+
+  els.quickPickerList.innerHTML = '';
+  qp.flatItems = [];
+
+  if (catalog.groups.length === 0) {
+    els.quickPickerList.innerHTML = '<div class="quick-picker-empty">No matching nodes available.</div>';
+    qp.activeIndex = 0;
+    return;
+  }
+
+  let rowIdx = 0;
+  for (const grp of catalog.groups) {
+    const catEl = document.createElement('div');
+    catEl.className = 'quick-picker-cat';
+    catEl.textContent = grp.name;
+    els.quickPickerList.appendChild(catEl);
+
+    for (const item of grp.items) {
+      const schema = state.schemaById.get(item.typeId);
+      if (!schema) continue;
+      const myIndex = rowIdx++;
+      qp.flatItems.push({ item, schema });
+
+      const normalOutputs = (item.execOutputs || []).filter((p) => p && p.id !== 'exec.error');
+      const portsHtml = normalOutputs.length > 1
+        ? `<span class="quick-picker-ports">${normalOutputs.map((p) => `<span class="quick-picker-port-pill">${escapeHtml(p.label)}</span>`).join('')}</span>`
+        : '';
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `quick-picker-row${myIndex === 0 ? ' is-active' : ''}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(myIndex === 0));
+      row.dataset.pickerIdx = String(myIndex);
+      row.innerHTML = `
+        <span class="quick-picker-dot" style="background:${escapeHtml(item.accentColor || grp.accent || '#6366f1')};"></span>
+        <span class="quick-picker-main">
+          <span class="quick-picker-top">
+            <span class="quick-picker-name">${escapeHtml(item.displayName)}</span>
+            ${portsHtml}
+          </span>
+          <span class="quick-picker-desc">${escapeHtml(item.shortDesc || item.typeId)}</span>
+        </span>
+      `;
+      row.addEventListener('mouseenter', () => {
+        if (state.quickPicker) setQuickPickerActiveIndex(myIndex);
+      });
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cb = state.quickPicker && state.quickPicker.onSelect;
+        closeQuickNodePicker();
+        if (cb) cb(schema, item);
+      });
+      els.quickPickerList.appendChild(row);
+    }
+  }
+
+  qp.activeIndex = 0;
+}
+
+function openQuickNodePicker({ clientX, clientY, title = 'Insert Node', inlineInsertOnly = false, filter = null, edgeId = null, onSelect }) {
+  closeContextMenu();
+  closeAlignMenu();
+  els.wfMenu.classList.add('hidden');
+
+  state.quickPicker = {
+    title,
+    inlineInsertOnly,
+    filter,
+    edgeId,
+    onSelect,
+    activeIndex: 0,
+    flatItems: []
+  };
+
+  els.quickPickerTitle.textContent = title;
+  els.quickPickerSearch.value = '';
+  renderQuickNodePickerList();
+  els.quickNodePicker.classList.remove('hidden');
+
+  const rect = els.quickNodePicker.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const left = Math.max(10, Math.min(clientX - rect.width / 2, vw - rect.width - 10));
+  const top = Math.max(10, Math.min(clientY, vh - rect.height - 10));
+  els.quickNodePicker.style.left = `${Math.round(left)}px`;
+  els.quickNodePicker.style.top = `${Math.round(top)}px`;
+
+  if (edgeId) renderEdges();
+  els.quickPickerSearch.focus();
+}
+
+function openWireInsertPicker(edgeId, clientX, clientY, anchorPoint) {
+  openQuickNodePicker({
+    clientX,
+    clientY,
+    title: 'Insert on wire',
+    inlineInsertOnly: true,
+    edgeId,
+    onSelect: (schema) => {
+      insertSchemaOnEdgeWithNudge(edgeId, schema, anchorPoint);
+    }
+  });
+}
+
+// =============================================================================
 // 8. Custom Right-Click Context Menus
 // =============================================================================
 
@@ -3327,6 +3596,7 @@ function closeContextMenu() {
 function showContextMenuAt(clientX, clientY, buildFn) {
   els.wfMenu.classList.add('hidden');
   closeAlignMenu();
+  closeQuickNodePicker();
   els.contextMenu.innerHTML = '';
   buildFn(els.contextMenu);
   els.contextMenu.classList.remove('hidden');
@@ -3507,20 +3777,12 @@ function openEdgeContextMenu(clientX, clientY, edgeId, canvasPos) {
       bBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeContextMenu();
-        const inserted = store.insertNodeOnEdge(edgeId, schema, { x: canvasPos.x - 142, y: canvasPos.y - 70 }, {
-          timeoutMs: state.settings.defaultNodeTimeoutMs,
-          maxRetries: state.settings.defaultMaxRetries
-        });
-        if (inserted) {
-          selectEdge(null);
-          selectNode(inserted.id, true);
-          renderCanvas();
-          showToast(`Inserted "${schema.displayName}" onto wire`);
-        }
+        insertSchemaOnEdgeWithNudge(edgeId, schema, canvasPos);
       });
       insGrid.appendChild(bBtn);
     }
     menu.appendChild(insGrid);
+    addCtxItem(menu, 'Insert Any Node…', () => openWireInsertPicker(edgeId, clientX, clientY, canvasPos));
 
     addCtxSep(menu);
     addCtxItem(menu, 'Style: Smooth Bezier', () => { store.updateEdge(edgeId, { routing: 'bezier' }); renderEdgeCustomizer(); renderEdges(); }, { checked: effectiveStyle === 'bezier' });
@@ -3537,6 +3799,7 @@ function openEdgeContextMenu(clientX, clientY, edgeId, canvasPos) {
       addCtxItem(menu, 'Route Loop Over Top', () => { store.updateEdge(edgeId, { loopSide: 'top', bend: null }); renderEdgeCustomizer(); renderEdges(); }, { checked: ed.loopSide !== 'bottom' });
       addCtxItem(menu, 'Route Loop Under Bottom', () => { store.updateEdge(edgeId, { loopSide: 'bottom', bend: null }); renderEdgeCustomizer(); renderEdges(); }, { checked: ed.loopSide === 'bottom' });
     }
+    addCtxItem(menu, 'Adjust Wire Bend', () => toggleEdgeBendEdit(edgeId), { checked: state.bendEditEdgeId === edgeId });
     addCtxItem(menu, 'Reset Custom Bend', () => { store.updateEdge(edgeId, { bend: null }); renderEdgeCustomizer(); renderEdges(); }, { disabled: !ed.bend });
 
     addCtxSep(menu);
@@ -5028,12 +5291,14 @@ async function loadWorkflowById(id, { silent = false, syncFit = false } = {}) {
     store.load(wf);
     state.selectedNodeIds = new Set();
     state.selectedEdgeId = null;
+    state.bendEditEdgeId = null;
     state.inlineEditNodeId = null;
     state.testPins = {};
     els.inspectorDrawer.classList.add('closed');
     els.edgeCustomizer.classList.add('hidden');
     els.selectionBar.classList.add('hidden');
     closeAlignMenu();
+    closeQuickNodePicker();
     renderVariables();
     renderCanvas();
     applyRunStateIncremental();
@@ -5151,7 +5416,15 @@ document.querySelectorAll('[data-stat-filter], [data-dash-filter]').forEach((btn
 els.wfSelect.addEventListener('change', () => { loadWorkflowById(els.wfSelect.value); });
 els.btnSave.addEventListener('click', saveWorkflow);
 els.btnWfMenu.addEventListener('click', (e) => { e.stopPropagation(); els.wfMenu.classList.toggle('hidden'); });
-window.addEventListener('click', () => { els.wfMenu.classList.add('hidden'); closeContextMenu(); closeAlignMenu(); });
+window.addEventListener('click', (e) => {
+  els.wfMenu.classList.add('hidden');
+  closeContextMenu();
+  closeAlignMenu();
+  const target = e.target instanceof Element ? e.target : e.target?.parentElement;
+  if (state.quickPicker && (!target || !target.closest('#quick-node-picker'))) {
+    closeQuickNodePicker();
+  }
+});
 $('act-new').addEventListener('click', openNewWorkflowDialog);
 $('act-rename').addEventListener('click', openRenameWorkflowDialog);
 $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) duplicateWorkflowById(store.workflow.id); });
@@ -5300,6 +5573,7 @@ els.btnEdgeAbove.addEventListener('click', () => {
   renderEdges();
 });
 els.btnEdgeLabel.addEventListener('click', () => { if (state.selectedEdgeId) openEdgeLabelDialog(state.selectedEdgeId); });
+els.btnEdgeBend.addEventListener('click', () => { if (state.selectedEdgeId) toggleEdgeBendEdit(state.selectedEdgeId); });
 els.btnEdgeReset.addEventListener('click', () => {
   if (!state.selectedEdgeId) return;
   store.updateEdge(state.selectedEdgeId, { bend: null });
@@ -5312,6 +5586,30 @@ els.btnEdgeDelete.addEventListener('click', () => {
   if (store.deleteEdge(state.selectedEdgeId)) { selectEdge(null); renderCanvas(); showToast('Disconnected wire'); }
 });
 els.btnEdgeClose.addEventListener('click', () => selectEdge(null));
+
+// Shared Quick Node Picker Popover
+els.quickNodePicker.addEventListener('pointerdown', (e) => e.stopPropagation());
+els.quickNodePicker.addEventListener('click', (e) => e.stopPropagation());
+els.quickPickerSearch.addEventListener('input', () => renderQuickNodePickerList());
+els.quickPickerSearch.addEventListener('keydown', (e) => {
+  if (!state.quickPicker) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    setQuickPickerActiveIndex(state.quickPicker.activeIndex + 1);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    setQuickPickerActiveIndex(state.quickPicker.activeIndex - 1);
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const active = state.quickPicker.flatItems[state.quickPicker.activeIndex];
+    const cb = state.quickPicker.onSelect;
+    closeQuickNodePicker();
+    if (active && cb) cb(active.schema, active.item);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeQuickNodePicker();
+  }
+});
 
 // Inspector & Studio Modal
 document.querySelectorAll('[data-insp-tab]').forEach((tab) => {
@@ -5476,6 +5774,15 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     }
   }
 
+  if (state.pendingEdgeHitDrag) {
+    const ph = state.pendingEdgeHitDrag;
+    state.pendingEdgeHitDrag = null;
+    releaseStagePointer(ph.pointerId);
+    if (!canceled) {
+      selectEdge(ph.edgeId);
+    }
+  }
+
   if (state.draggingEdgeBend) {
     const b = state.draggingEdgeBend;
     state.draggingEdgeBend = null;
@@ -5518,8 +5825,10 @@ function finishActivePointerInteraction(e = null, canceled = false) {
 
 // Bottom Canvas Toolbar
 function syncAfterHistoryJump() {
+  closeQuickNodePicker();
   pruneInvalidSelection();
   if (state.selectedEdgeId && !store.getEdge(state.selectedEdgeId)) state.selectedEdgeId = null;
+  if (state.bendEditEdgeId && !store.getEdge(state.bendEditEdgeId)) state.bendEditEdgeId = null;
   if (state.inlineEditNodeId && !store.getNode(state.inlineEditNodeId)) state.inlineEditNodeId = null;
   renderVariables();
   renderCanvas();
@@ -5566,7 +5875,7 @@ els.stageContainer.addEventListener('drop', (e) => {
   });
 });
 
-const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .context-menu, .modal-backdrop, .dropdown-menu';
+const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .context-menu, .quick-picker, .modal-backdrop, .dropdown-menu';
 
 els.stageContainer.addEventListener('contextmenu', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
@@ -5596,6 +5905,7 @@ els.stageContainer.addEventListener('auxclick', (e) => {
 els.stageContainer.addEventListener('pointerdown', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
   if (targetEl && targetEl.closest(STAGE_OVERLAY_SELECTOR)) return;
+  closeQuickNodePicker();
 
   // Middle-mouse drag pans from anywhere on the canvas (including over nodes or wires)
   if (e.button === 1) {
@@ -5677,6 +5987,15 @@ els.stageContainer.addEventListener('wheel', (e) => {
 window.addEventListener('pointermove', (e) => {
   if (state.activeView !== 'editor') return;
   state.mouseCanvas = clientToCanvas(e.clientX, e.clientY);
+
+  if (state.pendingEdgeHitDrag) {
+    const ph = state.pendingEdgeHitDrag;
+    const dist = Math.hypot(e.clientX - ph.startClientX, e.clientY - ph.startClientY);
+    if (dist < EDGE_BEND_DRAG_THRESHOLD_PX) return;
+    state.pendingEdgeHitDrag = null;
+    state.draggingEdgeBend = { pointerId: ph.pointerId, edgeId: ph.edgeId };
+    selectEdge(ph.edgeId);
+  }
 
   if (state.draggingNodes) {
     const d = state.draggingNodes;
@@ -5785,6 +6104,7 @@ function hasOpenModalOrMenu() {
     !els.settingsBackdrop.classList.contains('hidden') ||
     !els.studioBackdrop.classList.contains('hidden') ||
     !els.contextMenu.classList.contains('hidden') ||
+    !els.quickNodePicker.classList.contains('hidden') ||
     !els.wfMenu.classList.contains('hidden') ||
     !els.selAlignMenu.classList.contains('hidden')
   );
@@ -5828,12 +6148,13 @@ window.addEventListener('keydown', (e) => {
     closeContextMenu();
     closeAlignMenu();
     els.wfMenu.classList.add('hidden');
+    if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
     if (!els.exprRefBackdrop.classList.contains('hidden')) { closeExprRefDrawer(); return; }
     if (!els.nodeDetailBackdrop.classList.contains('hidden')) { closeNodeDetailDrawer(); return; }
     if (!els.settingsBackdrop.classList.contains('hidden')) { closeSettingsModal(); return; }
     if (!els.studioBackdrop.classList.contains('hidden')) { els.studioBackdrop.classList.add('hidden'); return; }
-    if (state.marquee || state.connectingFrom) { finishActivePointerInteraction(null, true); return; }
+    if (state.marquee || state.connectingFrom || state.pendingEdgeHitDrag) { finishActivePointerInteraction(null, true); return; }
     if (state.selectedEdgeId) { selectEdge(null); return; }
     if (state.inlineEditNodeId) { state.inlineEditNodeId = null; renderCanvas(); return; }
     if (state.selectedNodeIds.size > 0) { setSelectedNodes([], { openDrawer: false }); return; }
