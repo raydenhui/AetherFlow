@@ -655,6 +655,31 @@ public sealed partial class RunnerHudWindow
                 return;
             }
 
+            if (WorkflowGraphEditor.ShouldShowLowSettleHint(node, def, out var curSettle, out var recSettle))
+            {
+                UiTheme.DrawAlertBanner(
+                    IconFont,
+                    UiTheme.WarningColor,
+                    FontAwesomeIcon.ExclamationTriangle,
+                    $"Low settle delay ({curSettle} ms) without Wait for Completion may finish before FFXIV UI/server state updates.",
+                    "lowSettleHint");
+                if (ImGui.SmallButton($"Apply Recommended ({recSettle} ms)###applyRecSettle"))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(_editingWorkflow!, node.Id, "settleMs", WorkflowValue.FromInt(recSettle)));
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Add Completion Condition###addRecComp"))
+                {
+                    var recComp = NodeCompletionPresets.GetRecommendedConfig(node.Type);
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(
+                        _editingWorkflow!,
+                        node.Id,
+                        enabled: recComp.Enabled,
+                        preset: recComp.Preset,
+                        presetTarget: recComp.PresetTarget,
+                        stableForMs: recComp.StableForMs));
+                }
+                ImGui.Spacing();
+            }
+
             foreach (var p in def.Parameters)
             {
                 if (!WorkflowGraphEditor.IsParameterVisible(p, node, def))
@@ -790,6 +815,13 @@ public sealed partial class RunnerHudWindow
                 SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeResilience(_editingWorkflow!, node.Id, retryDelayMs: delay));
         }, FontAwesomeIcon.ShieldAlt);
 
+        // Card 4b: Wait for Completion (for game.* and extension nodes)
+        if (def?.SupportsCompletionCondition == true || node.Completion is not null)
+        {
+            ImGui.Spacing();
+            DrawNodeCompletionCard(node);
+        }
+
         // Card 5: Pin Output (from Test Node or last run)
         var pin = _editorTestPins.TryGetValue(node.Id, out var tp)
             ? tp
@@ -805,6 +837,122 @@ public sealed partial class RunnerHudWindow
             }, FontAwesomeIcon.Terminal);
         }
     }
+
+    private void DrawNodeCompletionCard(WorkflowNode node)
+    {
+        var comp = node.Completion ?? new NodeCompletionConfig();
+        var headerFlags = comp.Enabled ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None;
+        var headerTitle = comp.Enabled
+            ? "Wait for Completion (ON)###nodeCompHeader"
+            : "Wait for Completion (OFF)###nodeCompHeader";
+
+        UiTheme.DrawCard(IconFont, "nodeCompletionCard", "Post-Action Verification", () =>
+        {
+            ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.CategoryHeaderBg);
+            var open = ImGui.CollapsingHeader(headerTitle, headerFlags);
+            ImGui.PopStyleColor();
+            if (!open)
+                return;
+
+            ImGui.Spacing();
+
+            var enabled = comp.Enabled;
+            if (ImGui.Checkbox("Enable Wait for Completion###compEn", ref enabled))
+                SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, enabled: enabled));
+
+            var normalizedPreset = NodeCompletionPresets.NormalizePreset(comp.Preset);
+            ImGui.SetNextItemWidth(220f);
+            if (ImGui.BeginCombo("Preset###compPreset", FormatCompletionPresetLabel(normalizedPreset)))
+            {
+                foreach (var p in NodeCompletionPresets.AllPresets)
+                {
+                    var isSelected = string.Equals(p, normalizedPreset, StringComparison.Ordinal);
+                    if (ImGui.Selectable(FormatCompletionPresetLabel(p), isSelected))
+                    {
+                        var suggestedStable = string.Equals(p, "notOccupied", StringComparison.Ordinal) && comp.StableForMs == 0
+                            ? 200
+                            : comp.StableForMs;
+                        SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(
+                            _editingWorkflow!,
+                            node.Id,
+                            preset: p,
+                            stableForMs: suggestedStable));
+                    }
+                }
+                ImGui.EndCombo();
+            }
+
+            if (NodeCompletionPresets.RequiresPresetTarget(normalizedPreset))
+            {
+                var target = comp.PresetTarget ?? string.Empty;
+                ImGui.SetNextItemWidth(-1f);
+                if (ImGui.InputTextWithHint("Addon Target###compTarget", "e.g. Request, SelectString, JournalResult", ref target, 128))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, presetTarget: target));
+            }
+            else if (string.Equals(normalizedPreset, "custom", StringComparison.Ordinal))
+            {
+                var cond = comp.Condition ?? string.Empty;
+                ImGui.SetNextItemWidth(-1f);
+                if (ImGui.InputTextWithHint("Condition###compCond", "e.g. leves.allowances < $before.leveAllowances", ref cond, 512))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, condition: cond));
+            }
+
+            if (!string.Equals(normalizedPreset, "custom", StringComparison.Ordinal))
+            {
+                var preview = NodeCompletionPresets.TryResolveExpression(normalizedPreset, comp.PresetTarget, comp.Condition, out var expr, out _)
+                    ? expr
+                    : "(set addon target)";
+                ImGui.TextDisabled($"Expression: {preview}");
+            }
+
+            var pollMs = comp.PollIntervalMs;
+            ImGui.SetNextItemWidth(150f);
+            if (ImGui.InputInt("Poll Interval (ms)###compPoll", ref pollMs, 20, 100))
+                SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, pollIntervalMs: pollMs));
+
+            var timeoutMs = comp.TimeoutMs;
+            ImGui.SetNextItemWidth(150f);
+            if (ImGui.InputInt("Timeout (ms)###compTo", ref timeoutMs, 500, 2000))
+                SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, timeoutMs: timeoutMs));
+            UiTheme.DrawHelpMarker("0 shares the remaining outer Resilience TimeoutMs.");
+
+            var stableMs = comp.StableForMs;
+            ImGui.SetNextItemWidth(150f);
+            if (ImGui.InputInt("Stable For (ms)###compSt", ref stableMs, 50, 200))
+                SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, stableForMs: stableMs));
+            UiTheme.DrawHelpMarker("Condition must remain continuously true for this many ms (anti-flicker).");
+
+            var onTimeout = NodeCompletionPresets.NormalizeOnTimeout(comp.OnTimeout);
+            ImGui.SetNextItemWidth(220f);
+            if (ImGui.BeginCombo("On Timeout###compOnTo", onTimeout == "continue" ? "Continue with Warning" : "Fault (Retry / OnError)"))
+            {
+                if (ImGui.Selectable("Fault (Retry / OnError)", onTimeout == "fault"))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, onTimeout: "fault"));
+                if (ImGui.Selectable("Continue with Warning", onTimeout == "continue"))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, onTimeout: "continue"));
+                ImGui.EndCombo();
+            }
+
+            if (node.Completion is not null && !comp.Enabled)
+            {
+                ImGui.Spacing();
+                if (ImGui.SmallButton("Reset & Omit From JSON###compClear"))
+                    SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeCompletion(_editingWorkflow!, node.Id, clear: true));
+            }
+        }, FontAwesomeIcon.CheckCircle);
+    }
+
+    private static string FormatCompletionPresetLabel(string preset) => preset switch
+    {
+        "custom" => "Custom Expression",
+        "addonClosed" => "Addon Closed",
+        "addonOpened" => "Addon Opened",
+        "notOccupied" => "Not Occupied",
+        "levesDecreased" => "Leve Allowances Decreased",
+        "acceptedLevesChanged" => "Accepted Leves Changed",
+        "gilChanged" => "Gil Changed",
+        _ => preset
+    };
 
     private void DrawSchemaParameterControl(WorkflowGraph wf, WorkflowNode node, ParameterDefinition p)
     {

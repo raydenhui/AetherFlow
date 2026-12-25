@@ -1,4 +1,6 @@
 import {
+  COMPLETION_PRESETS,
+  DEFAULT_COMPLETION_CONFIG,
   DEFAULT_STUDIO_SETTINGS,
   GraphStore,
   computeBackEdgeIds,
@@ -6,12 +8,14 @@ import {
   computeTidyLayout,
   filterAndSortWorkflows,
   formatRelativeTime,
+  getLowSettleHint,
   inferGhostPorts,
   isEdgePinnedAbove,
   isParameterVisible,
   mergeValidationIssues,
   normalizeSettings,
   parseConfigValue,
+  resolveCompletionPresetExpression,
   slugifyWorkflowId
 } from './graph-store.js';
 import {
@@ -3057,7 +3061,7 @@ async function toggleBreakpoint(nodeId) {
   }
 }
 
-function buildParameterFormControls(container, node, schema, { onAnyChange, showQuickVarChips = true }) {
+function buildParameterFormControls(container, node, schema, { onAnyChange, showQuickVarChips = true, onRefreshForm = null, onOpenCompletion = null }) {
   const wfVars = Object.keys((store.workflow && store.workflow.variables) || {});
   const isGhost = !schema;
 
@@ -3117,6 +3121,33 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
   secHead.className = 'section-label';
   secHead.textContent = 'Node Parameters';
   paramSec.appendChild(secHead);
+
+  const lowSettleHint = getLowSettleHint(node, schema);
+  if (lowSettleHint) {
+    const hintEl = document.createElement('div');
+    hintEl.className = 'low-settle-hint';
+    hintEl.innerHTML = `
+      <div><strong>Low settle delay (${lowSettleHint.currentSettleMs} ms)</strong> without a completion condition may finish before FFXIV UI/server state updates.</div>
+      <div class="low-settle-hint-actions">
+        <button type="button" class="btn btn-xs btn-apply-settle">Apply Recommended Settle (${lowSettleHint.recommendedSettleMs} ms)</button>
+        <button type="button" class="btn btn-xs btn-add-comp">Add Completion Condition</button>
+      </div>
+    `;
+    hintEl.querySelector('.btn-apply-settle').addEventListener('click', () => {
+      store.updateNode(node.id, { config: { settleMs: lowSettleHint.recommendedSettleMs } });
+      onAnyChange();
+      if (onRefreshForm) onRefreshForm();
+      showToast(`Updated settleMs to ${lowSettleHint.recommendedSettleMs} ms`);
+    });
+    hintEl.querySelector('.btn-add-comp').addEventListener('click', () => {
+      store.updateNode(node.id, { completion: lowSettleHint.recommendedCompletion });
+      onAnyChange();
+      if (onOpenCompletion) onOpenCompletion();
+      else if (onRefreshForm) onRefreshForm();
+      showToast('Added recommended completion condition');
+    });
+    paramSec.appendChild(hintEl);
+  }
 
   const paramGroups = [];
   const syncParamVisibility = () => {
@@ -3251,6 +3282,191 @@ function buildResilienceForm(container, node, { onAnyChange }) {
   container.appendChild(sec);
 }
 
+function buildCompletionForm(container, node, schema, { onAnyChange, onRefresh = null }) {
+  if (!(schema && schema.supportsCompletionCondition === true) && !node.completion) return;
+
+  const comp = { ...DEFAULT_COMPLETION_CONFIG, ...(node.completion || {}) };
+  const details = document.createElement('details');
+  details.className = 'form-section completion-details';
+  details.open = Boolean(comp.enabled);
+
+  const presetOptions = COMPLETION_PRESETS
+    .map((p) => `<option value="${escapeHtml(p.id)}" ${comp.preset === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`)
+    .join('');
+
+  details.innerHTML = `
+    <summary class="completion-summary">
+      <span class="completion-summary-left"><span>Wait for Completion</span></span>
+      <span class="completion-badge ${comp.enabled ? 'is-on' : ''}">${comp.enabled ? 'ON' : 'OFF'}</span>
+    </summary>
+    <div class="completion-body">
+      <label class="switch-row">
+        <span class="field-label">Enable Post-Action Wait</span>
+        <span class="switch"><input type="checkbox" class="c-enabled" ${comp.enabled ? 'checked' : ''} /><span class="switch-track"></span></span>
+      </label>
+      <div class="field-group">
+        <label class="field-label">Preset</label>
+        <select class="select c-preset">${presetOptions}</select>
+      </div>
+      <div class="field-group c-target-group">
+        <div class="field-label-row"><label class="field-label">Addon Name</label></div>
+        <div class="field-input-row">
+          <input class="input c-target" type="text" value="${escapeHtml(comp.presetTarget || '')}" placeholder="e.g. Request, SelectString, JournalResult" />
+          <button type="button" class="btn btn-xs c-capture-addon" title="Capture open FFXIV addons">Capture</button>
+        </div>
+      </div>
+      <div class="field-group c-cond-group">
+        <label class="field-label">Condition Expression</label>
+        <input class="input is-expression c-cond" type="text" value="${escapeHtml(comp.condition || '')}" placeholder="e.g. leves.allowances < $before.leveAllowances" />
+        <div class="quick-vars">
+          <button type="button" class="quick-var-chip c-before-chip" data-expr="$before.leveAllowances">$before.leveAllowances</button>
+          <button type="button" class="quick-var-chip c-before-chip" data-expr="$before.acceptedLeves">$before.acceptedLeves</button>
+          <button type="button" class="quick-var-chip c-before-chip" data-expr="$before.gil">$before.gil</button>
+          <button type="button" class="quick-var-chip c-before-chip" data-expr="$before.isOccupied">$before.isOccupied</button>
+        </div>
+      </div>
+      <div class="field-group c-preview-group">
+        <label class="field-label">Effective Expression</label>
+        <div class="completion-preview c-preview"></div>
+      </div>
+      <div class="field-group">
+        <div class="resilience-grid">
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Poll (ms)</label><input class="input tabular c-poll" type="number" min="20" max="5000" step="20" value="${escapeHtml(String(comp.pollIntervalMs))}" /></div>
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Timeout (ms)</label><input class="input tabular c-timeout" type="number" min="0" step="500" value="${escapeHtml(String(comp.timeoutMs))}" /></div>
+          <div><label class="field-label" style="display:block;margin-bottom:5px;font-size:11px;">Stable For (ms)</label><input class="input tabular c-stable" type="number" min="0" step="50" value="${escapeHtml(String(comp.stableForMs))}" /></div>
+        </div>
+        <div class="field-help">Timeout <code>0</code> shares the remaining node timeout. Stable For requires the condition to stay true continuously (anti-flicker).</div>
+      </div>
+      <div class="field-group">
+        <label class="field-label">On Timeout</label>
+        <select class="select c-ontimeout">
+          <option value="fault" ${comp.onTimeout !== 'continue' ? 'selected' : ''}>Fault (trigger retries / OnError)</option>
+          <option value="continue" ${comp.onTimeout === 'continue' ? 'selected' : ''}>Continue with warning</option>
+        </select>
+      </div>
+      ${node.completion && !comp.enabled ? '<div><button type="button" class="btn btn-xs c-clear">Reset &amp; Omit From JSON</button></div>' : ''}
+    </div>
+  `;
+
+  const badgeEl = details.querySelector('.completion-badge');
+  const enabledInp = details.querySelector('.c-enabled');
+  const presetSel = details.querySelector('.c-preset');
+  const targetGroup = details.querySelector('.c-target-group');
+  const targetInp = details.querySelector('.c-target');
+  const condGroup = details.querySelector('.c-cond-group');
+  const condInp = details.querySelector('.c-cond');
+  const previewGroup = details.querySelector('.c-preview-group');
+  const previewEl = details.querySelector('.c-preview');
+  const pollInp = details.querySelector('.c-poll');
+  const timeoutInp = details.querySelector('.c-timeout');
+  const stableInp = details.querySelector('.c-stable');
+  const onTimeoutSel = details.querySelector('.c-ontimeout');
+  const clearBtn = details.querySelector('.c-clear');
+
+  const syncCompletionUi = () => {
+    const latest = store.getNode(node.id);
+    const cur = { ...DEFAULT_COMPLETION_CONFIG, ...((latest && latest.completion) || {}) };
+    const presetDef = COMPLETION_PRESETS.find((p) => p.id === cur.preset) || COMPLETION_PRESETS[0];
+    const isCustom = presetDef.id === 'custom';
+    targetGroup.classList.toggle('hidden', !presetDef.needsTarget);
+    condGroup.classList.toggle('hidden', !isCustom);
+    previewGroup.classList.toggle('hidden', isCustom);
+    previewEl.textContent = resolveCompletionPresetExpression(cur);
+    badgeEl.textContent = cur.enabled ? 'ON' : 'OFF';
+    badgeEl.classList.toggle('is-on', Boolean(cur.enabled));
+  };
+
+  enabledInp.addEventListener('change', (e) => {
+    store.updateNode(node.id, { completion: { enabled: e.target.checked } });
+    syncCompletionUi();
+    onAnyChange();
+    if (!e.target.checked && onRefresh) onRefresh();
+  });
+
+  presetSel.addEventListener('change', (e) => {
+    const nextPreset = e.target.value;
+    const presetDef = COMPLETION_PRESETS.find((p) => p.id === nextPreset);
+    const patch = { preset: nextPreset };
+    const latest = store.getNode(node.id);
+    const curStable = (latest && latest.completion && latest.completion.stableForMs) || 0;
+    if (presetDef && presetDef.suggestedStableForMs > 0 && curStable === 0) {
+      patch.stableForMs = presetDef.suggestedStableForMs;
+      stableInp.value = String(presetDef.suggestedStableForMs);
+    }
+    store.updateNode(node.id, { completion: patch });
+    syncCompletionUi();
+    onAnyChange();
+  });
+
+  targetInp.addEventListener('input', (e) => {
+    store.updateNode(node.id, { completion: { presetTarget: e.target.value } });
+    syncCompletionUi();
+    onAnyChange();
+  });
+  targetInp.addEventListener('focus', () => { state.activeInputEl = { input: targetInp, fieldType: 'string' }; });
+
+  condInp.addEventListener('input', (e) => {
+    store.updateNode(node.id, { completion: { condition: e.target.value } });
+    onAnyChange();
+  });
+  condInp.addEventListener('focus', () => { state.activeInputEl = { input: condInp, fieldType: 'expression' }; });
+
+  details.querySelectorAll('.c-before-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const tokenText = chip.dataset.expr || '';
+      const s = condInp.selectionStart ?? condInp.value.length;
+      const ePos = condInp.selectionEnd ?? condInp.value.length;
+      condInp.value = condInp.value.slice(0, s) + tokenText + condInp.value.slice(ePos);
+      condInp.dispatchEvent(new Event('input'));
+      condInp.focus();
+    });
+  });
+
+  details.querySelector('.c-capture-addon').addEventListener('click', async () => {
+    try {
+      const addons = await rpc('capture.openAddons');
+      const first = Array.isArray(addons) && addons.length > 0 ? String(addons[0]) : '';
+      if (!first) {
+        showToast('No tracked addons open in FFXIV');
+        return;
+      }
+      targetInp.value = first;
+      targetInp.dispatchEvent(new Event('input'));
+      showToast(`Captured addon: ${first}`);
+    } catch (err) {
+      showToast(`Capture failed: ${err.message}`);
+    }
+  });
+
+  pollInp.addEventListener('input', (e) => {
+    store.updateNode(node.id, { completion: { pollIntervalMs: Math.min(5000, Math.max(20, parseInt(e.target.value, 10) || 100)) } });
+    onAnyChange();
+  });
+  timeoutInp.addEventListener('input', (e) => {
+    store.updateNode(node.id, { completion: { timeoutMs: Math.max(0, parseInt(e.target.value, 10) || 0) } });
+    onAnyChange();
+  });
+  stableInp.addEventListener('input', (e) => {
+    store.updateNode(node.id, { completion: { stableForMs: Math.max(0, parseInt(e.target.value, 10) || 0) } });
+    onAnyChange();
+  });
+  onTimeoutSel.addEventListener('change', (e) => {
+    store.updateNode(node.id, { completion: { onTimeout: e.target.value } });
+    onAnyChange();
+  });
+
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      store.updateNode(node.id, { completion: null });
+      onAnyChange();
+      if (onRefresh) onRefresh();
+    });
+  }
+
+  syncCompletionUi();
+  container.appendChild(details);
+}
+
 function renderInspector() {
   const node = store.getNode(state.selectedNodeId);
   if (!node) { els.inspectorDrawer.classList.add('closed'); return; }
@@ -3273,7 +3489,12 @@ function renderInspector() {
   };
 
   if (state.inspectorTab === 'params') {
-    buildParameterFormControls(els.inspBody, node, schema, { onAnyChange, showQuickVarChips: true });
+    buildParameterFormControls(els.inspBody, node, schema, {
+      onAnyChange,
+      showQuickVarChips: true,
+      onRefreshForm: () => renderInspector(),
+      onOpenCompletion: () => { state.inspectorTab = 'resilience'; renderInspector(); }
+    });
     if (state.focusParamKey) {
       const target = els.inspBody.querySelector(`.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] input, .field-group[data-param-key="${cssEscape(state.focusParamKey)}"] select`);
       if (target) {
@@ -3284,6 +3505,7 @@ function renderInspector() {
     }
   } else if (state.inspectorTab === 'resilience') {
     buildResilienceForm(els.inspBody, node, { onAnyChange });
+    buildCompletionForm(els.inspBody, node, schema, { onAnyChange, onRefresh: () => renderInspector() });
   } else {
     const pin = getEffectivePin(node.id);
     const sec = document.createElement('div');
@@ -3335,13 +3557,13 @@ function openStudioModal(nodeId) {
   els.studioContextList.appendChild(fnSection);
   const gs = state.game || {};
   for (const h of [
-    { expr: 'leveAllowances()', meta: `Leve Allowances -> ${gs.leveAllowances ?? 'live'}` },
-    { expr: 'itemCount(36116, true)', meta: 'Inventory count for Item ID' },
-    { expr: '!isOccupied()', meta: `Character free -> ${gs.isOccupied !== undefined ? !gs.isOccupied : 'live'}` },
-    { expr: '!isInCombat()', meta: `Out of combat -> ${gs.isInCombat !== undefined ? !gs.isInCombat : 'live'}` },
-    { expr: 'addonVisible("Request")', meta: 'Check if UI addon is open' },
-    { expr: 'territoryId()', meta: `Current zone ID -> ${gs.territoryType ?? 'live'}` },
-    { expr: 'gil()', meta: `Current Gil -> ${gs.gil !== undefined ? Number(gs.gil).toLocaleString() : 'live'}` }
+    { expr: 'leves.allowances', meta: `Leve Allowances -> ${gs.leveAllowances ?? 'live'}` },
+    { expr: 'inventory.count(36116, true)', meta: 'Inventory count for Item ID' },
+    { expr: '!character.isOccupied', meta: `Character free -> ${gs.isOccupied !== undefined ? !gs.isOccupied : 'live'}` },
+    { expr: '!character.isInCombat', meta: `Out of combat -> ${gs.isInCombat !== undefined ? !gs.isInCombat : 'live'}` },
+    { expr: 'ui.addonVisible("Request")', meta: 'Check if UI addon is open' },
+    { expr: 'world.territoryId', meta: `Current zone ID -> ${gs.territoryType ?? 'live'}` },
+    { expr: 'character.gil', meta: `Current Gil -> ${gs.gil !== undefined ? Number(gs.gil).toLocaleString() : 'live'}` }
   ]) {
     const chip = document.createElement('button');
     chip.type = 'button';
@@ -3351,6 +3573,27 @@ function openStudioModal(nodeId) {
     els.studioContextList.appendChild(chip);
   }
 
+  if (schema && schema.supportsCompletionCondition === true) {
+    const beforeSection = document.createElement('div');
+    beforeSection.className = 'cat-heading';
+    beforeSection.textContent = 'Pre-Action Baseline ($before)';
+    els.studioContextList.appendChild(beforeSection);
+    for (const b of [
+      { expr: '$before.leveAllowances', meta: 'Allowances captured before action' },
+      { expr: '$before.acceptedLeves', meta: 'Accepted leves before action' },
+      { expr: '$before.gil', meta: 'Gil balance before action' },
+      { expr: '$before.isOccupied', meta: 'Occupied flag before action' },
+      { expr: '$before.visibleAddons', meta: 'Visible addons list before action' }
+    ]) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'context-chip';
+      chip.innerHTML = `<span class="context-chip-expr">${escapeHtml(b.expr)}</span><span class="context-chip-meta">${escapeHtml(b.meta)}</span>`;
+      chip.addEventListener('click', () => insertIntoActiveInput(b.expr));
+      els.studioContextList.appendChild(chip);
+    }
+  }
+
   els.studioParamsBody.innerHTML = '';
   const onAnyChange = () => {
     const updated = store.getNode(node.id);
@@ -3358,8 +3601,14 @@ function openStudioModal(nodeId) {
     updateNodeCardInPlace(node.id);
     if (state.selectedNodeId === node.id && !isEditableElement(document.activeElement)) renderInspector();
   };
-  buildParameterFormControls(els.studioParamsBody, node, schema, { onAnyChange, showQuickVarChips: false });
+  buildParameterFormControls(els.studioParamsBody, node, schema, {
+    onAnyChange,
+    showQuickVarChips: false,
+    onRefreshForm: () => openStudioModal(node.id),
+    onOpenCompletion: () => openStudioModal(node.id)
+  });
   buildResilienceForm(els.studioParamsBody, node, { onAnyChange });
+  buildCompletionForm(els.studioParamsBody, node, schema, { onAnyChange, onRefresh: () => openStudioModal(node.id) });
   renderStudioOutput(node.id);
   els.studioBackdrop.classList.remove('hidden');
 }

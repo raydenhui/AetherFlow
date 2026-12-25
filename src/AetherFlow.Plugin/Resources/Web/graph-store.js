@@ -64,6 +64,95 @@ export const DEFAULT_STUDIO_SETTINGS = {
   sessionLogPath: ''
 };
 
+export const DEFAULT_COMPLETION_CONFIG = {
+  enabled: false,
+  preset: 'custom',
+  presetTarget: '',
+  condition: '',
+  pollIntervalMs: 100,
+  timeoutMs: 5000,
+  stableForMs: 0,
+  onTimeout: 'fault'
+};
+
+export const COMPLETION_PRESETS = [
+  { id: 'custom', label: 'Custom Expression', needsTarget: false, suggestedStableForMs: 0, description: 'Evaluate any boolean expression using live state and $before.' },
+  { id: 'addonClosed', label: 'Addon Closed', needsTarget: true, suggestedStableForMs: 0, description: 'Wait until the target UI addon closes.' },
+  { id: 'addonOpened', label: 'Addon Opened', needsTarget: true, suggestedStableForMs: 0, description: 'Wait until the target UI addon opens.' },
+  { id: 'notOccupied', label: 'Not Occupied', needsTarget: false, suggestedStableForMs: 200, description: 'Wait until character.isOccupied stays false.' },
+  { id: 'levesDecreased', label: 'Leve Allowances Decreased', needsTarget: false, suggestedStableForMs: 0, description: 'Wait until leves.allowances < $before.leveAllowances.' },
+  { id: 'acceptedLevesChanged', label: 'Accepted Leves Changed', needsTarget: false, suggestedStableForMs: 0, description: 'Wait until leves.accepted != $before.acceptedLeves.' },
+  { id: 'gilChanged', label: 'Gil Changed', needsTarget: false, suggestedStableForMs: 0, description: 'Wait until character.gil != $before.gil.' }
+];
+
+export function resolveCompletionPresetExpression(completion) {
+  if (!completion || typeof completion !== 'object') return '';
+  const preset = String(completion.preset || 'custom').trim();
+  const target = String(completion.presetTarget || '').trim();
+  const escapedTarget = target.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  switch (preset) {
+    case 'addonClosed':
+      return target ? `!ui.addonVisible("${escapedTarget}")` : '!ui.addonVisible("<AddonName>")';
+    case 'addonOpened':
+      return target ? `ui.addonVisible("${escapedTarget}")` : 'ui.addonVisible("<AddonName>")';
+    case 'notOccupied':
+      return '!character.isOccupied';
+    case 'levesDecreased':
+      return 'leves.allowances < $before.leveAllowances';
+    case 'acceptedLevesChanged':
+      return 'leves.accepted != $before.acceptedLeves';
+    case 'gilChanged':
+      return 'character.gil != $before.gil';
+    case 'custom':
+    default:
+      return String(completion.condition || '').trim();
+  }
+}
+
+export function getRecommendedCompletionPreset(nodeType) {
+  switch (nodeType) {
+    case 'game.handOverItem':
+      return { enabled: true, preset: 'addonClosed', presetTarget: 'Request' };
+    case 'game.completeTurnIn':
+      return { enabled: true, preset: 'levesDecreased', presetTarget: '' };
+    case 'game.selectYesNo':
+      return { enabled: true, preset: 'addonClosed', presetTarget: 'SelectYesno' };
+    case 'game.selectMenu':
+      return { enabled: true, preset: 'addonClosed', presetTarget: 'SelectString' };
+    case 'game.interactNpc':
+      return { enabled: true, preset: 'addonOpened', presetTarget: 'SelectString' };
+    case 'game.talkAdvance':
+    case 'game.closeAddons':
+      return { enabled: true, preset: 'notOccupied', presetTarget: '', stableForMs: 200 };
+    case 'game.leveAction':
+      return { enabled: true, preset: 'acceptedLevesChanged', presetTarget: '' };
+    default:
+      return { enabled: true, preset: 'notOccupied', presetTarget: '', stableForMs: 200 };
+  }
+}
+
+export function getLowSettleHint(node, schema) {
+  if (!node || typeof node.type !== 'string' || !node.type.startsWith('game.')) return null;
+  if (node.completion && node.completion.enabled) return null;
+  const params = schema && Array.isArray(schema.parameters) ? schema.parameters : [];
+  const settleParam = params.find(p => p && p.key === 'settleMs');
+  if (!settleParam) return null;
+  const recommendedSettleMs = Number.isFinite(Number(settleParam.defaultValue)) ? Math.trunc(Number(settleParam.defaultValue)) : 450;
+  if (recommendedSettleMs < 350) return null;
+  if (!node.config || !Object.prototype.hasOwnProperty.call(node.config, 'settleMs')) return null;
+  const raw = node.config.settleMs;
+  if (typeof raw === 'string' && raw.includes('{{')) return null;
+  const currentSettleMs = typeof raw === 'number'
+    ? raw
+    : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN);
+  if (!Number.isFinite(currentSettleMs) || currentSettleMs >= 350) return null;
+  return {
+    currentSettleMs: Math.trunc(currentSettleMs),
+    recommendedSettleMs,
+    recommendedCompletion: getRecommendedCompletionPreset(node.type)
+  };
+}
+
 function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -1089,6 +1178,9 @@ export class GraphStore {
       if (!node.resilience || typeof node.resilience !== 'object' || Array.isArray(node.resilience)) {
         node.resilience = { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };
       }
+      if (node.completion === null || node.completion === undefined || typeof node.completion !== 'object' || Array.isArray(node.completion)) {
+        delete node.completion;
+      }
     }
 
     this._workflow = cloned;
@@ -1294,6 +1386,34 @@ export class GraphStore {
         ...(node.resilience || { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 }),
         ...deepClone(patch.resilience)
       };
+    }
+
+    if (Object.prototype.hasOwnProperty.call(patch, 'completion')) {
+      if (patch.completion === null || patch.completion === undefined) {
+        delete node.completion;
+      } else if (typeof patch.completion === 'object' && !Array.isArray(patch.completion)) {
+        const merged = {
+          ...DEFAULT_COMPLETION_CONFIG,
+          ...(node.completion && typeof node.completion === 'object' ? node.completion : {}),
+          ...deepClone(patch.completion)
+        };
+        merged.enabled = Boolean(merged.enabled);
+        merged.preset = typeof merged.preset === 'string' && merged.preset.trim() !== '' ? merged.preset.trim() : 'custom';
+        merged.presetTarget = typeof merged.presetTarget === 'string' ? merged.presetTarget : '';
+        merged.condition = typeof merged.condition === 'string' ? merged.condition : '';
+        merged.pollIntervalMs = Number.isFinite(Number(merged.pollIntervalMs))
+          ? Math.min(5000, Math.max(20, Math.trunc(Number(merged.pollIntervalMs))))
+          : 100;
+        merged.timeoutMs = Number.isFinite(Number(merged.timeoutMs))
+          ? Math.max(0, Math.trunc(Number(merged.timeoutMs)))
+          : 5000;
+        merged.stableForMs = Number.isFinite(Number(merged.stableForMs))
+          ? Math.max(0, Math.trunc(Number(merged.stableForMs)))
+          : 0;
+        merged.onTimeout = String(merged.onTimeout || '').toLowerCase() === 'continue' ? 'continue' : 'fault';
+        if (!merged.presetTarget) delete merged.presetTarget;
+        node.completion = merged;
+      }
     }
 
     if (serializeWorkflow(this._workflow) !== before) {

@@ -203,17 +203,17 @@ export const NODE_GUIDE_META = {
       { key: 'dataId', type: 'int', desc: 'NPC BaseId interacted with.' },
       { key: 'expectedAddon', type: 'string', desc: 'Addon waited for (if set).' }
     ],
-    errors: ['INVALID_NPC', 'NPC_INTERACT_FAILED', 'TIMEOUT'],
+    errors: ['INVALID_NPC', 'NPC_INTERACT_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
     exampleConfig: {
       dataId: '{{ vars.npcDataId }}',
       maxDistance: 6.0,
       expectedAddon: 'SelectString',
-      settleMs: 250
+      settleMs: 450
     }
   },
   'game.talkAdvance': {
     shortDesc: 'Advances Talk dialog pages until closed (TextAdvance safe).',
-    tip: 'Keep skipIfClosed enabled when using TextAdvance.',
+    tip: 'Keep skipIfClosed enabled when using TextAdvance; pair with Wait for Completion (notOccupied) for back-to-back dialogs.',
     portNotes: {
       'exec.in': 'Clicks through open Talk pages.',
       'exec.out': 'Fires once Talk is closed.',
@@ -222,8 +222,8 @@ export const NODE_GUIDE_META = {
     outputs: [
       { key: 'advances', type: 'int', desc: 'Number of Talk clicks performed.' }
     ],
-    errors: ['TALK_NOT_OPEN', 'TIMEOUT'],
-    exampleConfig: { skipIfClosed: true, settleMs: 250 }
+    errors: ['TALK_NOT_OPEN', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { skipIfClosed: true, settleMs: 400 }
   },
   'game.selectMenu': {
     shortDesc: 'Auto-detects SelectString / SelectIconString and clicks a match.',
@@ -238,17 +238,17 @@ export const NODE_GUIDE_META = {
       { key: 'matchedText', type: 'string', desc: 'Clicked option label text.' },
       { key: 'matchedIndex', type: 'int', desc: '0-based clicked index.' }
     ],
-    errors: ['MENU_SELECT_FAILED', 'TIMEOUT'],
+    errors: ['MENU_SELECT_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
     exampleConfig: {
       addonName: 'auto',
       textPattern: 'Tradecraft Leves',
       fallbackIndex: -1,
-      settleMs: 280
+      settleMs: 450
     }
   },
   'game.selectYesNo': {
     shortDesc: 'Clicks Yes or No on SelectYesno (YesAlready safe).',
-    tip: 'Set promptContains to guard against confirming the wrong popup.',
+    tip: 'Set promptContains to guard against confirming the wrong popup, or waitForOpenMs to avoid open races.',
     portNotes: {
       'exec.in': 'Confirms or cancels SelectYesno.',
       'exec.out': 'Fires after clicking and settling.',
@@ -257,8 +257,8 @@ export const NODE_GUIDE_META = {
     outputs: [
       { key: 'accepted', type: 'bool', desc: 'True if Yes was clicked, false for No.' }
     ],
-    errors: ['YESNO_FAILED', 'TIMEOUT'],
-    exampleConfig: { accept: true, promptContains: '', skipIfClosed: true, settleMs: 280 }
+    errors: ['YESNO_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { accept: true, promptContains: '', skipIfClosed: true, waitForOpenMs: 0, settleMs: 450 }
   },
   'game.closeAddons': {
     shortDesc: 'Closes all open NPC/UI windows (including nested parent menus).',
@@ -272,12 +272,12 @@ export const NODE_GUIDE_META = {
       { key: 'passes', type: 'int', desc: 'Number of close passes performed.' },
       { key: 'mode', type: 'string', desc: 'Executed close mode (all or specific).' }
     ],
-    errors: ['EXPRESSION_ERROR', 'TIMEOUT'],
-    exampleConfig: { mode: 'all', closeNested: true, settleMs: 450 }
+    errors: ['EXPRESSION_ERROR', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { mode: 'all', closeNested: true, settleMs: 550 }
   },
   'game.leveAction': {
     shortDesc: 'Waits for GuildLeve and accepts a levequest by ID or title.',
-    tip: 'Follow Accept Leve with Close Windows (mode="all") to exit GuildLeve and SelectString.',
+    tip: 'Follow Accept Leve with Close Windows (mode="all") or Wait for Completion (acceptedLevesChanged).',
     portNotes: {
       'exec.in': 'Waits for GuildLeve and accepts the matching leve.',
       'exec.out': 'Fires after accepting and settling.',
@@ -287,12 +287,12 @@ export const NODE_GUIDE_META = {
       { key: 'mode', type: 'string', desc: 'Executed mode (accept).' },
       { key: 'leveId', type: 'int', desc: 'Leve ID passed to the action.' }
     ],
-    errors: ['LEVE_ACTION_FAILED', 'TIMEOUT'],
-    exampleConfig: { leveId: 1647, titleContains: '', settleMs: 300 }
+    errors: ['LEVE_ACTION_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { leveId: 1647, titleContains: '', settleMs: 550 }
   },
   'game.handOverItem': {
     shortDesc: 'Submits HQ/NQ items into the Request turn-in addon.',
-    tip: 'Verify itemCount(vars.itemId, true) in a preceding While/If check.',
+    tip: 'Verify inventory.count(vars.itemId, true) in a preceding While/If check.',
     portNotes: {
       'exec.in': 'Waits for Request and submits matching items.',
       'exec.out': 'Fires after Hand Over succeeds and settles.',
@@ -302,12 +302,12 @@ export const NODE_GUIDE_META = {
       { key: 'itemId', type: 'int', desc: 'Item ID handed over.' },
       { key: 'quantity', type: 'int', desc: 'Quantity handed over.' }
     ],
-    errors: ['HANDOVER_FAILED', 'TIMEOUT'],
-    exampleConfig: { itemId: '{{ vars.itemId }}', hqOnly: true, quantity: 3, settleMs: 320 }
+    errors: ['HANDOVER_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { itemId: '{{ vars.itemId }}', hqOnly: true, quantity: 3, settleMs: 600 }
   },
   'game.completeTurnIn': {
     shortDesc: 'Waits for JournalResult or JournalAccept and clicks Complete/Accept.',
-    tip: 'Place right after Hand Over Item with default action="complete" to finish turn-ins.',
+    tip: 'Pair with Wait for Completion (levesDecreased) so the next loop iteration sees updated allowances.',
     portNotes: {
       'exec.in': 'Waits for JournalResult / JournalAccept and clicks the action.',
       'exec.out': 'Fires after clicking and settling.',
@@ -317,8 +317,8 @@ export const NODE_GUIDE_META = {
       { key: 'action', type: 'string', desc: 'Executed button action (complete, accept, or decline).' },
       { key: 'addon', type: 'string', desc: 'Addon interacted with (JournalResult or JournalAccept).' }
     ],
-    errors: ['JOURNAL_ACTION_FAILED', 'TIMEOUT'],
-    exampleConfig: { action: 'complete', settleMs: 300 }
+    errors: ['JOURNAL_ACTION_FAILED', 'COMPLETION_TIMEOUT', 'TIMEOUT'],
+    exampleConfig: { action: 'complete', settleMs: 600 }
   }
 };
 
