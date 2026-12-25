@@ -60,7 +60,12 @@ public sealed class WebUiContractTests
             "btn-sel-delete",
             "canvas-tool-tabs",
             "btn-tool-select",
-            "btn-tool-pan"
+            "btn-tool-pan",
+            "btn-edge-bend",
+            "quick-node-picker",
+            "quick-picker-title",
+            "quick-picker-search",
+            "quick-picker-list"
         ];
 
         foreach (var id in requiredIds)
@@ -238,6 +243,55 @@ public sealed class WebUiContractTests
     }
 
     [Fact]
+    public void WebStudio_SupportsInlineWireInsertPillAndQuickNodePicker()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var catalogJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "node-catalog.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        foreach (var symbol in new[]
+        {
+            "export function getInlineInsertPorts(",
+            "export function isInlineInsertableSchema(",
+            "export function computeInsertNodePlacement("
+        })
+        {
+            Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("inlineInsertOnly", catalogJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "edge-action-pill",
+            "edge-pill-bridge",
+            "edge-insert-g",
+            "openQuickNodePicker(",
+            "openWireInsertPicker(",
+            "pendingEdgeHitDrag",
+            "toggleEdgeBendEdit(",
+            "insertSchemaOnEdgeWithNudge("
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        foreach (var selector in new[]
+        {
+            ".edge-action-pill",
+            ".edge-pill-bridge",
+            ".edge-insert-g",
+            ".edge-bend-diamond",
+            ".quick-picker",
+            ".quick-picker-row.is-active"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void WebEditorDoc_ExistsAndDocumentsPhilosophyAndArchitecture()
     {
         var docPath = RepoPaths.PathFromRoot("docs", "web-editor.md");
@@ -251,6 +305,8 @@ public sealed class WebUiContractTests
         Assert.Contains("computeTidyLayout", md, StringComparison.Ordinal);
         Assert.Contains("selection-bar", md, StringComparison.Ordinal);
         Assert.Contains("canvasWheelMode", md, StringComparison.Ordinal);
+        Assert.Contains("quick-node-picker", md, StringComparison.Ordinal);
+        Assert.Contains("computeInsertNodePlacement", md, StringComparison.Ordinal);
     }
 
     [Fact]
