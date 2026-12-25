@@ -11,6 +11,7 @@ import {
   computeSelectionBounds,
   computeTidyLayout,
   computeTidySelectionLayout,
+  computeToggleMuteTarget,
   escapeRegexPattern,
   filterAndSortExecutions,
   filterAndSortWorkflows,
@@ -261,12 +262,14 @@ const els = {
   wfMenu: $('wf-menu'),
   btnSave: $('btn-save'),
   btnRun: $('btn-run'),
+  btnDryRun: $('btn-dry-run'),
   btnPause: $('btn-pause'),
   btnPauseLabel: $('btn-pause-label'),
   btnStep: $('btn-step'),
   btnStop: $('btn-stop'),
   runStatusPill: $('run-status-pill'),
   runStatusText: $('run-status-text'),
+  runDryPill: $('run-dry-pill'),
   wsPill: $('ws-pill'),
   wsPillText: $('ws-pill-text'),
   valChip: $('val-chip'),
@@ -321,6 +324,7 @@ const els = {
   selAlignMenu: $('sel-align-menu'),
   btnSelTidy: $('btn-sel-tidy'),
   btnSelDisconnect: $('btn-sel-disconnect'),
+  btnSelMute: $('btn-sel-mute'),
   btnSelDelete: $('btn-sel-delete'),
 
   inspectorDrawer: $('inspector-drawer'),
@@ -3150,9 +3154,22 @@ function updateNodeCardInPlace(nodeId) {
   const title = node.label || (schema ? schema.displayName : node.type);
   const titleEl = card.querySelector('.node-title');
   if (titleEl) { titleEl.textContent = title; titleEl.title = title; }
+  card.classList.toggle('is-muted', Boolean(node.disabled));
 
   const metaRight = card.querySelector('.node-meta-right');
   if (metaRight) {
+    let mutedEl = metaRight.querySelector('.node-muted-pill');
+    const isMuted = Boolean(node.disabled);
+    if (isMuted && !mutedEl) {
+      mutedEl = document.createElement('span');
+      mutedEl.className = 'node-muted-pill';
+      mutedEl.title = 'Muted (bypassed during execution)';
+      mutedEl.textContent = 'MUTED';
+      metaRight.prepend(mutedEl);
+    } else if (!isMuted && mutedEl) {
+      mutedEl.remove();
+    }
+
     let bpEl = metaRight.querySelector('.bp-indicator');
     const hasBp = state.breakpoints.has(node.id);
     if (hasBp && !bpEl) {
@@ -3250,6 +3267,7 @@ function renderCanvas() {
     card.dataset.nodeId = node.id;
     if (node.type === 'core.start') card.classList.add('is-start-card');
     if (isGhost) card.classList.add('ghost-card');
+    if (node.disabled) card.classList.add('is-muted');
     if (isInlineEditing) card.classList.add('is-inline-editing');
     if (state.selectedNodeIds.has(node.id)) card.classList.add('selected');
     if (pin && pin.status) card.classList.add(`state-${pin.status}`);
@@ -3265,7 +3283,9 @@ function renderCanvas() {
     let badgeHtml = '';
     if (pin && pin.status) {
       const txt = pin.status === 'running' ? 'Running'
-        : (pin.status === 'paused' ? 'Paused' : (pin.status === 'faulted' ? 'Faulted' : `${Math.round(pin.elapsedMs || 0)}ms`));
+        : (pin.status === 'paused' ? 'Paused'
+          : (pin.status === 'faulted' ? 'Faulted'
+            : (pin.status === 'skipped' ? 'Skipped' : `${Math.round(pin.elapsedMs || 0)}ms`)));
       badgeHtml = `<span class="node-run-badge ${escapeHtml(pin.status)}">${escapeHtml(txt)}</span>`;
     }
 
@@ -3276,6 +3296,7 @@ function renderCanvas() {
           <span class="node-cat-pill" style="color:${escapeHtml(accent)};background:${hexToRgba(accent, 0.14)};border-color:${hexToRgba(accent, 0.34)};">${escapeHtml(catText)}</span>
           <div class="node-meta-right">
             ${state.breakpoints.has(node.id) ? '<span class="bp-indicator" title="Breakpoint enabled">BP</span>' : ''}
+            ${node.disabled ? '<span class="node-muted-pill" title="Muted (bypassed during execution)">MUTED</span>' : ''}
             ${badgeHtml}
           </div>
         </div>
@@ -3837,10 +3858,15 @@ function renderSelectionBar() {
     return n && n.type !== 'core.start';
   });
   const hasIncidentEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) || state.selectedNodeIds.has(e.toNode));
+  const muteTarget = computeToggleMuteTarget(wf, state.selectedNodeIds);
   els.btnSelCopy.disabled = !hasNonStart;
   els.btnSelDup.disabled = !hasNonStart;
   els.btnSelDelete.disabled = !hasNonStart;
   els.btnSelDisconnect.disabled = !hasIncidentEdges;
+  if (els.btnSelMute) {
+    els.btnSelMute.disabled = muteTarget.eligibleIds.length === 0;
+    els.btnSelMute.textContent = muteTarget.nextDisabled ? 'Mute' : 'Unmute';
+  }
 
   els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
     const mode = btn.dataset.alignMode;
@@ -4556,11 +4582,13 @@ function openMultiSelectionContextMenu(clientX, clientY) {
   });
   const hasExternalEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) !== state.selectedNodeIds.has(e.toNode));
   const hasAnyEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) || state.selectedNodeIds.has(e.toNode));
+  const muteTarget = computeToggleMuteTarget(wf, state.selectedNodeIds);
 
   showContextMenuAt(clientX, clientY, (menu) => {
     addCtxHeader(menu, `${count} Nodes Selected`);
     addCtxItem(menu, `Copy ${count} Nodes`, () => copySelectedNodes(), { shortcut: 'Ctrl+C', disabled: !hasNonStart });
     addCtxItem(menu, `Duplicate ${count} Nodes`, () => duplicateSelectedNodes(), { shortcut: 'Ctrl+D', disabled: !hasNonStart });
+    addCtxItem(menu, `${muteTarget.nextDisabled ? 'Mute' : 'Unmute'} ${muteTarget.eligibleIds.length} Node${muteTarget.eligibleIds.length === 1 ? '' : 's'}`, () => toggleMuteSelectedNodes(state.selectedNodeIds), { shortcut: 'D', disabled: muteTarget.eligibleIds.length === 0 });
 
     addCtxSep(menu);
     addCtxItem(menu, 'Align Left', () => alignSelectedNodes('left'));
@@ -4603,6 +4631,9 @@ function openNodeContextMenu(clientX, clientY, nodeId) {
 
     addCtxSep(menu);
     addCtxItem(menu, 'Test This Node', () => testSingleNode(node));
+    addCtxItem(menu, 'Run From Here', () => startRun({ startFromNodeId: nodeId }));
+    addCtxItem(menu, 'Dry Run From Here', () => startRun({ dryRun: true, startFromNodeId: nodeId }));
+    addCtxItem(menu, node.disabled ? 'Unmute Node' : 'Mute Node', () => toggleMuteSelectedNodes([nodeId], !node.disabled), { shortcut: 'D', checked: Boolean(node.disabled), disabled: isStart });
     addCtxItem(menu, 'Breakpoint', () => toggleBreakpoint(nodeId), { checked: state.breakpoints.has(nodeId) });
 
     addCtxSep(menu);
@@ -4796,6 +4827,7 @@ async function toggleBreakpoint(nodeId) {
 function buildParameterFormControls(container, node, schema, { onAnyChange, showQuickVarChips = true, onRefreshForm = null, onOpenCompletion = null }) {
   const wfVars = Object.keys((store.workflow && store.workflow.variables) || {});
   const isGhost = !schema;
+  const isStart = node.type === 'core.start';
 
   const metaSec = document.createElement('div');
   metaSec.className = 'form-section';
@@ -4804,10 +4836,23 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       <div class="field-label-row"><label class="field-label">Node Title</label><span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(node.type)}</span></div>
       <input class="input f-node-label" value="${escapeHtml(node.label || '')}" placeholder="${escapeHtml(schema ? schema.displayName : node.type)}" />
       <label class="switch-row" style="margin-top:4px;"><span>Pause on Breakpoint</span><span class="switch"><input type="checkbox" class="f-node-bp" ${state.breakpoints.has(node.id) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      ${isStart ? '' : `<label class="switch-row" style="margin-top:2px;"><span>Disable (Bypass) <span class="kbd-hint">D</span></span><span class="switch"><input type="checkbox" class="f-node-disabled" ${node.disabled ? 'checked' : ''} /><span class="switch-track"></span></span></label>`}
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <button type="button" class="btn btn-ghost btn-xs f-run-from-here" title="Start live execution from this node using cached outputs">Run From Here</button>
+        <button type="button" class="btn btn-dry-run btn-xs f-dry-run-from-here" title="Simulate execution from this node without clicking live UI">Dry Run Here</button>
+      </div>
     </div>
   `;
   metaSec.querySelector('.f-node-label').addEventListener('input', (e) => { store.updateNode(node.id, { label: e.target.value }); onAnyChange(); });
   metaSec.querySelector('.f-node-bp').addEventListener('change', () => { toggleBreakpoint(node.id); });
+  const disabledCb = metaSec.querySelector('.f-node-disabled');
+  if (disabledCb) {
+    disabledCb.addEventListener('change', (e) => {
+      toggleMuteSelectedNodes([node.id], e.target.checked);
+    });
+  }
+  metaSec.querySelector('.f-run-from-here').addEventListener('click', () => startRun({ startFromNodeId: node.id }));
+  metaSec.querySelector('.f-dry-run-from-here').addEventListener('click', () => startRun({ dryRun: true, startFromNodeId: node.id }));
   container.appendChild(metaSec);
 
   if (isGhost) {
@@ -5685,10 +5730,13 @@ async function toggleThemeAndSync() {
 function applyRunStateIncremental() {
   const st = String((state.run && state.run.status) || 'idle').toLowerCase();
   const steps = (state.run && state.run.stepsExecuted) || 0;
+  const isDryRun = Boolean(state.run && state.run.isDryRun);
 
   els.runStatusText.textContent = st.toUpperCase();
   els.runStatusPill.className = `run-status-pill is-${st}`;
+  if (els.runDryPill) els.runDryPill.classList.toggle('hidden', !isDryRun);
   els.btnRun.disabled = st === 'running';
+  if (els.btnDryRun) els.btnDryRun.disabled = st === 'running';
   els.btnPause.disabled = st !== 'running' && st !== 'paused';
   els.btnPauseLabel.textContent = st === 'paused' ? 'Resume' : 'Pause';
   els.btnStop.disabled = st !== 'running' && st !== 'paused';
@@ -5702,7 +5750,7 @@ function applyRunStateIncremental() {
   for (const node of wf.nodes) {
     const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
     if (!card) continue;
-    card.classList.remove('state-running', 'state-completed', 'state-faulted', 'state-paused');
+    card.classList.remove('state-running', 'state-completed', 'state-faulted', 'state-paused', 'state-skipped');
     const pin = getEffectivePin(node.id);
     if (pin && pin.status) card.classList.add(`state-${pin.status}`);
 
@@ -5723,7 +5771,9 @@ function applyRunStateIncremental() {
       let badge = metaRight.querySelector('.node-run-badge');
       if (pin && pin.status) {
         const txt = pin.status === 'running' ? 'Running'
-          : (pin.status === 'paused' ? 'Paused' : (pin.status === 'faulted' ? 'Faulted' : `${Math.round(pin.elapsedMs || 0)}ms`));
+          : (pin.status === 'paused' ? 'Paused'
+            : (pin.status === 'faulted' ? 'Faulted'
+              : (pin.status === 'skipped' ? 'Skipped' : `${Math.round(pin.elapsedMs || 0)}ms`)));
         if (!badge) { badge = document.createElement('span'); metaRight.appendChild(badge); }
         badge.className = `node-run-badge ${pin.status}`;
         badge.textContent = txt;
@@ -5754,12 +5804,72 @@ function applyRunStateIncremental() {
   }
 }
 
-async function startRun(singleStep = false) {
+function buildSeededNodeOutputs() {
+  const wf = store.workflow;
+  if (!wf) return null;
+  const seeded = {};
+  if (state.run && state.run.workflowId === wf.id && state.run.nodePins && typeof state.run.nodePins === 'object') {
+    for (const [nid, pin] of Object.entries(state.run.nodePins)) {
+      if (pin && pin.outputs && typeof pin.outputs === 'object' && Object.keys(pin.outputs).length > 0) {
+        seeded[nid] = pin.outputs;
+      }
+    }
+  }
+  if (state.testPins && typeof state.testPins === 'object') {
+    for (const [nid, pin] of Object.entries(state.testPins)) {
+      if (pin && pin.outputs && typeof pin.outputs === 'object' && Object.keys(pin.outputs).length > 0) {
+        seeded[nid] = pin.outputs;
+      }
+    }
+  }
+  return Object.keys(seeded).length > 0 ? seeded : null;
+}
+
+function toggleMuteSelectedNodes(explicitIds = null, explicitDisabled = null) {
+  const wf = store.workflow;
+  if (!wf) return;
+  const ids = explicitIds !== null ? explicitIds : state.selectedNodeIds;
+  const target = computeToggleMuteTarget(wf, ids);
+  if (target.eligibleIds.length === 0) {
+    showToast('core.start cannot be muted');
+    return;
+  }
+
+  const nextDisabled = explicitDisabled !== null ? Boolean(explicitDisabled) : target.nextDisabled;
+  const res = store.setNodesDisabled(target.eligibleIds, nextDisabled);
+  if (res.updatedIds.length === 0) return;
+
+  for (const id of res.updatedIds) {
+    updateNodeCardInPlace(id);
+  }
+  renderSelectionBar();
+  const singleId = getSingleSelectedNodeId();
+  if (singleId && res.updatedIds.includes(singleId)) {
+    const disabledCb = els.inspBody.querySelector('.f-node-disabled');
+    if (disabledCb && document.activeElement !== disabledCb) {
+      disabledCb.checked = nextDisabled;
+    }
+  }
+  const verb = nextDisabled ? 'Muted' : 'Unmuted';
+  const countLabel = res.updatedIds.length === 1 ? '1 node' : `${res.updatedIds.length} nodes`;
+  showToast(`${verb} ${countLabel}`);
+}
+
+async function startRun(arg = false) {
+  const opts = typeof arg === 'object' && arg !== null
+    ? arg
+    : { singleStep: Boolean(arg) };
+  const singleStep = Boolean(opts.singleStep);
+  const dryRun = Boolean(opts.dryRun);
+  const startFromNodeId = typeof opts.startFromNodeId === 'string' && opts.startFromNodeId.trim() !== ''
+    ? opts.startFromNodeId.trim()
+    : null;
+
   const wf = store.workflow;
   if (!wf) return;
   const st = String((state.run && state.run.status) || 'idle').toLowerCase();
 
-  if (singleStep && (st === 'paused' || st === 'running')) {
+  if (singleStep && !dryRun && !startFromNodeId && (st === 'paused' || st === 'running')) {
     try {
       await rpc('run.step');
     } catch (err) {
@@ -5775,9 +5885,16 @@ async function startRun(singleStep = false) {
     return;
   }
 
+  const seededNodeOutputs = startFromNodeId
+    ? (opts.seededNodeOutputs !== undefined ? opts.seededNodeOutputs : buildSeededNodeOutputs())
+    : null;
+
   try {
     state.testPins = {};
-    await rpc('run.start', { workflow: wf, startPaused: singleStep });
+    const rpcPayload = { workflow: wf, startPaused: singleStep, dryRun };
+    if (startFromNodeId) rpcPayload.startFromNodeId = startFromNodeId;
+    if (seededNodeOutputs) rpcPayload.seededNodeOutputs = seededNodeOutputs;
+    await rpc('run.start', rpcPayload);
   } catch (err) {
     addLocalLog('ERROR', `Failed to start workflow: ${err.message}`);
     showToast(err.message);
@@ -6818,8 +6935,9 @@ $('act-copy-json').addEventListener('click', () => { if (store.workflow) copyTex
 $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });
 
 // Run Controls
-els.btnRun.addEventListener('click', () => startRun(false));
-els.btnStep.addEventListener('click', () => startRun(true));
+els.btnRun.addEventListener('click', () => startRun({ singleStep: false, dryRun: false }));
+if (els.btnDryRun) els.btnDryRun.addEventListener('click', () => startRun({ singleStep: false, dryRun: true }));
+els.btnStep.addEventListener('click', () => startRun({ singleStep: true, dryRun: false }));
 els.btnPause.addEventListener('click', async () => {
   const st = String((state.run && state.run.status) || 'idle').toLowerCase();
   try {
@@ -7025,6 +7143,7 @@ els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
 });
 els.btnSelTidy.addEventListener('click', () => tidySelectedNodes());
 els.btnSelDisconnect.addEventListener('click', () => disconnectSelectedNodes());
+if (els.btnSelMute) els.btnSelMute.addEventListener('click', () => toggleMuteSelectedNodes());
 els.btnSelDelete.addEventListener('click', () => deleteSelectedNodes());
 
 // Dialog
@@ -7586,6 +7705,11 @@ window.addEventListener('keydown', (e) => {
   if (!mod && !e.altKey && !e.shiftKey && keyLower === 'h') {
     e.preventDefault();
     setCanvasTool('pan');
+    return;
+  }
+  if (!mod && !e.altKey && !e.shiftKey && keyLower === 'd' && state.selectedNodeIds.size > 0) {
+    e.preventDefault();
+    toggleMuteSelectedNodes();
     return;
   }
 

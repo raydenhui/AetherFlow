@@ -286,4 +286,20 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("CaptureOpenMenuAsync", src, StringComparison.Ordinal);
         Assert.Contains("CaptureOpenLevesAsync", src, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindow_ExposesNodeMuteRunFromHereAndDryRunControls()
+    {
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        Assert.Contains("WorkflowGraphEditor.SetNodeDisabled", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Disable (Bypass)", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Run From Here###inspRunFromHere", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Dry Run From Here###inspDryRunFromHere", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("[MUTED]", workflowsSrc, StringComparison.Ordinal);
+
+        Assert.Contains("Dry Run###runnerDryRun", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("DRY RUN", panelsSrc, StringComparison.Ordinal);
+    }
 }

@@ -260,6 +260,9 @@
             <svg class="ico-fill" viewBox="0 0 16 16"><path d="M4.2 2.8a.75.75 0 0 1 1.13-.65l8.2 4.85a.75.75 0 0 1 0 1.3l-8.2 4.85A.75.75 0 0 1 4.2 12.5V2.8z"/></svg>
             <span>Run</span>
           </button>
+          <button id="btn-dry-run" class="btn btn-dry-run" type="button" title="Simulate workflow safely without clicking live FFXIV UI">
+            <span>Dry Run</span>
+          </button>
           <button id="btn-pause" class="btn btn-pause" type="button" disabled>
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>
             <span id="btn-pause-label">Pause</span>
@@ -277,6 +280,7 @@
             <span class="status-dot"></span>
             <span id="run-status-text">IDLE</span>
           </span>
+          <span id="run-dry-pill" class="dry-run-pill hidden" title="Safe simulation mode active — zero live FFXIV UI clicks">DRY RUN</span>
         </div>
       </div>
 
@@ -423,7 +427,9 @@
         </div>
         <button id="btn-sel-tidy" class="btn btn-ghost btn-xs" type="button" title="Tidy selected subgraph without disturbing other nodes">Tidy Selection</button>
         <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes">Disconnect</button>
-        <div id="selection-bar-ext-slot" class="sel-bar-ext-slot"></div>
+        <div id="selection-bar-ext-slot" class="sel-bar-ext-slot">
+          <button id="btn-sel-mute" class="btn btn-ghost btn-xs" type="button" title="Mute or unmute selected nodes (D)">Mute</button>
+        </div>
         <div class="dock-divider"></div>
         <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)">Delete</button>
       </div>

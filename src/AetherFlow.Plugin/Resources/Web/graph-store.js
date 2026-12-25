@@ -294,6 +294,24 @@ function defaultMeasureNode(node) {
 /**
  * Convert a free-form workflow name into a valid safe ID matching `^[a-zA-Z0-9_-]{1,64}$`.
  */
+export function computeToggleMuteTarget(workflow, nodeIds) {
+  const nodes = (workflow && Array.isArray(workflow.nodes)) ? workflow.nodes : [];
+  const idSet = toIdSet(nodeIds);
+  const eligibleIds = [];
+  let anyEnabled = false;
+
+  for (const node of nodes) {
+    if (!idSet.has(node.id) || node.type === 'core.start') continue;
+    eligibleIds.push(node.id);
+    if (!node.disabled) anyEnabled = true;
+  }
+
+  return {
+    eligibleIds,
+    nextDisabled: eligibleIds.length > 0 ? anyEnabled : false
+  };
+}
+
 export function slugifyWorkflowId(name, fallbackTimestamp = null) {
   const slug = String(name || '')
     .toLowerCase()
@@ -2365,6 +2383,50 @@ export class GraphStore {
     this._pushUndo(before);
     this._notify();
     return { deletedIds, skippedStart };
+  }
+
+  /**
+   * Mute or unmute multiple non-`core.start` nodes in 1 atomic undo step.
+   * Omits `disabled` when false so saved v1 workflow JSON stays clean.
+   */
+  setNodesDisabled(nodeIds, disabled) {
+    if (!this._workflow) return { updatedIds: [], skippedStart: false, disabled: Boolean(disabled) };
+    const idSet = toIdSet(nodeIds);
+    const nextVal = Boolean(disabled);
+    if (idSet.size === 0) return { updatedIds: [], skippedStart: false, disabled: nextVal };
+
+    let skippedStart = false;
+    const targets = [];
+    for (const node of this._workflow.nodes) {
+      if (!idSet.has(node.id)) continue;
+      if (node.type === 'core.start') {
+        skippedStart = true;
+        continue;
+      }
+      if (Boolean(node.disabled) !== nextVal) {
+        targets.push(node);
+      }
+    }
+
+    if (targets.length === 0) {
+      return { updatedIds: [], skippedStart, disabled: nextVal };
+    }
+
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    const updatedIds = [];
+    for (const node of targets) {
+      if (nextVal) {
+        node.disabled = true;
+      } else {
+        delete node.disabled;
+      }
+      updatedIds.push(node.id);
+    }
+
+    this._pushUndo(before);
+    this._notify();
+    return { updatedIds, skippedStart, disabled: nextVal };
   }
 
   disconnectNode(id) {
