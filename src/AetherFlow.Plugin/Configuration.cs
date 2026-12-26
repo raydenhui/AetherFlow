@@ -52,6 +52,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Web Studio color theme ("dark" or "light").</summary>
     public string StudioTheme { get; set; } = "dark";
 
+    /// <summary>UI display language ("auto", "en", "zh-TW", "zh-CN", or "ja").</summary>
+    public string Language { get; set; } = "auto";
+
     /// <summary>Default wire routing style ("bezier", "step", or "straight").</summary>
     public string DefaultEdgeStyle { get; set; } = "bezier";
 

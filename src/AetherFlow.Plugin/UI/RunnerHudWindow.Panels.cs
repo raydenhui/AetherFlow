@@ -1,4 +1,5 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 
@@ -26,11 +27,11 @@ public sealed partial class RunnerHudWindow
             ImGui.Spacing();
         }
 
-        UiTheme.DrawCard(IconFont, "runnerWorkflowCard", "Active Workflow & Controls", () =>
+        UiTheme.DrawCard(IconFont, "runnerWorkflowCard", T("hud.activeWorkflowControls"), () =>
         {
-            var preview = selected?.Name ?? "(No workflows found)";
+            var preview = selected?.Name ?? T("hud.noWorkflowsFound");
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("Workflow");
+            ImGui.TextUnformatted(T("hud.workflow"));
             ImGui.SameLine();
             ImGui.SetNextItemWidth(Math.Max(220f, ImGui.GetContentRegionAvail().X - 188f));
             if (ImGui.BeginCombo("##runnerWfCombo", preview))
@@ -50,14 +51,14 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Edit###runnerEdit") && selected is not null)
+            if (ImGui.Button($"{T("hud.edit")}###runnerEdit") && selected is not null)
             {
                 OpenWorkflowInEditor(selected);
                 _selectedSection = NavSection.Workflows;
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Refresh###runnerRefresh"))
+            if (ImGui.Button($"{T("common.refresh")}###runnerRefresh"))
                 RequestWorkflowRefresh();
 
             if (selected is not null && _loadedWorkflowId != selected.Id)
@@ -77,10 +78,10 @@ public sealed partial class RunnerHudWindow
             if (!isRunning)
             {
                 ImGui.BeginDisabled(selected is null);
-                if (UiTheme.DrawSuccessButton("Run Workflow###runnerRun") && selected is not null)
+                if (UiTheme.DrawSuccessButton($"{T("run.workflow")}###runnerRun") && selected is not null)
                     TryStartSelectedWorkflow(selected, workflows);
                 ImGui.SameLine();
-                if (UiTheme.DrawAccentButton("Dry Run###runnerDryRun") && selected is not null)
+                if (UiTheme.DrawAccentButton($"{T("run.dryRun")}###runnerDryRun") && selected is not null)
                     TryStartSelectedWorkflow(selected, workflows, dryRun: true);
                 if (ImGui.IsItemHovered())
                     UiTheme.DrawWrappedTooltip("Simulate workflow logic without clicking live FFXIV UI (read-only game state still evaluates).");
@@ -90,32 +91,32 @@ public sealed partial class RunnerHudWindow
             {
                 if (snap.Status == RunStatus.Running)
                 {
-                    if (ImGui.Button("Pause###runnerPause")) _runner.Pause();
+                    if (ImGui.Button($"{T("run.pause")}###runnerPause")) _runner.Pause();
                 }
                 else
                 {
-                    if (UiTheme.DrawSuccessButton("Resume###runnerResume")) _runner.Resume();
+                    if (UiTheme.DrawSuccessButton($"{T("run.resume")}###runnerResume")) _runner.Resume();
                     ImGui.SameLine();
-                    if (UiTheme.DrawAccentButton("Step Over###runnerStep")) _runner.StepOver();
+                    if (UiTheme.DrawAccentButton($"{T("run.stepOver")}###runnerStep")) _runner.StepOver();
                 }
 
                 ImGui.SameLine();
-                if (UiTheme.DrawDangerButton("Emergency Stop###runnerStop"))
+                if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###runnerStop"))
                     _runner.Stop("Stopped from Runner HUD");
             }
 
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextDisabled("Emergency Stop: Ctrl + Shift + Backspace or /af stop");
+            ImGui.TextDisabled($"{T("hud.emergencyStop")}: Ctrl + Shift + Backspace / /af stop");
         }, FontAwesomeIcon.Play);
 
         ImGui.Spacing();
         var trigStatus = _triggerEngine.GetStatusSnapshot();
-        UiTheme.DrawCard(IconFont, "runnerTriggersCard", $"Automatic Triggers ({trigStatus.ArmedWorkflowCount} armed · {trigStatus.ActiveTriggerCount} active)", () =>
+        UiTheme.DrawCard(IconFont, "runnerTriggersCard", $"{T("triggers.title")} ({trigStatus.ArmedWorkflowCount} armed · {trigStatus.ActiveTriggerCount} active)", () =>
         {
             if (trigStatus.Armed)
             {
-                if (UiTheme.DrawDangerButton("Disarm All Triggers###hudDisarmTriggers"))
+                if (UiTheme.DrawDangerButton($"{T("triggers.disarmAll")}###hudDisarmTriggers"))
                 {
                     _triggerEngine.Disarm("Disarmed from Runner HUD");
                     SetFeedback("Disarmed automatic workflow triggers.", isError: false);
@@ -123,7 +124,7 @@ public sealed partial class RunnerHudWindow
             }
             else
             {
-                if (UiTheme.DrawSuccessButton("Arm Triggers###hudArmTriggers"))
+                if (UiTheme.DrawSuccessButton($"{T("triggers.arm")}###hudArmTriggers"))
                 {
                     _triggerEngine.SetArmed(true);
                     SetFeedback("Armed automatic workflow triggers.", isError: false);
@@ -162,7 +163,7 @@ public sealed partial class RunnerHudWindow
             if (exposed.Count > 0)
             {
                 ImGui.Spacing();
-                UiTheme.DrawCard(IconFont, "runnerVarsCard", "Quick-Tweak Parameters", () =>
+                UiTheme.DrawCard(IconFont, "runnerVarsCard", T("hud.quickTweak"), () =>
                 {
                     if (ImGui.BeginTable("###runnerVarsTable", 3,
                             ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp))
@@ -1128,7 +1129,37 @@ public sealed partial class RunnerHudWindow
     {
         var snap = _settingsBridge.GetSettings();
 
-        UiTheme.DrawCard(IconFont, "settingsSafetyCard", "Global Safety Supervisors & Mini-HUD", () =>
+        UiTheme.DrawCard(IconFont, "settingsLangCard", T("hud.languageCard"), () =>
+        {
+            var currentLang = LocalizationCatalog.NormalizeSetting(snap.Language);
+            ImGui.SetNextItemWidth(260f);
+            if (ImGui.BeginCombo($"{T("hud.language")}###setLang", LanguageOptionLabel(currentLang)))
+            {
+                foreach (var langOpt in LocalizationCatalog.ValidLanguageSettings)
+                {
+                    var selected = string.Equals(currentLang, langOpt, StringComparison.Ordinal);
+                    if (ImGui.Selectable($"{LanguageOptionLabel(langOpt)}###langOpt_{langOpt}", selected))
+                        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { Language = langOpt });
+                }
+                ImGui.EndCombo();
+            }
+
+            var resolved = ResolvedLanguage;
+            var isCjk = LocalizationCatalog.IsCjk(resolved);
+            var cjkAvailable = _cjkFont is { Available: true };
+            if (isCjk && !cjkAvailable)
+            {
+                ImGui.TextColored(UiTheme.WarningColor, T("settings.cjkFontUnavailable"));
+            }
+            else
+            {
+                ImGui.TextDisabled(T("settings.cjkFontNote"));
+            }
+        }, FontAwesomeIcon.Language);
+
+        ImGui.Spacing();
+
+        UiTheme.DrawCard(IconFont, "settingsSafetyCard", T("hud.safetyCard"), () =>
         {
             var abortLogout = snap.AbortOnLogout;
             if (ImGui.Checkbox("Abort active workflow on logout", ref abortLogout))
@@ -1190,7 +1221,7 @@ public sealed partial class RunnerHudWindow
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { ShowMiniHudWhenRunning = autoMiniHud });
 
             ImGui.SameLine();
-            if (ImGui.Button(_isMiniHudOpen() ? "Hide Mini-HUD###setMiniToggle" : "Show Mini-HUD###setMiniToggle"))
+            if (ImGui.Button(_isMiniHudOpen() ? $"{T("hud.hideMiniHud")}###setMiniToggle" : $"{T("hud.showMiniHud")}###setMiniToggle"))
                 _toggleMiniHud();
 
             ImGui.Spacing();
@@ -1199,7 +1230,7 @@ public sealed partial class RunnerHudWindow
 
         ImGui.Spacing();
 
-        UiTheme.DrawCard(IconFont, "settingsBridgeCard", "Embedded Loopback Web Bridge", () =>
+        UiTheme.DrawCard(IconFont, "settingsBridgeCard", T("hud.bridgeCard"), () =>
         {
             var port = snap.WebServerPort;
             ImGui.SetNextItemWidth(160f);
@@ -1249,7 +1280,7 @@ public sealed partial class RunnerHudWindow
 
         ImGui.Spacing();
 
-        UiTheme.DrawCard(IconFont, "settingsStudioCard", "Execution & Web Studio Preferences (Live-Synced)", () =>
+        UiTheme.DrawCard(IconFont, "settingsStudioCard", T("hud.studioCard"), () =>
         {
             var timeout = snap.DefaultNodeTimeoutMs;
             ImGui.SetNextItemWidth(160f);
@@ -1263,7 +1294,7 @@ public sealed partial class RunnerHudWindow
 
             ImGui.Spacing();
             ImGui.SetNextItemWidth(180f);
-            if (ImGui.BeginCombo("Studio Color Theme", snap.Theme))
+            if (ImGui.BeginCombo($"{T("settings.studioTheme")}###setTheme", snap.Theme))
             {
                 foreach (var t in new[] { "dark", "light" })
                 {
@@ -1274,7 +1305,7 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.SetNextItemWidth(180f);
-            if (ImGui.BeginCombo("Default Wire Style", snap.DefaultEdgeStyle))
+            if (ImGui.BeginCombo($"{T("settings.defaultWireStyle")}###setEdgeStyle", snap.DefaultEdgeStyle))
             {
                 foreach (var st in new[] { "bezier", "step", "straight" })
                 {
@@ -1316,7 +1347,7 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.Spacing();
-            if (ImGui.Button("Reset All Settings to Defaults"))
+            if (ImGui.Button($"{T("hud.resetAllSettings")}###setResetAll"))
             {
                 _settingsBridge.ResetSettings();
                 SetFeedback("Reset plugin and studio settings to defaults.", isError: false);
@@ -1325,7 +1356,7 @@ public sealed partial class RunnerHudWindow
 
         ImGui.Spacing();
 
-        UiTheme.DrawCard(IconFont, "settingsHistoryCard", "Execution History Retention", () =>
+        UiTheme.DrawCard(IconFont, "settingsHistoryCard", T("hud.historyCard"), () =>
         {
             var persist = snap.PersistExecutionHistory;
             if (ImGui.Checkbox("Persist execution history across restarts###setPersistHist", ref persist))

@@ -1,3 +1,5 @@
+using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Localization;
 using AetherFlow.Core.Runtime;
 using Action = System.Action;
 
@@ -9,28 +11,60 @@ namespace AetherFlow.Plugin.UI;
 /// Runs inside FrameGuard, reads only lock-free <see cref="WorkflowRunner.LatestSnapshot"/>,
 /// and performs zero synchronous disk I/O in <see cref="Draw"/>.
 /// </summary>
-public sealed class MiniHudWindow : Window
+public sealed class MiniHudWindow : Window, IDisposable
 {
     private readonly Configuration _config;
     private readonly WorkflowRunner _runner;
+    private readonly IPluginSettingsStore _settings;
+    private readonly IGameGateway _gateway;
     private readonly Action _openFullHud;
+    private readonly IFontHandle? _cjkFont;
 
+    private string _cachedLanguageSetting;
+    private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
     private bool _openedByAutoShow;
     private string? _lastAutoShownRunId;
 
-    public MiniHudWindow(Configuration config, WorkflowRunner runner, Action openFullHud)
+    public MiniHudWindow(
+        Configuration config,
+        WorkflowRunner runner,
+        IPluginSettingsStore settings,
+        IGameGateway gateway,
+        Action openFullHud,
+        IFontHandle? cjkFont = null)
         : base("AetherFlow Mini###AetherFlowMiniHud",
             ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar)
     {
         _config = config;
         _runner = runner;
+        _settings = settings;
+        _gateway = gateway;
         _openFullHud = openFullHud;
+        _cjkFont = cjkFont;
+        _cachedLanguageSetting = LocalizationCatalog.NormalizeSetting(_settings.GetSettings().Language);
+        _settings.SettingsChanged += OnSettingsChanged;
 
         AllowPinning = true;
         AllowClickthrough = false;
         ShowCloseButton = true;
         RespectCloseHotkey = false;
     }
+
+    private void OnSettingsChanged(PluginSettingsSnapshot snap)
+        => Volatile.Write(ref _cachedLanguageSetting, snap.Language);
+
+    private string T(string key) => LocalizationCatalog.Default.T(_frameResolvedLanguage, key);
+
+    private string StatusLabel(RunStatus status) => status switch
+    {
+        RunStatus.Idle => T("run.idle"),
+        RunStatus.Running => T("run.running"),
+        RunStatus.Paused => T("run.paused"),
+        RunStatus.Completed => T("run.completed"),
+        RunStatus.Faulted => T("run.faulted"),
+        RunStatus.Aborted => T("run.aborted"),
+        _ => status.ToString()
+    };
 
     /// <summary>
     /// Manually toggles the Mini-HUD overlay (via Runner HUD sidebar button or /af mini).
@@ -86,6 +120,28 @@ public sealed class MiniHudWindow : Window
 
     public override void Draw()
     {
+        _frameResolvedLanguage = LocalizationCatalog.ResolveLanguage(
+            Volatile.Read(ref _cachedLanguageSetting),
+            _gateway.LatestSnapshot.ClientLanguage);
+
+        if (LocalizationCatalog.IsCjk(_frameResolvedLanguage) && _cjkFont is { Available: true })
+        {
+            using (_cjkFont.Push())
+                DrawBody();
+        }
+        else
+        {
+            DrawBody();
+        }
+    }
+
+    public void Dispose()
+    {
+        _settings.SettingsChanged -= OnSettingsChanged;
+    }
+
+    private void DrawBody()
+    {
         var snap = _runner.LatestSnapshot;
         var statusColor = StatusColor(snap.Status);
         var isActive = snap.Status is RunStatus.Running or RunStatus.Paused;
@@ -99,7 +155,7 @@ public sealed class MiniHudWindow : Window
             ImGui.SameLine(0f, 4f);
 
             var wfLabel = string.IsNullOrWhiteSpace(snap.WorkflowName)
-                ? "Idle"
+                ? T("run.idle")
                 : TruncateLabel(snap.WorkflowName, 22);
             ImGui.TextColored(UiTheme.SectionColor, wfLabel);
 
@@ -107,7 +163,7 @@ public sealed class MiniHudWindow : Window
                 ? TruncateLabel(snap.ActiveNodeLabel, 20)
                 : (!string.IsNullOrWhiteSpace(snap.ActiveNodeId)
                     ? TruncateLabel(snap.ActiveNodeId, 20)
-                    : snap.Status.ToString());
+                    : StatusLabel(snap.Status));
             ImGui.SameLine(0f, 8f);
             ImGui.TextColored(UiTheme.InfoAccentColor, nodeLabel);
 
@@ -126,31 +182,31 @@ public sealed class MiniHudWindow : Window
             // Row 2: compact action controls
             if (snap.Status == RunStatus.Running)
             {
-                if (ImGui.Button("Pause###miniPause"))
+                if (ImGui.Button($"{T("run.pause")}###miniPause"))
                     _runner.Pause("Paused from Mini-HUD");
             }
             else if (snap.Status == RunStatus.Paused)
             {
-                if (UiTheme.DrawSuccessButton("Resume###miniResume"))
+                if (UiTheme.DrawSuccessButton($"{T("run.resume")}###miniResume"))
                     _runner.Resume();
                 ImGui.SameLine();
-                if (UiTheme.DrawAccentButton("Step###miniStep"))
+                if (UiTheme.DrawAccentButton($"{T("run.step")}###miniStep"))
                     _runner.StepOver();
             }
             else
             {
-                UiTheme.DrawStatusPill(statusColor, snap.Status.ToString());
+                UiTheme.DrawStatusPill(statusColor, StatusLabel(snap.Status));
             }
 
             if (isActive)
             {
                 ImGui.SameLine();
-                if (UiTheme.DrawDangerButton("STOP###miniStop"))
+                if (UiTheme.DrawDangerButton($"{T("run.stop")}###miniStop"))
                     _runner.Stop("Stopped from Mini-HUD");
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Full HUD###miniFullHud"))
+            if (ImGui.Button($"{T("hud.fullHud")}###miniFullHud"))
                 _openFullHud();
         }
         finally

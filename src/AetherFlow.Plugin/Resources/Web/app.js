@@ -25,6 +25,7 @@ import {
   formatContractBinding,
   formatDurationMs,
   formatEvalPreview,
+  formatI18n,
   formatLoopProgress,
   formatRelativeTime,
   getConnectableTargets,
@@ -41,6 +42,7 @@ import {
   minimapPointToPan,
   normalizeExtensionListPayload,
   normalizeItemId,
+  normalizeLanguageSetting,
   normalizeSettings,
   normalizeTrigger,
   normalizeVarDirection,
@@ -51,6 +53,7 @@ import {
   slugifyWorkflowId,
   summarizeExtensions,
   togglePinnedItemId,
+  upsertLocalePattern,
   validateTriggerHotkey
 } from './graph-store.js';
 import {
@@ -144,6 +147,11 @@ const state = {
   extensions: [],
   extensionsPacksDirectory: '',
   extensionsReloading: false,
+  i18n: { lang: 'auto', resolvedLang: 'en', strings: {} },
+  i18nSeq: 0,
+  lastClientLanguage: '',
+  bridgeStatusMode: 'connecting',
+  bridgeStatusDetail: '',
 
   run: null,
   triggersStatus: null,
@@ -564,23 +572,96 @@ function defaultPortColor(portId, isLoop = false) {
   return style.getPropertyValue('--edge-default').trim() || '#526285';
 }
 
+function t(key, params = null, fallback = null) {
+  return formatI18n(state.i18n && state.i18n.strings, key, params, fallback);
+}
+
+function applyI18nDom() {
+  const resolved = (state.i18n && state.i18n.resolvedLang) || 'en';
+  document.documentElement.lang = resolved;
+
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.dataset.i18n;
+    if (!key) return;
+    if (el.dataset.i18nDefault === undefined) el.dataset.i18nDefault = el.textContent;
+    el.textContent = t(key, null, el.dataset.i18nDefault);
+  });
+
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.dataset.i18nPlaceholder;
+    if (!key) return;
+    if (el.dataset.i18nPlaceholderDefault === undefined) el.dataset.i18nPlaceholderDefault = el.getAttribute('placeholder') || '';
+    el.setAttribute('placeholder', t(key, null, el.dataset.i18nPlaceholderDefault));
+  });
+
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const key = el.dataset.i18nTitle;
+    if (!key) return;
+    if (el.dataset.i18nTitleDefault === undefined) el.dataset.i18nTitleDefault = el.getAttribute('title') || '';
+    el.setAttribute('title', t(key, null, el.dataset.i18nTitleDefault));
+  });
+
+  applyTheme(state.settings.theme);
+  setBridgeStatus(state.bridgeStatusMode || (state.connected ? 'online' : 'offline'), state.bridgeStatusDetail || '');
+  applyRunStateIncremental();
+  if (state.logs.length === 0 && els.consoleLastMsg) {
+    els.consoleLastMsg.textContent = t('console.hint', null, 'Right-click canvas, nodes, or wires for quick actions.');
+  }
+  if (state.triggersStatus) applyTriggersStatus(state.triggersStatus);
+  if (els.settingsBackdrop && !els.settingsBackdrop.classList.contains('hidden')) {
+    renderSettingsModal();
+  }
+  if (state.activeView === 'editor' && getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) {
+    renderInspector();
+  }
+}
+
+function applyI18nBundle(bundle) {
+  if (!bundle || typeof bundle !== 'object') return;
+  state.i18n = {
+    lang: normalizeLanguageSetting(bundle.lang),
+    resolvedLang: typeof bundle.resolvedLang === 'string' && bundle.resolvedLang ? bundle.resolvedLang : 'en',
+    strings: bundle.strings && typeof bundle.strings === 'object' ? bundle.strings : {}
+  };
+  applyI18nDom();
+}
+
+async function refreshI18nBundle(langOverride = null) {
+  if (!state.connected) return;
+  const seq = ++state.i18nSeq;
+  const requested = langOverride !== null ? langOverride : (state.settings.language || 'auto');
+  try {
+    const bundle = await rpc('i18n.getBundle', { lang: requested });
+    if (seq !== state.i18nSeq) return;
+    applyI18nBundle(bundle);
+  } catch {
+    // Keep last loaded localization bundle when bridge is briefly unavailable.
+  }
+}
+
 function applyTheme(theme) {
   const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
   state.settings.theme = next;
-  els.btnTheme.textContent = next === 'light' ? 'Dark' : 'Light';
-  els.btnThemeDash.textContent = next === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+  els.btnTheme.textContent = next === 'light' ? t('nav.themeDark', null, 'Dark') : t('nav.themeLight', null, 'Light');
+  els.btnThemeDash.textContent = next === 'light'
+    ? t('nav.switchDarkMode', null, 'Switch to Dark Mode')
+    : t('nav.switchLightMode', null, 'Switch to Light Mode');
   if (state.activeView === 'editor') renderEdges();
 }
 
 function setBridgeStatus(mode, detail = '') {
   state.connected = mode === 'online';
-  const label = mode === 'online' ? 'Online' : (mode === 'connecting' ? 'Connecting' : detail || 'Offline');
+  state.bridgeStatusMode = mode;
+  state.bridgeStatusDetail = detail;
+  const label = mode === 'online'
+    ? t('bridge.online', null, 'Online')
+    : (mode === 'connecting' ? t('bridge.connecting', null, 'Connecting') : detail || t('bridge.offline', null, 'Offline'));
   els.dashBridgeStatus.className = `bridge-status is-${mode}`;
   els.dashBridgeStatus.innerHTML = `<span class="chip-dot"></span><span>${escapeHtml(label)}</span>`;
   els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
 
-  els.wsPillText.textContent = mode === 'online' ? 'Connected' : label;
+  els.wsPillText.textContent = mode === 'online' ? t('bridge.connected', null, 'Connected') : label;
   els.wsPill.className = `chip ${mode === 'online' ? 'chip-ok' : (mode === 'connecting' ? 'chip-warn' : 'chip-err')}`;
 }
 
@@ -646,7 +727,8 @@ function applyNodeSchemas(schemas) {
   }
 }
 
-function applyServerSettings(raw) {
+function applyServerSettings(raw, options = {}) {
+  const prevLang = state.settings.language;
   state.settings = normalizeSettings(raw, DEFAULT_STUDIO_SETTINGS);
   applyTheme(state.settings.theme);
   syncMinimapVisibility();
@@ -657,6 +739,9 @@ function applyServerSettings(raw) {
   }
   if (!els.paneGame.classList.contains('hidden')) {
     renderGameStatePanel();
+  }
+  if (!options.skipI18nRefresh && state.connected && prevLang !== state.settings.language) {
+    refreshI18nBundle(state.settings.language).catch(() => {});
   }
 }
 
@@ -789,18 +874,20 @@ function connect() {
     state.reconnectDelayMs = BACKOFF_MIN_MS;
     setBridgeStatus('online');
     try {
-      const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload] = await Promise.all([
+      const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload, i18nBundle] = await Promise.all([
         rpc('registry.getNodeSchemas'),
         rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
         rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
         rpc('run.logs').catch(() => []),
         rpc('run.history').catch(() => []),
         rpc('triggers.status').catch(() => null),
-        rpc('extensions.list').catch(() => null)
+        rpc('extensions.list').catch(() => null),
+        rpc('i18n.getBundle').catch(() => null)
       ]);
       applyNodeSchemas(schemas);
       applyExpressionCatalog(exprCatalog);
-      applyServerSettings(settings);
+      applyServerSettings(settings, { skipI18nRefresh: Boolean(i18nBundle) });
+      if (i18nBundle) applyI18nBundle(i18nBundle);
       applyTriggersStatus(trigStatus);
       if (extPayload) applyExtensionsPayload(extPayload);
 
@@ -861,6 +948,14 @@ function connect() {
       appendLogEntry(msg.payload);
     } else if (msg.event === 'game.status') {
       state.game = msg.payload;
+      const nextClientLang = String((state.game && state.game.clientLanguage) || '');
+      if (nextClientLang && nextClientLang !== state.lastClientLanguage) {
+        const hadPrev = Boolean(state.lastClientLanguage);
+        state.lastClientLanguage = nextClientLang;
+        if (hadPrev && state.settings.language === 'auto') {
+          refreshI18nBundle('auto').catch(() => {});
+        }
+      }
       if (state.game && Array.isArray(state.game.watchedItems)) {
         for (const wi of state.game.watchedItems) {
           if (wi && wi.itemId && wi.name) state.itemNameCache.set(Number(wi.itemId), String(wi.name));
@@ -5999,15 +6094,15 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         ? `<div class="mode-pill"><button type="button" class="mode-btn ${!isExprMode ? 'active' : ''}" data-mode="fixed">Fixed</button><button type="button" class="mode-btn ${isExprMode ? 'active' : ''}" data-mode="expr">Expr</button></div>`
         : (p.fieldType === 'expression' ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Expression</span>` : '');
       const actionBtnHtml = p.fieldType === 'npcPicker'
-        ? `<button type="button" class="btn btn-xs picker-btn">Pick Target</button>`
+        ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.pickTarget', null, 'Pick Target'))}</button>`
         : (p.fieldType === 'addonPicker'
-            ? `<button type="button" class="btn btn-xs picker-btn">Capture Open</button>`
+            ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.captureOpen', null, 'Capture Open'))}</button>`
             : (p.fieldType === 'itemPicker'
-                ? `<button type="button" class="btn btn-xs picker-btn">Pick Item</button>`
+                ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.pickItem', null, 'Pick Item'))}</button>`
                 : (p.fieldType === 'menuPicker'
-                    ? `<button type="button" class="btn btn-xs picker-btn">Capture Menu</button>`
+                    ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.captureMenu', null, 'Capture Menu'))}</button>`
                     : (p.fieldType === 'levePicker'
-                        ? `<button type="button" class="btn btn-xs picker-btn">Pick Leve</button>`
+                        ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.pickLeve', null, 'Pick Leve'))}</button>`
                         : (p.fieldType === 'workflowPicker'
                             ? `<button type="button" class="btn btn-xs picker-btn">Open Sub-Workflow</button>`
                             : '')))));
@@ -6018,21 +6113,25 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
             : '');
       const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
       const previewRowHtml = supportsLiveExpr
-        ? `<div class="expr-preview-row${isExprMode ? '' : ' hidden'}"><button type="button" class="btn btn-xs btn-expr-eval" title="Evaluate against live game state (Ctrl+Enter)">Evaluate</button><span class="expr-preview-pill">Ctrl+Enter to preview</span></div>`
+        ? `<div class="expr-preview-row${isExprMode ? '' : ' hidden'}"><button type="button" class="btn btn-xs btn-expr-eval" title="Evaluate against live game state (Ctrl+Enter)">${escapeHtml(t('insp.evaluate', null, 'Evaluate'))}</button><span class="expr-preview-pill">Ctrl+Enter to preview</span></div>`
         : '';
       const varChipsHtml = (showQuickVarChips && p.allowExpression && wfVars.length > 0)
         ? `<div class="quick-vars${isExprMode ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
         : '';
+      const isMultilineField = p.key === 'localePatterns';
+      const inputHtml = isMultilineField
+        ? `<textarea class="input mono ${isExprMode ? 'is-expression' : ''}" rows="3" placeholder="en=Tradecraft Leves&#10;zh-TW=製作理符&#10;ja=製作稼業">${escapeHtml(String(val ?? ''))}</textarea>`
+        : `<input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />`;
 
       group.innerHTML = `
         <div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label>${modeToggle}</div>
-        <div class="field-input-row"><input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />${actionBtnHtml}</div>
+        <div class="field-input-row">${inputHtml}${actionBtnHtml}</div>
         ${itemBadgeHtml}
         ${previewRowHtml}
         ${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}
         ${varChipsHtml}
       `;
-      const inp = group.querySelector('input');
+      const inp = group.querySelector('input, textarea');
       const itemBadgeEl = group.querySelector('.picker-value-badge');
       const syncItemBadge = (rawStr) => {
         if (!itemBadgeEl) return;
@@ -6128,15 +6227,23 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
                 paramKey: p.key,
                 onSelect: ({ index, text, alsoSetExtra }) => {
                   const escaped = escapeRegexPattern(text);
-                  const patch = { [p.key]: escaped };
+                  const latestNode = store.workflow?.nodes.find((n) => n.id === node.id) || node;
+                  const existingLocalePatterns = (latestNode.config && latestNode.config.localePatterns) || '';
+                  const activeLang = (state.game && state.game.clientLanguage)
+                    || (state.i18n && state.i18n.resolvedLang)
+                    || 'en';
+                  const patch = {
+                    [p.key]: escaped,
+                    localePatterns: upsertLocalePattern(existingLocalePatterns, activeLang, escaped)
+                  };
                   if (alsoSetExtra) patch.fallbackIndex = index;
                   store.updateNode(node.id, { config: patch });
                   inp.value = escaped;
                   syncExprUI(escaped);
-                  if (alsoSetExtra) renderInspector();
-                  else onAnyChange();
-                  addLocalLog('INFO', `Captured menu option [${index}]: ${text}`, node.id);
-                  showToast(`Captured menu option [${index}]`);
+                  renderInspector();
+                  onAnyChange();
+                  addLocalLog('INFO', `Captured menu option [${index}] (${activeLang}): ${text}`, node.id);
+                  showToast(`Captured menu option [${index}] (${activeLang})`);
                 }
               });
             } else if (p.fieldType === 'levePicker') {
@@ -6682,14 +6789,26 @@ function renderSettingsModal() {
       if (Number.isFinite(n)) d.webServerPort = Math.min(65535, Math.max(1024, n));
     });
   } else if (state.settingsTab === 'canvas') {
+    const curLang = normalizeLanguageSetting(d.language);
     c.innerHTML = `
-      <div class="section-label">Visual Studio &amp; Wire Rendering</div>
+      <div class="section-label">${escapeHtml(t('settings.canvas', null, 'Visual Studio & Wire Rendering'))}</div>
       <div class="field-group">
-        <div class="field-label-row"><label class="field-label">Studio Color Theme</label></div>
-        <select id="set-theme" class="input"><option value="dark" ${d.theme === 'dark' ? 'selected' : ''}>Dark Studio</option><option value="light" ${d.theme === 'light' ? 'selected' : ''}>Light Studio</option></select>
+        <div class="field-label-row"><label class="field-label" for="set-language">${escapeHtml(t('settings.language', null, 'UI Language'))}</label><span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(t('settings.liveSynced', null, 'Live Synced'))}</span></div>
+        <select id="set-language" class="input">
+          <option value="auto" ${curLang === 'auto' ? 'selected' : ''}>${escapeHtml(t('settings.languageAuto', null, 'Auto (Match Client / OS)'))}</option>
+          <option value="en" ${curLang === 'en' ? 'selected' : ''}>${escapeHtml(t('settings.languageEn', null, 'English (en)'))}</option>
+          <option value="zh-TW" ${curLang === 'zh-TW' ? 'selected' : ''}>${escapeHtml(t('settings.languageZhTw', null, '繁體中文 (zh-TW)'))}</option>
+          <option value="zh-CN" ${curLang === 'zh-CN' ? 'selected' : ''}>${escapeHtml(t('settings.languageZhCn', null, '简体中文 (zh-CN)'))}</option>
+          <option value="ja" ${curLang === 'ja' ? 'selected' : ''}>${escapeHtml(t('settings.languageJa', null, '日本語 (ja)'))}</option>
+        </select>
+        <div class="field-help">${escapeHtml(t('settings.cjkFontNote', null, "In-game CJK text uses FFXIV's native Axis font when available on your game client (zero bundled TTFs)."))}</div>
       </div>
       <div class="field-group">
-        <div class="field-label-row"><label class="field-label">Default Wire Style</label></div>
+        <div class="field-label-row"><label class="field-label">${escapeHtml(t('settings.studioTheme', null, 'Studio Color Theme'))}</label></div>
+        <select id="set-theme" class="input"><option value="dark" ${d.theme === 'dark' ? 'selected' : ''}>${escapeHtml(t('settings.themeDarkStudio', null, 'Dark Studio'))}</option><option value="light" ${d.theme === 'light' ? 'selected' : ''}>${escapeHtml(t('settings.themeLightStudio', null, 'Light Studio'))}</option></select>
+      </div>
+      <div class="field-group">
+        <div class="field-label-row"><label class="field-label">${escapeHtml(t('settings.defaultWireStyle', null, 'Default Wire Style'))}</label></div>
         <select id="set-edge-style" class="input">
           <option value="bezier" ${d.defaultEdgeStyle === 'bezier' ? 'selected' : ''}>Smooth Bezier Curve</option>
           <option value="step" ${d.defaultEdgeStyle === 'step' ? 'selected' : ''}>Rounded Step (Orthogonal)</option>
@@ -6698,7 +6817,7 @@ function renderSettingsModal() {
         <div class="field-help">Individual wires can still be customized anytime by clicking or right-clicking them on the canvas.</div>
       </div>
       <div class="field-group">
-        <div class="field-label-row"><label class="field-label">Canvas Scroll Wheel Behavior</label></div>
+        <div class="field-label-row"><label class="field-label">${escapeHtml(t('settings.wheelBehavior', null, 'Canvas Scroll Wheel Behavior'))}</label></div>
         <select id="set-wheel-mode" class="input">
           <option value="zoom" ${d.canvasWheelMode === 'zoom' ? 'selected' : ''}>Zoom Toward Cursor (Default)</option>
           <option value="auto" ${d.canvasWheelMode === 'auto' ? 'selected' : ''}>Auto (Trackpad Pan, Mouse Wheel Zoom)</option>
@@ -6723,6 +6842,7 @@ function renderSettingsModal() {
         <label class="switch-row"><span class="field-label">Show Canvas Minimap (M)</span><span class="switch"><input id="set-minimap" type="checkbox" ${d.showMinimap !== false ? 'checked' : ''} /><span class="switch-track"></span></span></label>
       </div>
     `;
+    c.querySelector('#set-language').addEventListener('change', (e) => { d.language = normalizeLanguageSetting(e.target.value); });
     c.querySelector('#set-theme').addEventListener('change', (e) => { d.theme = e.target.value; });
     c.querySelector('#set-edge-style').addEventListener('change', (e) => { d.defaultEdgeStyle = e.target.value; });
     c.querySelector('#set-wheel-mode').addEventListener('change', (e) => { d.canvasWheelMode = e.target.value; });
@@ -6887,13 +7007,23 @@ function applyRunStateIncremental() {
   const steps = (state.run && state.run.stepsExecuted) || 0;
   const isDryRun = Boolean(state.run && state.run.isDryRun);
 
-  els.runStatusText.textContent = st.toUpperCase();
+  const runStatusKeyMap = {
+    idle: 'run.idle',
+    running: 'run.running',
+    paused: 'run.paused',
+    completed: 'run.completed',
+    stopped: 'run.stopped',
+    faulted: 'run.faulted',
+    aborted: 'run.aborted'
+  };
+  const statusKey = runStatusKeyMap[st];
+  els.runStatusText.textContent = statusKey ? t(statusKey, null, st.toUpperCase()) : st.toUpperCase();
   els.runStatusPill.className = `run-status-pill is-${st}`;
   if (els.runDryPill) els.runDryPill.classList.toggle('hidden', !isDryRun);
   els.btnRun.disabled = st === 'running';
   if (els.btnDryRun) els.btnDryRun.disabled = st === 'running';
   els.btnPause.disabled = st !== 'running' && st !== 'paused';
-  els.btnPauseLabel.textContent = st === 'paused' ? 'Resume' : 'Pause';
+  els.btnPauseLabel.textContent = st === 'paused' ? t('run.resume', null, 'Resume') : t('run.pause', null, 'Pause');
   els.btnStop.disabled = st !== 'running' && st !== 'paused';
   els.consoleStepCount.textContent = `${steps} steps`;
   els.drawerStepCounter.textContent = `${steps} steps`;
@@ -7699,8 +7829,8 @@ async function fetchLivePickerData() {
       if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
       ctx.menuInfo = info || null;
       els.livePickerTitle.textContent = info && info.addonName
-        ? `Capture Menu (${info.addonName})`
-        : 'Capture Menu';
+        ? `${t('picker.captureMenu', null, 'Capture Menu')} (${info.addonName})`
+        : t('picker.captureMenu', null, 'Capture Menu');
       ctx.loading = false;
     } catch (err) {
       if (state.livePicker !== ctx || ctx.reqSeq !== seq) return;
@@ -7765,18 +7895,18 @@ function openLivePickerModal({ mode, nodeId, paramKey, onSelect }) {
   els.livePickerOptionRow.classList.toggle('hidden', mode === 'item');
 
   if (mode === 'item') {
-    els.livePickerTitle.textContent = 'Pick Item';
+    els.livePickerTitle.textContent = t('picker.pickItem', null, 'Pick Item');
     syncLivePickerTabUI();
   } else if (mode === 'menu') {
-    els.livePickerTitle.textContent = 'Capture Menu';
+    els.livePickerTitle.textContent = t('picker.captureMenu', null, 'Capture Menu');
     els.livePickerExtraCheck.checked = true;
-    els.livePickerExtraLabel.textContent = 'Also set Fallback Index';
-    els.livePickerSearch.placeholder = 'Filter menu options...';
+    els.livePickerExtraLabel.textContent = t('picker.alsoSetFallback', null, 'Also set Fallback Index');
+    els.livePickerSearch.placeholder = t('picker.searchPlaceholder', null, 'Search...');
   } else {
-    els.livePickerTitle.textContent = 'Pick Levequest';
+    els.livePickerTitle.textContent = t('picker.pickLeve', null, 'Pick Levequest');
     els.livePickerExtraCheck.checked = false;
-    els.livePickerExtraLabel.textContent = 'Also fill Title Substring';
-    els.livePickerSearch.placeholder = 'Filter leve title or ID...';
+    els.livePickerExtraLabel.textContent = t('picker.alsoSetTitle', null, 'Also fill Title Substring');
+    els.livePickerSearch.placeholder = t('picker.searchPlaceholder', null, 'Search...');
   }
 
   els.livePickerBackdrop.classList.remove('hidden');
@@ -9725,14 +9855,14 @@ function applyTriggersStatus(status) {
   if (els.dashTriggersArmed) {
     els.dashTriggersArmed.classList.toggle('is-armed', armed);
     els.dashTriggersArmedLabel.textContent = armed
-      ? `Triggers: Armed (${wfCount})`
-      : 'Triggers: Disarmed';
+      ? `${t('triggers.armed', null, 'Triggers: Armed')} (${wfCount})`
+      : t('triggers.disarmed', null, 'Triggers: Disarmed');
   }
   if (els.btnTriggersArmed) {
     els.btnTriggersArmed.classList.toggle('is-armed', armed);
     els.btnTriggersArmedLabel.textContent = armed
-      ? `Triggers: Armed (${trigCount})`
-      : 'Triggers: Off';
+      ? `${t('triggers.armed', null, 'Triggers: Armed')} (${trigCount})`
+      : t('triggers.off', null, 'Triggers: Off');
   }
   if (state.activeView === 'editor' && store.workflow) {
     renderCanvas();

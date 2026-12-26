@@ -116,13 +116,17 @@ public sealed class TalkAdvanceNodeHandler : INodeHandler
 
 public sealed class SelectMenuNodeHandler : INodeHandler
 {
+    private const int MaxLuminaSheetRefLength = 128;
+    private static readonly System.Text.RegularExpressions.Regex LuminaSheetRefRegex =
+        new(@"^[A-Za-z0-9_/]+:\d+(?::\d+)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     public string TypeId => "game.selectMenu";
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.selectMenu",
         DisplayName: "Select Menu Option",
         Category: "NPC & UI",
-        Description: "Waits for SelectString or SelectIconString (auto-detected by default) and clicks an option by regex/text match or index fallback.",
+        Description: "Waits for SelectString or SelectIconString (auto-detected by default) and clicks an option by locale-safe pattern, Lumina sheet ref, regex/text match, or index fallback.",
         AccentColor: "#ec4899",
         ExecInputs: [new PortDefinition("exec.in", "In")],
         ExecOutputs:
@@ -139,17 +143,241 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                     new("SelectIconString", "SelectIconString")
                 ]),
             new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.MenuPicker, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
+            new ParameterDefinition("localePatterns", "Locale Patterns (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional per-locale overrides (newline 'lang=pattern' or JSON map, e.g. en=Tradecraft Leves\\nzh-TW=製作理符\\nja=製作稼業)."),
+            new ParameterDefinition("luminaSheetRef", "Lumina Sheet Ref (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional 'Sheet:RowId[:ColumnIndex]' (e.g. Addon:1234 or CustomSheet:100:2) resolved to the active client's localized string."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
             new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
         ],
         SupportsCompletionCondition: true);
 
+    public static bool TryParseLuminaSheetRef(
+        string? value,
+        out string sheetName,
+        out uint rowId,
+        out int columnIndex)
+    {
+        sheetName = string.Empty;
+        rowId = 0;
+        columnIndex = 0;
+
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > MaxLuminaSheetRefLength || !LuminaSheetRefRegex.IsMatch(trimmed))
+            return false;
+
+        var parts = trimmed.Split(':', StringSplitOptions.None);
+        if (parts.Length is < 2 or > 3 || string.IsNullOrEmpty(parts[0]))
+            return false;
+
+        if (!uint.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out rowId))
+            return false;
+
+        if (parts.Length == 3 &&
+            !int.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out columnIndex))
+        {
+            return false;
+        }
+
+        sheetName = parts[0];
+        return true;
+    }
+
+    public static bool IsValidLuminaSheetRef(string? value) =>
+        TryParseLuminaSheetRef(value, out _, out _, out _);
+
+    /// <summary>
+    /// Parses optional localePatterns from either a JSON object map or newline-delimited "lang=pattern" lines.
+    /// Keys are normalized ("zh-tw" -> "zh-TW", "zh-cn" -> "zh-CN", "ja" -> "ja", "en" -> "en") without cross-mixing locales.
+    /// </summary>
+    public static Dictionary<string, string> ParseLocalePatterns(string? raw)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(raw))
+            return map;
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith('{') && trimmed.EndsWith('}'))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(trimmed);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        var val = prop.Value.ValueKind == System.Text.Json.JsonValueKind.String
+                            ? prop.Value.GetString()
+                            : prop.Value.ToString();
+                        var normKey = NormalizeLocaleKey(prop.Name);
+                        if (!string.IsNullOrWhiteSpace(normKey) && !string.IsNullOrWhiteSpace(val))
+                            map[normKey] = val.Trim();
+                    }
+                    return map;
+                }
+            }
+            catch
+            {
+                // Fall through to line parser if not valid JSON.
+            }
+        }
+
+        foreach (var line in trimmed.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var entry = line.Trim();
+            if (entry.Length == 0 || entry.StartsWith('#'))
+                continue;
+
+            var eq = entry.IndexOf('=');
+            if (eq <= 0 || eq >= entry.Length - 1)
+                continue;
+
+            var key = NormalizeLocaleKey(entry[..eq]);
+            var val = entry[(eq + 1)..].Trim();
+            if (!string.IsNullOrWhiteSpace(key) && !string.IsNullOrWhiteSpace(val))
+                map[key] = val;
+        }
+
+        return map;
+    }
+
+    public static string? ResolveEffectivePattern(
+        string? textPattern,
+        string? localePatternsRaw,
+        string? luminaSheetRef,
+        string? clientLanguage,
+        Func<string, string?>? luminaResolver = null)
+    {
+        var localeMap = ParseLocalePatterns(localePatternsRaw);
+        var normClient = NormalizeLocaleKey(clientLanguage);
+        if (!string.IsNullOrWhiteSpace(normClient) &&
+            localeMap.TryGetValue(normClient, out var localizedPattern) &&
+            !string.IsNullOrWhiteSpace(localizedPattern))
+        {
+            return localizedPattern;
+        }
+
+        if (!string.IsNullOrWhiteSpace(luminaSheetRef) && luminaResolver is not null)
+        {
+            var resolved = luminaResolver(luminaSheetRef.Trim());
+            if (!string.IsNullOrWhiteSpace(resolved))
+                return System.Text.RegularExpressions.Regex.Escape(resolved.Trim());
+        }
+
+        return string.IsNullOrWhiteSpace(textPattern) ? null : textPattern;
+    }
+
+    /// <summary>
+    /// Inserts or updates the pattern entry for the specified locale inside a `localePatterns` field
+    /// while preserving existing entries for other locales (supports both newline `lang=pattern` and JSON map formats).
+    /// </summary>
+    public static string UpsertLocalePattern(string? existingRaw, string? locale, string pattern)
+    {
+        var normLocale = NormalizeLocaleKey(locale);
+        var cleanPattern = (pattern ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(normLocale) || string.IsNullOrWhiteSpace(cleanPattern))
+            return existingRaw ?? string.Empty;
+
+        var raw = (existingRaw ?? string.Empty).Trim();
+        if (raw.StartsWith('{') && raw.EndsWith('}'))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    var ordered = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        var val = prop.Value.ValueKind == System.Text.Json.JsonValueKind.String
+                            ? prop.Value.GetString()
+                            : prop.Value.ToString();
+                        var k = NormalizeLocaleKey(prop.Name);
+                        if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrWhiteSpace(val))
+                            ordered[k] = val.Trim();
+                    }
+                    ordered[normLocale] = cleanPattern;
+                    return System.Text.Json.JsonSerializer.Serialize(ordered);
+                }
+            }
+            catch
+            {
+                // Fall through to newline format if not valid JSON.
+            }
+        }
+
+        var lines = new List<string>();
+        var updated = false;
+        if (raw.Length > 0)
+        {
+            foreach (var rawLine in raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0)
+                    continue;
+
+                if (!line.StartsWith('#'))
+                {
+                    var eq = line.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        var key = NormalizeLocaleKey(line[..eq]);
+                        if (string.Equals(key, normLocale, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!updated)
+                            {
+                                lines.Add($"{normLocale}={cleanPattern}");
+                                updated = true;
+                            }
+                            continue;
+                        }
+                    }
+                }
+
+                lines.Add(line);
+            }
+        }
+
+        if (!updated)
+            lines.Add($"{normLocale}={cleanPattern}");
+
+        return string.Join("\n", lines);
+    }
+
+    private static string NormalizeLocaleKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        var clean = raw.Trim().Replace('_', '-');
+        return clean.ToLowerInvariant() switch
+        {
+            "en" or "en-us" or "en-gb" or "english" => "en",
+            "ja" or "ja-jp" or "japanese" => "ja",
+            "de" or "de-de" or "german" => "de",
+            "fr" or "fr-fr" or "french" => "fr",
+            "zh-tw" or "zh-hant" or "zh-hk" or "zh-mo" or "chinesetraditional" => "zh-TW",
+            "zh-cn" or "zh-hans" or "zh-sg" or "chinesesimplified" => "zh-CN",
+            _ => clean
+        };
+    }
+
     public async Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
     {
         var addonName = (await ctx.GetStringParamAsync("addonName", "auto", ct).ConfigureAwait(false)).Trim();
-        var pattern = await ctx.GetStringParamAsync("textPattern", string.Empty, ct).ConfigureAwait(false);
+        var textPattern = await ctx.GetStringParamAsync("textPattern", string.Empty, ct).ConfigureAwait(false);
+        var localePatternsRaw = await ctx.GetStringParamAsync("localePatterns", string.Empty, ct).ConfigureAwait(false);
+        var luminaSheetRef = await ctx.GetStringParamAsync("luminaSheetRef", string.Empty, ct).ConfigureAwait(false);
         var fallbackIdx = (int)await ctx.GetIntParamAsync("fallbackIndex", 0, ct).ConfigureAwait(false);
         var settleMs = Math.Clamp((int)await ctx.GetIntParamAsync("settleMs", 450, ct).ConfigureAwait(false), 0, 10000);
+
+        var effectivePattern = ResolveEffectivePattern(
+            textPattern,
+            localePatternsRaw,
+            luminaSheetRef,
+            ctx.Game.LatestSnapshot.ClientLanguage,
+            ctx.Game.ResolveLuminaSheetRef);
 
         string resolvedAddon;
         if (string.IsNullOrWhiteSpace(addonName) || string.Equals(addonName, "auto", StringComparison.OrdinalIgnoreCase))
@@ -197,7 +425,7 @@ public sealed class SelectMenuNodeHandler : INodeHandler
 
         var result = await ctx.Game.SelectMenuAsync(
             resolvedAddon,
-            string.IsNullOrWhiteSpace(pattern) ? null : pattern,
+            effectivePattern,
             fallbackIdx >= 0 ? fallbackIdx : null,
             ct).ConfigureAwait(false);
 

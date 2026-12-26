@@ -208,7 +208,8 @@ public sealed class WebUiContractTests
             "settings.update",
             "settings.reset",
             "extensions.list",
-            "extensions.reloadPacks"
+            "extensions.reloadPacks",
+            "i18n.getBundle"
         ];
 
         foreach (var method in requiredRpcs)
@@ -778,5 +779,23 @@ public sealed class WebUiContractTests
         {
             Assert.Contains(token, storeJs, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void WebStudio_SupportsLocalizationAndLocaleSafeMenuPicker()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        Assert.Contains("data-i18n=", html, StringComparison.Ordinal);
+        Assert.Contains("data-i18n-placeholder=", html, StringComparison.Ordinal);
+        Assert.Contains("data-i18n-title=", html, StringComparison.Ordinal);
+
+        foreach (var symbol in new[] { "export function formatI18n(", "export function normalizeLanguageSetting(", "export function upsertLocalePattern(" })
+            Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[] { "applyI18nDom(", "refreshI18nBundle(", "i18n.getBundle", "set-language", "upsertLocalePattern(" })
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
     }
 }

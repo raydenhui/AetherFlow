@@ -126,6 +126,7 @@ export const DEFAULT_STUDIO_SETTINGS = {
   defaultNodeTimeoutMs: 10000,
   defaultMaxRetries: 0,
   theme: 'dark',
+  language: 'auto',
   defaultEdgeStyle: 'bezier',
   floatLoopEdgesAboveNodes: true,
   showEdgeArrows: true,
@@ -626,6 +627,55 @@ export function normalizeStuckWatchdogThreshold(value) {
   return Math.min(MAX_STUCK_WATCHDOG_THRESHOLD, Math.max(MIN_STUCK_WATCHDOG_THRESHOLD, truncated));
 }
 
+export const VALID_LANGUAGES = Object.freeze(['auto', 'en', 'zh-TW', 'zh-CN', 'ja']);
+
+/**
+ * Normalize a user UI language setting into one of: 'auto', 'en', 'zh-TW', 'zh-CN', 'ja'.
+ */
+export function normalizeLanguageSetting(raw) {
+  if (raw === null || raw === undefined) return 'auto';
+  const clean = String(raw).trim().replace(/_/g, '-').toLowerCase();
+  if (!clean || clean === 'auto') return 'auto';
+  if (clean === 'en' || clean === 'en-us' || clean === 'en-gb') return 'en';
+  if (clean === 'zh-tw' || clean === 'zh-hant' || clean === 'zh-hk' || clean === 'zh-mo') return 'zh-TW';
+  if (clean === 'zh-cn' || clean === 'zh-hans' || clean === 'zh-sg') return 'zh-CN';
+  if (clean === 'ja' || clean === 'ja-jp' || clean === 'japanese') return 'ja';
+  return 'auto';
+}
+
+/**
+ * Pure zero-DOM translation formatter for Web Studio.
+ * Falls back to `fallback` (when provided) or the raw `key`, never throwing on missing params.
+ */
+export function formatI18n(dict, key, params = null, fallback = null) {
+  const safeKey = key === null || key === undefined ? '' : String(key);
+  let template = (dict && typeof dict === 'object' && typeof dict[safeKey] === 'string' && dict[safeKey].length > 0)
+    ? dict[safeKey]
+    : (typeof fallback === 'string' && fallback.length > 0 ? fallback : safeKey);
+
+  if (params === null || params === undefined) return template;
+
+  if (Array.isArray(params)) {
+    return template.replace(/\{(\d+)\}/g, (match, idx) => {
+      const i = Number(idx);
+      return i >= 0 && i < params.length && params[i] !== null && params[i] !== undefined
+        ? String(params[i])
+        : match;
+    });
+  }
+
+  if (typeof params === 'object') {
+    return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) => {
+      if (Object.prototype.hasOwnProperty.call(params, name) && params[name] !== null && params[name] !== undefined) {
+        return String(params[name]);
+      }
+      return match;
+    });
+  }
+
+  return template;
+}
+
 /**
  * Normalize plugin & studio settings received from server or user drafts.
  */
@@ -642,6 +692,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     : base.defaultMaxRetries;
   const stuckWatchdogThreshold = normalizeStuckWatchdogThreshold(merged.stuckWatchdogThreshold);
   const theme = String(merged.theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
+  const language = normalizeLanguageSetting(merged.language);
   const rawStyle = String(merged.defaultEdgeStyle || '').toLowerCase();
   const defaultEdgeStyle = VALID_ROUTINGS.has(rawStyle) ? rawStyle : 'bezier';
   const rawWheelMode = String(merged.canvasWheelMode || '').trim().toLowerCase();
@@ -674,6 +725,7 @@ export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {
     defaultNodeTimeoutMs: timeout,
     defaultMaxRetries: retries,
     theme,
+    language,
     defaultEdgeStyle,
     floatLoopEdgesAboveNodes: Boolean(merged.floatLoopEdgesAboveNodes),
     showEdgeArrows: Boolean(merged.showEdgeArrows),
@@ -868,6 +920,134 @@ export function filterAndSortExecutions(runs = [], { search = '', status = 'all'
 export function escapeRegexPattern(text) {
   if (text === null || text === undefined) return '';
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Normalize a client locale key for game.selectMenu `localePatterns` without cross-mixing zh-TW and zh-CN.
+ */
+export function normalizeLocaleKey(raw) {
+  if (raw === null || raw === undefined) return '';
+  const clean = String(raw).trim().replace(/_/g, '-');
+  if (!clean) return '';
+  switch (clean.toLowerCase()) {
+    case 'en':
+    case 'en-us':
+    case 'en-gb':
+    case 'english':
+      return 'en';
+    case 'ja':
+    case 'ja-jp':
+    case 'japanese':
+      return 'ja';
+    case 'de':
+    case 'de-de':
+    case 'german':
+      return 'de';
+    case 'fr':
+    case 'fr-fr':
+    case 'french':
+      return 'fr';
+    case 'zh-tw':
+    case 'zh-hant':
+    case 'zh-hk':
+    case 'zh-mo':
+    case 'chinesetraditional':
+      return 'zh-TW';
+    case 'zh-cn':
+    case 'zh-hans':
+    case 'zh-sg':
+    case 'chinesesimplified':
+      return 'zh-CN';
+    default:
+      return clean;
+  }
+}
+
+/**
+ * Parse game.selectMenu `localePatterns` from either JSON object map or newline-delimited `lang=pattern` lines.
+ */
+export function parseLocalePatterns(raw) {
+  const map = {};
+  if (typeof raw !== 'string' || !raw.trim()) return map;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          const nk = normalizeLocaleKey(k);
+          const nv = v === null || v === undefined ? '' : String(v).trim();
+          if (nk && nv) map[nk] = nv;
+        }
+        return map;
+      }
+    } catch {
+      // Fall through to newline parser if not valid JSON.
+    }
+  }
+
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0 || eq >= line.length - 1) continue;
+    const nk = normalizeLocaleKey(line.slice(0, eq));
+    const nv = line.slice(eq + 1).trim();
+    if (nk && nv) map[nk] = nv;
+  }
+  return map;
+}
+
+/**
+ * Upsert a locale pattern entry inside a `localePatterns` string (preserving existing entries for other locales).
+ */
+export function upsertLocalePattern(existingRaw, locale, pattern) {
+  const normLocale = normalizeLocaleKey(locale);
+  const cleanPattern = pattern === null || pattern === undefined ? '' : String(pattern).trim();
+  const base = existingRaw === null || existingRaw === undefined ? '' : String(existingRaw);
+  if (!normLocale || !cleanPattern) return base;
+
+  const trimmed = base.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const next = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          const nk = normalizeLocaleKey(k);
+          const nv = v === null || v === undefined ? '' : String(v).trim();
+          if (nk && nv) next[nk] = nv;
+        }
+        next[normLocale] = cleanPattern;
+        return JSON.stringify(next);
+      }
+    } catch {
+      // Fall through to newline format.
+    }
+  }
+
+  const lines = [];
+  let updated = false;
+  if (trimmed.length > 0) {
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (!line.startsWith('#')) {
+        const eq = line.indexOf('=');
+        if (eq > 0 && normalizeLocaleKey(line.slice(0, eq)).toLowerCase() === normLocale.toLowerCase()) {
+          if (!updated) {
+            lines.push(`${normLocale}=${cleanPattern}`);
+            updated = true;
+          }
+          continue;
+        }
+      }
+      lines.push(line);
+    }
+  }
+
+  if (!updated) lines.push(`${normLocale}=${cleanPattern}`);
+  return lines.join('\n');
 }
 
 /**

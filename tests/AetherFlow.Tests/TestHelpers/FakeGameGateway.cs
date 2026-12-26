@@ -320,6 +320,11 @@ internal sealed class FakeGameGateway : IGameGateway
         LatestSnapshot = LatestSnapshot with { WatchedItems = snapshots };
     }
 
+    public Dictionary<string, string> LuminaSheetRefs { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public string? ResolveLuminaSheetRef(string sheetRef)
+        => LuminaSheetRefs.TryGetValue(sheetRef, out var val) ? val : null;
+
     public Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

@@ -151,6 +151,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         DefaultNodeTimeoutMs = _config.DefaultNodeTimeoutMs,
         DefaultMaxRetries = _config.DefaultMaxRetries,
         Theme = _config.StudioTheme,
+        Language = _config.Language,
         DefaultEdgeStyle = _config.DefaultEdgeStyle,
         FloatLoopEdgesAboveNodes = _config.FloatLoopEdgesAboveNodes,
         ShowEdgeArrows = _config.ShowEdgeArrows,
@@ -184,6 +185,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.DefaultNodeTimeoutMs = snap.DefaultNodeTimeoutMs;
         _config.DefaultMaxRetries = snap.DefaultMaxRetries;
         _config.StudioTheme = snap.Theme;
+        _config.Language = snap.Language;
         _config.DefaultEdgeStyle = snap.DefaultEdgeStyle;
         _config.FloatLoopEdgesAboveNodes = snap.FloatLoopEdgesAboveNodes;
         _config.ShowEdgeArrows = snap.ShowEdgeArrows;

@@ -291,8 +291,8 @@ export const NODE_GUIDE_META = {
     exampleConfig: { skipIfClosed: true, settleMs: 400 }
   },
   'game.selectMenu': {
-    shortDesc: 'Auto-detects SelectString / SelectIconString and clicks a match.',
-    tip: 'Leave Menu Addon on Auto so you never have to guess SelectString vs SelectIconString.',
+    shortDesc: 'Auto-detects SelectString / SelectIconString and clicks a locale-safe match.',
+    tip: 'Leave Menu Addon on Auto; use Capture Menu to auto-fill localePatterns[currentLang], or set luminaSheetRef (e.g. Addon:1234) for client-language-safe matching.',
     portNotes: {
       'exec.in': 'Waits for the menu addon and clicks the match.',
       'exec.out': 'Fires after clicking and settling.',
@@ -307,6 +307,8 @@ export const NODE_GUIDE_META = {
     exampleConfig: {
       addonName: 'auto',
       textPattern: 'Tradecraft Leves',
+      localePatterns: 'en=Tradecraft Leves\nzh-TW=製作理符\nja=製作稼業',
+      luminaSheetRef: '',
       fallbackIndex: -1,
       settleMs: 450
     }

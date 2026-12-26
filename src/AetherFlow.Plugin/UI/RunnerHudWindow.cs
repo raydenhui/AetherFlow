@@ -1,4 +1,5 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
@@ -49,6 +50,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly Action _toggleMiniHud;
     private readonly Func<bool> _isMiniHudOpen;
     private readonly AetherFlow.Core.Extensions.IExtensionHost? _extensionHost;
+    private readonly IFontHandle? _cjkFont;
     private readonly FileDialogManager _fileDialog = new();
 
     private readonly ConcurrentQueue<Action> _uiThreadCallbacks = new();
@@ -79,12 +81,43 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private int _refreshRunning;
     private int _refreshPending;
     private int _disposed;
+    private string _cachedLanguageSetting;
+    private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
 
     private static readonly string[] NavIds = Enum.GetNames<NavSection>()
         .Select(static name => "af_nav_" + name)
         .ToArray();
 
     private IFontHandle IconFont => _uiBuilder.IconFontFixedWidthHandle;
+
+    private string ResolvedLanguage => _frameResolvedLanguage;
+
+    private string T(string key, params object?[] args)
+        => LocalizationCatalog.Default.T(_frameResolvedLanguage, key, args);
+
+    private void OnSettingsChangedForLocale(PluginSettingsSnapshot snap)
+        => Volatile.Write(ref _cachedLanguageSetting, snap.Language);
+
+    private string StatusLabel(RunStatus status) => status switch
+    {
+        RunStatus.Idle => T("run.idle"),
+        RunStatus.Running => T("run.running"),
+        RunStatus.Paused => T("run.paused"),
+        RunStatus.Completed => T("run.completed"),
+        RunStatus.Faulted => T("run.faulted"),
+        RunStatus.Aborted => T("run.aborted"),
+        _ => status.ToString()
+    };
+
+    private string LanguageOptionLabel(string langSetting) => langSetting switch
+    {
+        "auto" => T("settings.languageAuto"),
+        "en" => T("settings.languageEn"),
+        "zh-TW" => T("settings.languageZhTw"),
+        "zh-CN" => T("settings.languageZhCn"),
+        "ja" => T("settings.languageJa"),
+        _ => langSetting
+    };
 
     public RunnerHudWindow(
         Configuration config,
@@ -100,7 +133,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         IUiBuilder uiBuilder,
         Action toggleMiniHud,
         Func<bool> isMiniHudOpen,
-        AetherFlow.Core.Extensions.IExtensionHost? extensionHost = null)
+        AetherFlow.Core.Extensions.IExtensionHost? extensionHost = null,
+        IFontHandle? cjkFont = null)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
         _config = config;
@@ -117,6 +151,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _toggleMiniHud = toggleMiniHud;
         _isMiniHudOpen = isMiniHudOpen;
         _extensionHost = extensionHost;
+        _cjkFont = cjkFont;
+        _cachedLanguageSetting = LocalizationCatalog.NormalizeSetting(_settingsBridge.GetSettings().Language);
+        _settingsBridge.SettingsChanged += OnSettingsChangedForLocale;
 
         Size = new Vector2(960f, 680f);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -138,6 +175,23 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         DrainUiCallbacks();
         _fileDialog.Draw();
 
+        _frameResolvedLanguage = LocalizationCatalog.ResolveLanguage(
+            Volatile.Read(ref _cachedLanguageSetting),
+            _gateway.LatestSnapshot.ClientLanguage);
+
+        if (LocalizationCatalog.IsCjk(_frameResolvedLanguage) && _cjkFont is { Available: true })
+        {
+            using (_cjkFont.Push())
+                DrawBody();
+        }
+        else
+        {
+            DrawBody();
+        }
+    }
+
+    private void DrawBody()
+    {
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 5f);
         try
@@ -166,26 +220,26 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         var trigSnap = _triggerEngine.GetStatusSnapshot();
 
         ImGui.TextColored(UiTheme.SectionColor, "AetherFlow");
-        UiTheme.DrawStatusPill(StatusColor(snap.Status), snap.Status.ToString());
+        UiTheme.DrawStatusPill(StatusColor(snap.Status), StatusLabel(snap.Status));
         if (snap.IsDryRun)
-            UiTheme.DrawStatusPill(UiTheme.WarningColor, "DRY RUN");
+            UiTheme.DrawStatusPill(UiTheme.WarningColor, T("run.dryRunBadge"));
         UiTheme.DrawStatusPill(
             _webBridge.IsRunning ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
-            _webBridge.IsRunning ? $"Bridge :{_webBridge.BoundPort}" : "Bridge Stopped");
+            _webBridge.IsRunning ? $"Bridge :{_webBridge.BoundPort}" : T("bridge.stopped"));
         UiTheme.DrawStatusPill(
             trigSnap.Armed ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
-            trigSnap.Armed ? $"Triggers Armed ({trigSnap.ArmedWorkflowCount})" : "Triggers Disarmed");
+            trigSnap.Armed ? $"{T("triggers.armed")} ({trigSnap.ArmedWorkflowCount})" : T("triggers.disarmed"));
 
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
 
-        DrawSidebarItem(NavSection.Runner, FontAwesomeIcon.Play, "Runner");
-        DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, "Workflows", badge: workflows.Count.ToString());
-        DrawSidebarItem(NavSection.GameState, FontAwesomeIcon.Gamepad, "Game State");
-        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, "History", badge: historyCount > 0 ? historyCount.ToString() : null);
-        DrawSidebarItem(NavSection.Logs, FontAwesomeIcon.FileAlt, "Logs");
-        DrawSidebarItem(NavSection.Settings, FontAwesomeIcon.SlidersH, "Settings");
+        DrawSidebarItem(NavSection.Runner, FontAwesomeIcon.Play, T("hud.runner"));
+        DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, T("hud.workflows"), badge: workflows.Count.ToString());
+        DrawSidebarItem(NavSection.GameState, FontAwesomeIcon.Gamepad, T("hud.gameState"));
+        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, T("hud.history"), badge: historyCount > 0 ? historyCount.ToString() : null);
+        DrawSidebarItem(NavSection.Logs, FontAwesomeIcon.FileAlt, T("hud.logs"));
+        DrawSidebarItem(NavSection.Settings, FontAwesomeIcon.SlidersH, T("hud.settings"));
 
         // Anchor quick controls to bottom of sidebar (matching Sinophone's sidebar layout)
         var isRunning = snap.Status is RunStatus.Running or RunStatus.Paused;
@@ -200,16 +254,18 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
         if (isRunning)
         {
-            if (UiTheme.DrawDangerButton("Emergency Stop###sideStop", new Vector2(-1f, 0f)))
+            if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###sideStop", new Vector2(-1f, 0f)))
                 _runner.Stop("Stopped from sidebar Emergency Stop");
             ImGui.Spacing();
         }
 
-        var miniLabel = _isMiniHudOpen() ? "Hide Mini-HUD###sideMini" : "Show Mini-HUD###sideMini";
+        var miniLabel = _isMiniHudOpen()
+            ? $"{T("hud.hideMiniHud")}###sideMini"
+            : $"{T("hud.showMiniHud")}###sideMini";
         if (ImGui.Button(miniLabel, new Vector2(-1f, 0f)))
             _toggleMiniHud();
 
-        if (UiTheme.DrawAccentButton("Open Web Studio###sideWeb", new Vector2(-1f, 0f)))
+        if (UiTheme.DrawAccentButton($"{T("hud.openWebStudio")}###sideWeb", new Vector2(-1f, 0f)))
         {
             if (_webBridge.IsRunning)
             {
@@ -225,7 +281,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             }
         }
 
-        if (ImGui.Button("Copy Studio URL###sideCopy", new Vector2(-1f, 0f)))
+        if (ImGui.Button($"{T("hud.copyStudioUrl")}###sideCopy", new Vector2(-1f, 0f)))
         {
             if (_webBridge.IsRunning)
             {
@@ -470,6 +526,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             return;
 
         _repository.Changed -= OnRepositoryChanged;
+        _settingsBridge.SettingsChanged -= OnSettingsChangedForLocale;
     }
 
     private sealed class SnapshotWorkflowResolver(IReadOnlyList<WorkflowGraph> workflows) : IWorkflowResolver

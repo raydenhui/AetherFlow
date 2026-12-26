@@ -75,6 +75,13 @@ public static class ConfigurationMigration
             changed = true;
         }
 
+        var normalizedLanguage = AetherFlow.Core.Localization.LocalizationCatalog.NormalizeSetting(config.Language);
+        if (!string.Equals(config.Language, normalizedLanguage, StringComparison.Ordinal))
+        {
+            config.Language = normalizedLanguage;
+            changed = true;
+        }
+
         var normalizedEdge = config.DefaultEdgeStyle?.Trim().ToLowerInvariant() switch
         {
             "step" => "step",

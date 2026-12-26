@@ -21,11 +21,11 @@
       </div>
 
       <nav class="dash-nav">
-        <div class="dash-nav-label">Workspace</div>
+        <div class="dash-nav-label" data-i18n="nav.workspace">Workspace</div>
         <button id="nav-dash-workflows" class="dash-nav-item active" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-            <span>Workflows</span>
+            <span data-i18n="nav.workflows">Workflows</span>
           </span>
           <span id="nav-wf-count" class="dash-nav-count tabular">0</span>
         </button>
@@ -33,7 +33,7 @@
         <button id="nav-dash-executions" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
-            <span>Executions</span>
+            <span data-i18n="nav.executions">Executions</span>
           </span>
           <span id="nav-exec-count" class="dash-nav-count tabular">0</span>
         </button>
@@ -41,7 +41,7 @@
         <button id="nav-dash-nodes" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            <span>Nodes</span>
+            <span data-i18n="nav.nodes">Nodes</span>
           </span>
           <span id="nav-nodes-count" class="dash-nav-count tabular">0</span>
         </button>
@@ -49,88 +49,88 @@
         <button id="nav-dash-editor" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.8 7.6M16.8 8.2L13 15.8"/></svg>
-            <span>Canvas Editor</span>
+            <span data-i18n="nav.editor">Canvas Editor</span>
           </span>
         </button>
 
-        <div class="dash-nav-label">Configuration</div>
+        <div class="dash-nav-label" data-i18n="nav.configuration">Configuration</div>
         <button id="nav-dash-settings" class="dash-nav-item" type="button">
           <span class="dash-nav-left">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span>Plugin Settings</span>
+            <span data-i18n="nav.pluginSettings">Plugin Settings</span>
           </span>
         </button>
       </nav>
 
       <div class="dash-sidebar-footer">
-        <button id="dash-triggers-armed" class="triggers-armed-btn" type="button" title="Toggle global automatic workflow triggers">
+        <button id="dash-triggers-armed" class="triggers-armed-btn" type="button" title="Toggle global automatic workflow triggers" data-i18n-title="triggers.title">
           <span class="chip-dot"></span>
-          <span id="dash-triggers-armed-label">Triggers: Disarmed</span>
+          <span id="dash-triggers-armed-label" data-i18n="triggers.disarmed">Triggers: Disarmed</span>
         </button>
         <div class="bridge-card">
           <div class="bridge-card-top">
-            <span>Dalamud Bridge</span>
-            <span id="dash-bridge-status" class="bridge-status is-connecting"><span class="chip-dot"></span><span>Connecting</span></span>
+            <span data-i18n="bridge.title">Dalamud Bridge</span>
+            <span id="dash-bridge-status" class="bridge-status is-connecting"><span class="chip-dot"></span><span data-i18n="bridge.connecting">Connecting</span></span>
           </div>
           <div id="dash-bridge-port" class="bridge-card-sub">127.0.0.1 · Token Auth</div>
         </div>
-        <button id="btn-theme-dash" class="btn btn-ghost btn-sm" type="button" style="justify-content:flex-start;">Switch to Light Mode</button>
+        <button id="btn-theme-dash" class="btn btn-ghost btn-sm" type="button" style="justify-content:flex-start;" data-i18n="nav.switchLightMode">Switch to Light Mode</button>
       </div>
     </aside>
 
     <section id="dash-pane-workflows" class="dash-main">
       <div class="dash-header">
         <div>
-          <h1 class="dash-title">Workflows</h1>
-          <p class="dash-subtitle">Inspect validation health, manage automation graphs, and jump straight into the node editor.</p>
+          <h1 class="dash-title" data-i18n="nav.workflows">Workflows</h1>
+          <p class="dash-subtitle" data-i18n="dash.wfSubtitle">Inspect validation health, manage automation graphs, and jump straight into the node editor.</p>
         </div>
         <div class="dash-header-actions">
-          <button id="dash-btn-refresh" class="btn btn-ghost" type="button" title="Refresh workflows from plugin">Refresh</button>
+          <button id="dash-btn-refresh" class="btn btn-ghost" type="button" title="Refresh workflows from plugin" data-i18n="wf.refresh">Refresh</button>
           <button id="dash-btn-templates" class="btn" type="button" title="Create from curated starter templates">Templates</button>
-          <button id="dash-btn-import" class="btn" type="button">Import</button>
-          <button id="dash-btn-new" class="btn btn-primary" type="button">+ New Workflow</button>
+          <button id="dash-btn-import" class="btn" type="button" data-i18n="wf.import">Import</button>
+          <button id="dash-btn-new" class="btn btn-primary" type="button" data-i18n="wf.newPlus">+ New Workflow</button>
         </div>
       </div>
 
       <div id="dash-stat-strip" class="stat-strip">
         <button class="stat-card active" data-stat-filter="all" type="button">
-          <span class="stat-label"><span>Total Workflows</span></span>
+          <span class="stat-label"><span data-i18n="dash.totalWorkflows">Total Workflows</span></span>
           <span id="stat-total" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-valid" data-stat-filter="valid" type="button">
-          <span class="stat-label"><span>Valid &amp; Ready</span><span class="chip-dot" style="color:var(--success);"></span></span>
+          <span class="stat-label"><span data-i18n="dash.validReady">Valid &amp; Ready</span><span class="chip-dot" style="color:var(--success);"></span></span>
           <span id="stat-valid" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-warn" data-stat-filter="warnings" type="button">
-          <span class="stat-label"><span>With Warnings</span><span class="chip-dot" style="color:var(--warning);"></span></span>
+          <span class="stat-label"><span data-i18n="dash.withWarnings">With Warnings</span><span class="chip-dot" style="color:var(--warning);"></span></span>
           <span id="stat-warn" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-invalid" data-stat-filter="invalid" type="button">
-          <span class="stat-label"><span>Invalid (Blocked)</span><span class="chip-dot" style="color:var(--danger);"></span></span>
+          <span class="stat-label"><span data-i18n="dash.invalidBlocked">Invalid (Blocked)</span><span class="chip-dot" style="color:var(--danger);"></span></span>
           <span id="stat-invalid" class="stat-val tabular">0</span>
         </button>
       </div>
 
       <div class="dash-controls">
         <div class="dash-controls-left">
-          <input id="dash-search" class="input dash-search" type="search" placeholder="Filter workflows by name, ID, or description..." />
+          <input id="dash-search" class="input dash-search" type="search" placeholder="Filter workflows by name, ID, or description..." data-i18n-placeholder="wf.searchPlaceholder" />
           <div class="filter-pills" role="tablist">
-            <button class="filter-pill active" data-dash-filter="all" type="button">All</button>
-            <button class="filter-pill" data-dash-filter="valid" type="button">Valid</button>
-            <button class="filter-pill" data-dash-filter="warnings" type="button">Warnings</button>
-            <button class="filter-pill" data-dash-filter="invalid" type="button">Invalid</button>
+            <button class="filter-pill active" data-dash-filter="all" type="button" data-i18n="wf.all">All</button>
+            <button class="filter-pill" data-dash-filter="valid" type="button" data-i18n="wf.valid">Valid</button>
+            <button class="filter-pill" data-dash-filter="warnings" type="button" data-i18n="wf.warnings">Warnings</button>
+            <button class="filter-pill" data-dash-filter="invalid" type="button" data-i18n="wf.invalid">Invalid</button>
           </div>
         </div>
         <div class="dash-controls-right">
           <select id="dash-sort" class="input" style="width:155px;height:32px;">
-            <option value="updated">Sort: Updated</option>
-            <option value="name">Sort: Name (A–Z)</option>
-            <option value="status">Sort: Validity</option>
-            <option value="nodes">Sort: Node Count</option>
+            <option value="updated" data-i18n="dash.sortUpdated">Sort: Updated</option>
+            <option value="name" data-i18n="dash.sortName">Sort: Name (A–Z)</option>
+            <option value="status" data-i18n="dash.sortStatus">Sort: Validity</option>
+            <option value="nodes" data-i18n="dash.sortNodes">Sort: Node Count</option>
           </select>
           <div class="seg-tabs">
-            <button id="dash-view-list" class="seg-tab active" type="button">List</button>
-            <button id="dash-view-grid" class="seg-tab" type="button">Grid</button>
+            <button id="dash-view-list" class="seg-tab active" type="button" data-i18n="dash.viewList">List</button>
+            <button id="dash-view-grid" class="seg-tab" type="button" data-i18n="dash.viewGrid">Grid</button>
           </div>
         </div>
       </div>
@@ -142,45 +142,45 @@
     <section id="dash-pane-executions" class="dash-main hidden" aria-label="Execution history">
       <div class="dash-header">
         <div>
-          <h1 class="dash-title">Executions</h1>
-          <p class="dash-subtitle">Inspect persisted workflow runs, chronological node traces, scoped logs, and final variables.</p>
+          <h1 class="dash-title" data-i18n="exec.title">Executions</h1>
+          <p class="dash-subtitle" data-i18n="exec.subtitle">Inspect persisted workflow runs, chronological node traces, scoped logs, and final variables.</p>
         </div>
         <div class="dash-header-actions">
-          <button id="exec-btn-refresh" class="btn btn-ghost" type="button" title="Refresh execution history">Refresh</button>
-          <button id="exec-btn-clear" class="btn btn-danger" type="button" title="Clear stored execution history">Clear History</button>
+          <button id="exec-btn-refresh" class="btn btn-ghost" type="button" title="Refresh execution history" data-i18n="common.refresh">Refresh</button>
+          <button id="exec-btn-clear" class="btn btn-danger" type="button" title="Clear stored execution history" data-i18n="exec.clearAll">Clear History</button>
         </div>
       </div>
 
       <div id="exec-stat-strip" class="stat-strip">
         <button class="stat-card active" data-exec-stat="all" type="button">
-          <span class="stat-label"><span>Total Runs</span></span>
+          <span class="stat-label"><span data-i18n="exec.totalRuns">Total Runs</span></span>
           <span id="exec-stat-total" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-valid" data-exec-stat="completed" type="button">
-          <span class="stat-label"><span>Completed</span><span class="chip-dot" style="color:var(--success);"></span></span>
+          <span class="stat-label"><span data-i18n="run.completed">Completed</span><span class="chip-dot" style="color:var(--success);"></span></span>
           <span id="exec-stat-completed" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-invalid" data-exec-stat="faulted" type="button">
-          <span class="stat-label"><span>Faulted</span><span class="chip-dot" style="color:var(--danger);"></span></span>
+          <span class="stat-label"><span data-i18n="run.faulted">Faulted</span><span class="chip-dot" style="color:var(--danger);"></span></span>
           <span id="exec-stat-faulted" class="stat-val tabular">0</span>
         </button>
         <button class="stat-card stat-warn" data-exec-stat="aborted" type="button">
-          <span class="stat-label"><span>Aborted</span><span class="chip-dot" style="color:var(--warning);"></span></span>
+          <span class="stat-label"><span data-i18n="run.aborted">Aborted</span><span class="chip-dot" style="color:var(--warning);"></span></span>
           <span id="exec-stat-aborted" class="stat-val tabular">0</span>
         </button>
       </div>
 
       <div class="dash-controls">
         <div class="dash-controls-left">
-          <input id="exec-search" class="input dash-search" type="search" placeholder="Search run ID, workflow, error code, or message..." />
+          <input id="exec-search" class="input dash-search" type="search" placeholder="Search run ID, workflow, error code, or message..." data-i18n-placeholder="exec.searchPlaceholder" />
           <select id="exec-wf-filter" class="input" style="width:190px;height:32px;">
-            <option value="">All Workflows</option>
+            <option value="" data-i18n="exec.allWorkflows">All Workflows</option>
           </select>
           <div class="filter-pills" role="tablist">
-            <button class="filter-pill active" data-exec-filter="all" type="button">All</button>
-            <button class="filter-pill" data-exec-filter="completed" type="button">Completed</button>
-            <button class="filter-pill" data-exec-filter="faulted" type="button">Faulted</button>
-            <button class="filter-pill" data-exec-filter="aborted" type="button">Aborted</button>
+            <button class="filter-pill active" data-exec-filter="all" type="button" data-i18n="wf.all">All</button>
+            <button class="filter-pill" data-exec-filter="completed" type="button" data-i18n="run.completed">Completed</button>
+            <button class="filter-pill" data-exec-filter="faulted" type="button" data-i18n="run.faulted">Faulted</button>
+            <button class="filter-pill" data-exec-filter="aborted" type="button" data-i18n="run.aborted">Aborted</button>
           </div>
         </div>
         <div class="dash-controls-right">
@@ -190,7 +190,7 @@
 
       <div id="exec-list" class="exec-list"></div>
       <div id="exec-load-more-wrap" class="exec-load-more hidden">
-        <button id="exec-btn-load-more" class="btn btn-sm" type="button">Load More</button>
+        <button id="exec-btn-load-more" class="btn btn-sm" type="button" data-i18n="exec.loadMore">Load More</button>
       </div>
     </section>
 
@@ -199,24 +199,24 @@
       <div class="dash-header nodes-header">
         <div>
           <div class="nodes-title-row">
-            <h1 class="dash-title">Nodes</h1>
+            <h1 class="dash-title" data-i18n="nodes.title">Nodes</h1>
             <span id="nodes-total-pill" class="nodes-count-pill tabular">0 nodes</span>
           </div>
-          <p class="dash-subtitle">Grouped building blocks. Select any node for full parameters, outputs, and examples.</p>
+          <p class="dash-subtitle" data-i18n="nodes.subtitle">Grouped building blocks. Select any node for full parameters, outputs, and examples.</p>
         </div>
         <div class="dash-header-actions">
           <button id="btn-open-expr-ref" class="btn btn-ghost btn-sm" type="button">
             <svg class="ico" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            <span>Expressions</span>
+            <span data-i18n="nodes.expressions">Expressions</span>
           </button>
-          <button id="btn-nodes-toggle-all" class="btn btn-sm" type="button">Collapse All</button>
+          <button id="btn-nodes-toggle-all" class="btn btn-sm" type="button" data-i18n="nodes.collapseAll">Collapse All</button>
         </div>
       </div>
 
       <div class="nodes-controls">
         <div class="nodes-search-wrap">
           <svg class="ico nodes-search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="nodes-search" class="input nodes-search-input" type="search" placeholder="Search nodes, parameters, or errors..." />
+          <input id="nodes-search" class="input nodes-search-input" type="search" placeholder="Search nodes, parameters, or errors..." data-i18n-placeholder="nodes.searchPlaceholder" />
         </div>
         <div id="nodes-cat-pills" class="nodes-cat-pills" role="tablist" aria-label="Filter node categories"></div>
       </div>
@@ -231,39 +231,39 @@
   <div id="view-editor" class="app-shell hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <button id="btn-back-dashboard" class="home-back-btn" type="button" title="Back to Workflows Dashboard">
+        <button id="btn-back-dashboard" class="home-back-btn" type="button" title="Back to Workflows Dashboard" data-i18n-title="nav.backDashboard">
           <img class="home-back-logo" src="/icon.png" alt="" />
-          <span>Workflows</span>
+          <span data-i18n="nav.backDashboard">Workflows</span>
         </button>
 
         <div class="wf-switcher">
           <select id="wf-select" class="wf-select" aria-label="Select workflow"></select>
-          <span id="dirty-pill" class="dirty-pill hidden">Unsaved</span>
+          <span id="dirty-pill" class="dirty-pill hidden" data-i18n="nav.unsaved">Unsaved</span>
         </div>
         <div id="subwf-breadcrumb" class="subwf-breadcrumb hidden" aria-label="Sub-workflow caller breadcrumb"></div>
 
         <div class="menu-wrap">
-          <button id="btn-wf-menu" class="btn btn-ghost btn-sm" type="button">Actions ▾</button>
+          <button id="btn-wf-menu" class="btn btn-ghost btn-sm" type="button" data-i18n="nav.actions">Actions ▾</button>
           <div id="wf-menu" class="dropdown-menu hidden">
-            <button id="act-new" class="dropdown-item" type="button"><span>New Workflow</span></button>
-            <button id="act-rename" class="dropdown-item" type="button"><span>Rename Workflow</span></button>
-            <button id="act-duplicate-wf" class="dropdown-item" type="button"><span>Duplicate Workflow</span></button>
+            <button id="act-new" class="dropdown-item" type="button"><span data-i18n="wf.new">New Workflow</span></button>
+            <button id="act-rename" class="dropdown-item" type="button"><span data-i18n="wf.rename">Rename Workflow</span></button>
+            <button id="act-duplicate-wf" class="dropdown-item" type="button"><span data-i18n="wf.duplicate">Duplicate Workflow</span></button>
             <div class="dropdown-sep"></div>
-            <button id="act-import" class="dropdown-item" type="button"><span>Import (Share Code / JSON)</span></button>
-            <button id="act-export" class="dropdown-item" type="button"><span>Export JSON</span></button>
-            <button id="act-copy-json" class="dropdown-item" type="button"><span>Copy JSON</span></button>
+            <button id="act-import" class="dropdown-item" type="button"><span data-i18n="wf.import">Import (Share Code / JSON)</span></button>
+            <button id="act-export" class="dropdown-item" type="button"><span data-i18n="wf.export">Export JSON</span></button>
+            <button id="act-copy-json" class="dropdown-item" type="button"><span data-i18n="wf.copyJson">Copy JSON</span></button>
             <button id="act-copy-share-code" class="dropdown-item" type="button"><span>Copy Share Code (AF1)</span></button>
-            <button id="act-backups" class="dropdown-item" type="button"><span>Version Backups…</span></button>
+            <button id="act-backups" class="dropdown-item" type="button"><span data-i18n="wf.backups">Version Backups…</span></button>
             <div class="dropdown-sep"></div>
-            <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span>Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
+            <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span data-i18n="wf.delete">Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
           </div>
         </div>
 
-        <button id="btn-save" class="btn btn-primary btn-sm" type="button" title="Save workflow (Ctrl+S)">Save</button>
-        <button id="btn-open-triggers" class="btn btn-ghost btn-sm" type="button" title="Configure automatic triggers for this workflow">Triggers (<span id="btn-triggers-count" class="tabular">0</span>)</button>
-        <button id="btn-triggers-armed" class="triggers-armed-btn" type="button" title="Global master switch for automatic workflow triggers">
+        <button id="btn-save" class="btn btn-primary btn-sm" type="button" title="Save workflow (Ctrl+S)" data-i18n="nav.save">Save</button>
+        <button id="btn-open-triggers" class="btn btn-ghost btn-sm" type="button" title="Configure automatic triggers for this workflow" data-i18n-title="triggers.title"><span data-i18n="triggers.button">Triggers</span> (<span id="btn-triggers-count" class="tabular">0</span>)</button>
+        <button id="btn-triggers-armed" class="triggers-armed-btn" type="button" title="Global master switch for automatic workflow triggers" data-i18n-title="triggers.title">
           <span class="chip-dot"></span>
-          <span id="btn-triggers-armed-label">Triggers: Off</span>
+          <span id="btn-triggers-armed-label" data-i18n="triggers.off">Triggers: Off</span>
         </button>
       </div>
 
@@ -271,46 +271,46 @@
         <div class="run-cluster">
           <button id="btn-run" class="btn btn-run" type="button">
             <svg class="ico-fill" viewBox="0 0 16 16"><path d="M4.2 2.8a.75.75 0 0 1 1.13-.65l8.2 4.85a.75.75 0 0 1 0 1.3l-8.2 4.85A.75.75 0 0 1 4.2 12.5V2.8z"/></svg>
-            <span>Run</span>
+            <span data-i18n="run.start">Run</span>
           </button>
           <button id="btn-dry-run" class="btn btn-dry-run" type="button" title="Simulate workflow safely without clicking live FFXIV UI">
-            <span>Dry Run</span>
+            <span data-i18n="run.dryRun">Dry Run</span>
           </button>
           <button id="btn-pause" class="btn btn-pause" type="button" disabled>
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>
-            <span id="btn-pause-label">Pause</span>
+            <span id="btn-pause-label" data-i18n="run.pause">Pause</span>
           </button>
           <button id="btn-step" class="btn btn-step" type="button">
             <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-            <span>Step</span>
+            <span data-i18n="run.step">Step</span>
           </button>
           <button id="btn-stop" class="btn btn-danger-soft" type="button" disabled>
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6"/></svg>
-            <span>Stop</span>
+            <span data-i18n="run.stop">Stop</span>
           </button>
           <div class="run-cluster-sep"></div>
           <span id="run-status-pill" class="run-status-pill">
             <span class="status-dot"></span>
-            <span id="run-status-text">IDLE</span>
+            <span id="run-status-text" data-i18n="run.idle">IDLE</span>
           </span>
-          <span id="run-dry-pill" class="dry-run-pill hidden" title="Safe simulation mode active — zero live FFXIV UI clicks">DRY RUN</span>
+          <span id="run-dry-pill" class="dry-run-pill hidden" title="Safe simulation mode active — zero live FFXIV UI clicks" data-i18n="run.dryRunBadge">DRY RUN</span>
         </div>
       </div>
 
       <div class="topbar-right">
         <span id="ws-pill" class="chip chip-warn" title="Loopback WebSocket bridge status">
           <span class="chip-dot"></span>
-          <span id="ws-pill-text">Connecting</span>
+          <span id="ws-pill-text" data-i18n="bridge.connecting">Connecting</span>
         </span>
         <button id="val-chip" class="chip chip-ok chip-btn" type="button" title="Inspect validation status in left Console">
           <span class="chip-dot"></span>
           <span id="val-chip-text">Valid</span>
         </button>
-        <button id="btn-settings" class="btn btn-ghost btn-sm" type="button" title="Plugin & Studio Settings">
+        <button id="btn-settings" class="btn btn-ghost btn-sm" type="button" title="Plugin & Studio Settings" data-i18n-title="settings.title">
           <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Settings</span>
+          <span data-i18n="nav.settings">Settings</span>
         </button>
-        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="Switch light / dark canvas">Light</button>
+        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="Switch light / dark canvas" data-i18n="nav.themeLight">Light</button>
       </div>
     </header>
 
@@ -325,28 +325,28 @@
 
       <!-- Top-Left Canvas Floating Action Rail: Add Node + Variables + Game State -->
       <div id="dock-reopen-bar" class="dock-reopen-bar">
-        <button id="btn-dock-open" class="btn btn-primary btn-sm" type="button">+ Add Node</button>
-        <button id="btn-dock-open-vars" class="btn btn-ghost btn-sm" type="button">Variables</button>
-        <button id="btn-dock-open-game" class="btn btn-ghost btn-sm" type="button">Game State</button>
+        <button id="btn-dock-open" class="btn btn-primary btn-sm" type="button" data-i18n="dock.addNode">+ Add Node</button>
+        <button id="btn-dock-open-vars" class="btn btn-ghost btn-sm" type="button" data-i18n="dock.variables">Variables</button>
+        <button id="btn-dock-open-game" class="btn btn-ghost btn-sm" type="button" data-i18n="dock.gameState">Game State</button>
       </div>
 
       <!-- Floating Left Dock: Nodes / Variables / Game State -->
       <aside id="left-dock" class="floating-dock collapsed">
         <div class="dock-head">
           <div class="seg-tabs" role="tablist">
-            <button id="tab-nodes" class="seg-tab active" type="button" role="tab">Nodes</button>
-            <button id="tab-vars" class="seg-tab" type="button" role="tab">Variables</button>
-            <button id="tab-game" class="seg-tab" type="button" role="tab">Game State</button>
+            <button id="tab-nodes" class="seg-tab active" type="button" role="tab" data-i18n="dock.nodes">Nodes</button>
+            <button id="tab-vars" class="seg-tab" type="button" role="tab" data-i18n="dock.variables">Variables</button>
+            <button id="tab-game" class="seg-tab" type="button" role="tab" data-i18n="dock.gameState">Game State</button>
           </div>
-          <button id="btn-dock-close" class="btn btn-ghost btn-xs" type="button" title="Collapse sidebar">Hide</button>
+          <button id="btn-dock-close" class="btn btn-ghost btn-xs" type="button" title="Collapse sidebar" data-i18n="dock.hide">Hide</button>
         </div>
 
         <!-- Nodes Tab -->
         <div id="pane-nodes" class="dock-body">
-          <input id="palette-search" class="search-input" type="search" placeholder="Search built-in nodes..." />
+          <input id="palette-search" class="search-input" type="search" placeholder="Search built-in nodes..." data-i18n-placeholder="dock.paletteSearch" />
           <div id="palette-list" class="scroll-area"></div>
           <button id="btn-palette-open-guide" class="palette-guide-link" type="button">
-            <span>Browse Full Nodes Catalog</span>
+            <span data-i18n="dock.browseCatalog">Browse Full Nodes Catalog</span>
             <span aria-hidden="true">→</span>
           </button>
         </div>
@@ -354,8 +354,8 @@
         <!-- Variables Tab -->
         <div id="pane-vars" class="dock-body hidden">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span style="font-size:11.5px;color:var(--muted);">Click chip to copy expression</span>
-            <button id="btn-add-var" class="btn btn-primary btn-xs" type="button">+ Variable</button>
+            <span style="font-size:11.5px;color:var(--muted);" data-i18n="dock.copyExprHint">Click chip to copy expression</span>
+            <button id="btn-add-var" class="btn btn-primary btn-xs" type="button" data-i18n="dock.addVariable">+ Variable</button>
           </div>
           <div id="var-list" class="scroll-area"></div>
         </div>
@@ -363,10 +363,10 @@
         <!-- Game State Tab -->
         <div id="pane-game" class="dock-body hidden">
           <div id="gs-status-banner" class="gs-status-banner">
-            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="chip-dot"></span><span id="gs-status-label">Live Snapshot</span></span>
-            <button id="btn-gs-refresh" class="btn btn-xs" type="button" title="Request fresh FFXIV snapshot">Refresh</button>
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="chip-dot"></span><span id="gs-status-label" data-i18n="dock.liveSnapshot">Live Snapshot</span></span>
+            <button id="btn-gs-refresh" class="btn btn-xs" type="button" title="Request fresh FFXIV snapshot" data-i18n="common.refresh">Refresh</button>
           </div>
-          <input id="gs-search" class="search-input" type="search" placeholder="Filter metrics, namespaces, or aliases..." />
+          <input id="gs-search" class="search-input" type="search" placeholder="Filter metrics, namespaces, or aliases..." data-i18n-placeholder="dock.gsSearch" />
           <div id="game-state-list" class="scroll-area"></div>
         </div>
       </aside>
@@ -375,17 +375,17 @@
       <aside id="console-drawer" class="console-drawer-left closed" aria-label="Console and diagnostics">
         <div class="console-head">
           <div class="console-head-top">
-            <span class="console-title">Console &amp; Diagnostics</span>
+            <span class="console-title" data-i18n="console.title">Console &amp; Diagnostics</span>
             <div style="display:flex;align-items:center;gap:5px;">
-              <button id="btn-clear-logs" class="btn btn-ghost btn-xs" type="button">Clear</button>
-              <button id="btn-close-console" class="btn btn-ghost btn-xs" type="button">Close</button>
+              <button id="btn-clear-logs" class="btn btn-ghost btn-xs" type="button" data-i18n="console.clear">Clear</button>
+              <button id="btn-close-console" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
             </div>
           </div>
           <div class="console-head-tabs">
             <div class="seg-tabs">
-              <button id="ctab-logs" class="seg-tab active" type="button">Logs</button>
-              <button id="ctab-val" class="seg-tab" type="button">Validation</button>
-              <button id="ctab-history" class="seg-tab" type="button">History</button>
+              <button id="ctab-logs" class="seg-tab active" type="button" data-i18n="console.logs">Logs</button>
+              <button id="ctab-val" class="seg-tab" type="button" data-i18n="console.validation">Validation</button>
+              <button id="ctab-history" class="seg-tab" type="button" data-i18n="console.history">History</button>
             </div>
             <span id="drawer-step-counter" class="mono tabular" style="font-size:11px;color:var(--muted);">0 steps</span>
           </div>
@@ -397,55 +397,55 @@
 
       <!-- Floating Edge Customizer Bar -->
       <div id="edge-customizer" class="edge-customizer hidden" role="toolbar" aria-label="Customize selected wire">
-        <span class="edge-cust-title">Wire</span>
+        <span class="edge-cust-title" data-i18n="wire.title">Wire</span>
         <div class="seg-tabs" id="edge-style-tabs">
-          <button class="seg-tab" data-edge-style="bezier" type="button">Bezier</button>
-          <button class="seg-tab" data-edge-style="step" type="button">Step</button>
-          <button class="seg-tab" data-edge-style="straight" type="button">Straight</button>
+          <button class="seg-tab" data-edge-style="bezier" type="button" data-i18n="wire.bezier">Bezier</button>
+          <button class="seg-tab" data-edge-style="step" type="button" data-i18n="wire.step">Step</button>
+          <button class="seg-tab" data-edge-style="straight" type="button" data-i18n="wire.straight">Straight</button>
         </div>
         <div class="seg-tabs hidden" id="edge-loop-side-tabs">
-          <button class="seg-tab" data-loop-side="top" type="button">Loop Top</button>
-          <button class="seg-tab" data-loop-side="bottom" type="button">Loop Bottom</button>
+          <button class="seg-tab" data-loop-side="top" type="button" data-i18n="wire.loopTop">Loop Top</button>
+          <button class="seg-tab" data-loop-side="bottom" type="button" data-i18n="wire.loopBottom">Loop Bottom</button>
         </div>
-        <button id="btn-edge-above" class="btn btn-xs" type="button" title="Keep wire rendered above node cards">Above Nodes</button>
+        <button id="btn-edge-above" class="btn btn-xs" type="button" title="Keep wire rendered above node cards" data-i18n="wire.aboveNodes">Above Nodes</button>
         <div class="dock-divider"></div>
         <div id="edge-color-swatches" class="color-swatches" title="Wire color"></div>
         <div class="dock-divider"></div>
-        <button id="btn-edge-label" class="btn btn-ghost btn-xs" type="button">Label</button>
-        <button id="btn-edge-bend" class="btn btn-ghost btn-xs" type="button" title="Toggle midpoint bend handle (or drag wire directly)">Bend</button>
-        <button id="btn-edge-reset" class="btn btn-ghost btn-xs" type="button">Reset Bend</button>
-        <button id="btn-edge-delete" class="btn btn-danger-soft btn-xs" type="button">Delete</button>
-        <button id="btn-edge-close" class="btn btn-ghost btn-xs" type="button">Done</button>
+        <button id="btn-edge-label" class="btn btn-ghost btn-xs" type="button" data-i18n="wire.label">Label</button>
+        <button id="btn-edge-bend" class="btn btn-ghost btn-xs" type="button" title="Toggle midpoint bend handle (or drag wire directly)" data-i18n="wire.bend">Bend</button>
+        <button id="btn-edge-reset" class="btn btn-ghost btn-xs" type="button" data-i18n="wire.resetBend">Reset Bend</button>
+        <button id="btn-edge-delete" class="btn btn-danger-soft btn-xs" type="button" data-i18n="common.delete">Delete</button>
+        <button id="btn-edge-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.done">Done</button>
       </div>
 
       <!-- Floating Multi-Selection Action Bar -->
       <div id="selection-bar" class="selection-bar hidden" role="toolbar" aria-label="Multi-node selection actions">
         <span id="sel-bar-count" class="sel-bar-count tabular">2 selected</span>
         <div class="dock-divider"></div>
-        <button id="btn-sel-copy" class="btn btn-ghost btn-xs" type="button" title="Copy selected nodes (Ctrl+C)">Copy</button>
-        <button id="btn-sel-dup" class="btn btn-ghost btn-xs" type="button" title="Duplicate selected nodes (Ctrl+D)">Duplicate</button>
+        <button id="btn-sel-copy" class="btn btn-ghost btn-xs" type="button" title="Copy selected nodes (Ctrl+C)" data-i18n="sel.copy">Copy</button>
+        <button id="btn-sel-dup" class="btn btn-ghost btn-xs" type="button" title="Duplicate selected nodes (Ctrl+D)" data-i18n="sel.duplicate">Duplicate</button>
         <div class="menu-wrap">
-          <button id="btn-sel-align" class="btn btn-ghost btn-xs" type="button" aria-haspopup="menu" aria-expanded="false" title="Align or distribute selected nodes">Align ▾</button>
+          <button id="btn-sel-align" class="btn btn-ghost btn-xs" type="button" aria-haspopup="menu" aria-expanded="false" title="Align or distribute selected nodes" data-i18n="sel.align">Align ▾</button>
           <div id="sel-align-menu" class="dropdown-menu sel-align-menu hidden" role="menu">
-            <button class="dropdown-item" data-align-mode="left" type="button"><span>Align Left</span></button>
-            <button class="dropdown-item" data-align-mode="centerX" type="button"><span>Align Center X</span></button>
-            <button class="dropdown-item" data-align-mode="right" type="button"><span>Align Right</span></button>
+            <button class="dropdown-item" data-align-mode="left" type="button"><span data-i18n="sel.alignLeft">Align Left</span></button>
+            <button class="dropdown-item" data-align-mode="centerX" type="button"><span data-i18n="sel.alignCenterX">Align Center X</span></button>
+            <button class="dropdown-item" data-align-mode="right" type="button"><span data-i18n="sel.alignRight">Align Right</span></button>
             <div class="dropdown-sep"></div>
-            <button class="dropdown-item" data-align-mode="top" type="button"><span>Align Top</span></button>
-            <button class="dropdown-item" data-align-mode="centerY" type="button"><span>Align Middle Y</span></button>
-            <button class="dropdown-item" data-align-mode="bottom" type="button"><span>Align Bottom</span></button>
+            <button class="dropdown-item" data-align-mode="top" type="button"><span data-i18n="sel.alignTop">Align Top</span></button>
+            <button class="dropdown-item" data-align-mode="centerY" type="button"><span data-i18n="sel.alignMiddleY">Align Middle Y</span></button>
+            <button class="dropdown-item" data-align-mode="bottom" type="button"><span data-i18n="sel.alignBottom">Align Bottom</span></button>
             <div class="dropdown-sep"></div>
-            <button class="dropdown-item" data-align-mode="distributeH" type="button"><span>Distribute Horizontally</span></button>
-            <button class="dropdown-item" data-align-mode="distributeV" type="button"><span>Distribute Vertically</span></button>
+            <button class="dropdown-item" data-align-mode="distributeH" type="button"><span data-i18n="sel.distributeH">Distribute Horizontally</span></button>
+            <button class="dropdown-item" data-align-mode="distributeV" type="button"><span data-i18n="sel.distributeV">Distribute Vertically</span></button>
           </div>
         </div>
-        <button id="btn-sel-tidy" class="btn btn-ghost btn-xs" type="button" title="Tidy selected subgraph without disturbing other nodes">Tidy Selection</button>
-        <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes">Disconnect</button>
+        <button id="btn-sel-tidy" class="btn btn-ghost btn-xs" type="button" title="Tidy selected subgraph without disturbing other nodes" data-i18n="sel.tidySelection">Tidy Selection</button>
+        <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes" data-i18n="sel.disconnect">Disconnect</button>
         <div id="selection-bar-ext-slot" class="sel-bar-ext-slot">
-          <button id="btn-sel-mute" class="btn btn-ghost btn-xs" type="button" title="Mute or unmute selected nodes (D)">Mute</button>
+          <button id="btn-sel-mute" class="btn btn-ghost btn-xs" type="button" title="Mute or unmute selected nodes (D)" data-i18n="sel.mute">Mute</button>
         </div>
         <div class="dock-divider"></div>
-        <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)">Delete</button>
+        <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)" data-i18n="sel.delete">Delete</button>
       </div>
 
       <!-- Floating Right Node Settings Inspector Drawer -->
@@ -455,7 +455,7 @@
             <div id="insp-heading" class="insp-heading">Node Settings</div>
             <div class="insp-header-right">
               <span id="insp-node-id" class="insp-node-id-badge"></span>
-              <button id="btn-close-insp" class="btn btn-ghost btn-xs" type="button" title="Close panel">Close</button>
+              <button id="btn-close-insp" class="btn btn-ghost btn-xs" type="button" title="Close panel" data-i18n="insp.close">Close</button>
             </div>
           </div>
 
@@ -463,17 +463,17 @@
             <div id="insp-subtitle" class="insp-subtitle">core.start</div>
             <div class="insp-actions">
               <button id="btn-insp-help" class="btn btn-ghost btn-xs" type="button" title="See node details &amp; outputs">?</button>
-              <button id="btn-expand-studio" class="btn btn-xs" type="button" title="Open full 3-column studio (double-click node)">Expand</button>
-              <button id="btn-dup-node" class="btn btn-ghost btn-xs" type="button" title="Duplicate (Ctrl+D)">Dup</button>
-              <button id="btn-del-node" class="btn btn-danger-soft btn-xs" type="button" title="Delete (Del)">Del</button>
+              <button id="btn-expand-studio" class="btn btn-xs" type="button" title="Open full 3-column studio (double-click node)" data-i18n="insp.expand">Expand</button>
+              <button id="btn-dup-node" class="btn btn-ghost btn-xs" type="button" title="Duplicate (Ctrl+D)" data-i18n="insp.dup">Dup</button>
+              <button id="btn-del-node" class="btn btn-danger-soft btn-xs" type="button" title="Delete (Del)" data-i18n="insp.del">Del</button>
             </div>
           </div>
 
           <div class="insp-tabs-row">
             <div class="seg-tabs" role="tablist">
-              <button class="seg-tab active" data-insp-tab="params" type="button">Parameters</button>
-              <button class="seg-tab" data-insp-tab="resilience" type="button">Resilience</button>
-              <button class="seg-tab" data-insp-tab="pin" type="button">Pin Output</button>
+              <button class="seg-tab active" data-insp-tab="params" type="button" data-i18n="insp.params">Parameters</button>
+              <button class="seg-tab" data-insp-tab="resilience" type="button" data-i18n="insp.resilience">Resilience</button>
+              <button class="seg-tab" data-insp-tab="pin" type="button" data-i18n="insp.pin">Pin Output</button>
             </div>
           </div>
         </div>
@@ -482,7 +482,7 @@
 
       <!-- Bottom-Left Console Toggle Pill -->
       <button id="console-pill" class="console-pill" type="button" title="Toggle left-side Console panel">
-        <span class="console-pill-label" style="font-weight:700;font-size:11.5px;">Console</span>
+        <span class="console-pill-label" style="font-weight:700;font-size:11.5px;" data-i18n="console.short">Console</span>
         <span id="console-step-count" class="console-step-badge mono tabular" style="font-size:11px;color:var(--accent);">0 steps</span>
         <span id="console-last-msg" class="console-pill-preview">Right-click canvas, nodes, or wires for quick actions.</span>
       </button>
@@ -490,22 +490,22 @@
       <!-- Floating Bottom-Center Canvas Toolbar -->
       <div class="canvas-dock-bottom">
         <div id="canvas-tool-tabs" class="seg-tabs tool-mode-tabs" role="tablist" aria-label="Canvas tool mode">
-          <button id="btn-tool-select" class="seg-tab active" data-canvas-tool="select" type="button" title="Select &amp; Marquee mode (V)">Select <span class="kbd-chip">V</span></button>
-          <button id="btn-tool-pan" class="seg-tab" data-canvas-tool="pan" type="button" title="Hand / Pan mode (H or hold Space)">Pan <span class="kbd-chip">H</span></button>
+          <button id="btn-tool-select" class="seg-tab active" data-canvas-tool="select" type="button" title="Select &amp; Marquee mode (V)"><span data-i18n="toolbar.select">Select</span> <span class="kbd-chip">V</span></button>
+          <button id="btn-tool-pan" class="seg-tab" data-canvas-tool="pan" type="button" title="Hand / Pan mode (H or hold Space)"><span data-i18n="toolbar.pan">Pan</span> <span class="kbd-chip">H</span></button>
         </div>
         <div class="dock-divider"></div>
-        <button id="btn-undo" class="btn btn-ghost btn-xs" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
-        <button id="btn-redo" class="btn btn-ghost btn-xs" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
+        <button id="btn-undo" class="btn btn-ghost btn-xs" type="button" title="Undo (Ctrl+Z)" data-i18n="toolbar.undo" disabled>Undo</button>
+        <button id="btn-redo" class="btn btn-ghost btn-xs" type="button" title="Redo (Ctrl+Y)" data-i18n="toolbar.redo" disabled>Redo</button>
         <div class="dock-divider"></div>
         <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom out">−</button>
         <span id="zoom-label" class="zoom-readout tabular">100%</span>
         <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom in">+</button>
-        <button id="btn-fit" class="btn btn-ghost btn-xs" type="button" title="Fit graph to view">Fit</button>
-        <button id="btn-auto-layout" class="btn btn-ghost btn-xs" type="button" title="Collision-free layered layout">Tidy</button>
+        <button id="btn-fit" class="btn btn-ghost btn-xs" type="button" title="Fit graph to view" data-i18n="toolbar.fit">Fit</button>
+        <button id="btn-auto-layout" class="btn btn-ghost btn-xs" type="button" title="Collision-free layered layout" data-i18n="toolbar.tidy">Tidy</button>
         <div class="dock-divider"></div>
-        <button id="btn-minimap" class="btn btn-ghost btn-xs" type="button" title="Toggle canvas minimap (M)">Map <span class="kbd-chip">M</span></button>
-        <button id="btn-cmd-palette" class="btn btn-ghost btn-xs" type="button" title="Command palette (Ctrl+K)">Search <span class="kbd-chip">Ctrl+K</span></button>
-        <button id="btn-shortcuts" class="btn btn-ghost btn-xs" type="button" title="Keyboard shortcuts (?)">?</button>
+        <button id="btn-minimap" class="btn btn-ghost btn-xs" type="button" title="Toggle canvas minimap (M)"><span data-i18n="toolbar.map">Map</span> <span class="kbd-chip">M</span></button>
+        <button id="btn-cmd-palette" class="btn btn-ghost btn-xs" type="button" title="Command palette (Ctrl+K)"><span data-i18n="toolbar.search">Search</span> <span class="kbd-chip">Ctrl+K</span></button>
+        <button id="btn-shortcuts" class="btn btn-ghost btn-xs" type="button" title="Keyboard shortcuts (?)" data-i18n-title="toolbar.shortcuts">?</button>
       </div>
 
       <!-- Floating Bottom-Right SVG Minimap -->
@@ -525,7 +525,7 @@
       <span class="kbd-hint">↑↓ · Enter · Esc</span>
     </div>
     <div class="quick-picker-search-wrap">
-      <input id="quick-picker-search" class="input quick-picker-search" type="search" placeholder="Search nodes..." autocomplete="off" />
+      <input id="quick-picker-search" class="input quick-picker-search" type="search" placeholder="Search nodes..." data-i18n-placeholder="quickPicker.searchPlaceholder" autocomplete="off" />
     </div>
     <div id="quick-picker-list" class="quick-picker-list" role="listbox"></div>
     <div id="quick-picker-footer" class="quick-picker-footer hidden"></div>
@@ -541,21 +541,21 @@
           <span id="studio-type" class="mono" style="font-size:11.5px;color:var(--muted);flex-shrink:0;"></span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button id="btn-studio-test" class="btn btn-run btn-sm" type="button">Test This Node</button>
-          <button id="btn-studio-close" class="btn btn-sm" type="button">Done</button>
+          <button id="btn-studio-test" class="btn btn-run btn-sm" type="button" data-i18n="studio.testNode">Test This Node</button>
+          <button id="btn-studio-close" class="btn btn-sm" type="button" data-i18n="common.done">Done</button>
         </div>
       </div>
       <div class="studio-cols">
         <div class="studio-col">
-          <div class="studio-col-head"><span>Available Context</span><span style="font-weight:500;">Click to insert</span></div>
+          <div class="studio-col-head"><span data-i18n="studio.availableContext">Available Context</span><span style="font-weight:500;" data-i18n="studio.clickToInsert">Click to insert</span></div>
           <div id="studio-context-list" class="studio-col-body"></div>
         </div>
         <div class="studio-col">
-          <div class="studio-col-head"><span>Parameters &amp; Resilience</span><span id="studio-node-id" class="mono"></span></div>
+          <div class="studio-col-head"><span data-i18n="studio.paramsAndResilience">Parameters &amp; Resilience</span><span id="studio-node-id" class="mono"></span></div>
           <div id="studio-params-body" class="studio-col-body"></div>
         </div>
         <div class="studio-col">
-          <div class="studio-col-head"><span>Pin Output</span><span id="studio-pin-status" class="mono"></span></div>
+          <div class="studio-col-head"><span data-i18n="insp.pin">Pin Output</span><span id="studio-pin-status" class="mono"></span></div>
           <div id="studio-output-body" class="studio-col-body"></div>
         </div>
       </div>
@@ -568,26 +568,26 @@
       <div class="studio-head">
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="brand-logo" style="width:24px;height:24px;font-size:11px;">AF</span>
-          <span style="font-size:15.5px;font-weight:700;letter-spacing:-0.02em;">Plugin &amp; Studio Settings</span>
+          <span style="font-size:15.5px;font-weight:700;letter-spacing:-0.02em;" data-i18n="settings.title">Plugin &amp; Studio Settings</span>
           <span class="mono" style="font-size:11px;color:var(--muted);">AetherFlow Configuration v1</span>
         </div>
-        <button id="btn-settings-close" class="btn btn-ghost btn-sm" type="button">Close</button>
+        <button id="btn-settings-close" class="btn btn-ghost btn-sm" type="button" data-i18n="common.close">Close</button>
       </div>
       <div class="settings-layout">
         <div class="settings-nav">
-          <button class="settings-nav-btn active" data-settings-tab="safety" type="button">Safety &amp; Failsafes</button>
-          <button class="settings-nav-btn" data-settings-tab="server" type="button">Web Bridge</button>
-          <button class="settings-nav-btn" data-settings-tab="canvas" type="button">Canvas &amp; Wires</button>
+          <button class="settings-nav-btn active" data-settings-tab="safety" type="button" data-i18n="settings.safety">Safety &amp; Failsafes</button>
+          <button class="settings-nav-btn" data-settings-tab="server" type="button" data-i18n="settings.server">Web Bridge</button>
+          <button class="settings-nav-btn" data-settings-tab="canvas" type="button" data-i18n="settings.canvas">Canvas &amp; Wires</button>
           <button class="settings-nav-btn" data-settings-tab="extensions" type="button">Extensions &amp; Packs</button>
-          <button class="settings-nav-btn" data-settings-tab="diagnostics" type="button">Diagnostics</button>
+          <button class="settings-nav-btn" data-settings-tab="diagnostics" type="button" data-i18n="settings.diagnostics">Diagnostics</button>
         </div>
         <div id="settings-content" class="settings-content"></div>
       </div>
       <div class="settings-footer">
-        <button id="btn-settings-reset" class="btn btn-ghost btn-sm" type="button">Reset Defaults</button>
+        <button id="btn-settings-reset" class="btn btn-ghost btn-sm" type="button" data-i18n="settings.resetDefaults">Reset Defaults</button>
         <div style="display:flex;gap:8px;">
-          <button id="btn-settings-cancel" class="btn btn-sm" type="button">Cancel</button>
-          <button id="btn-settings-save" class="btn btn-primary btn-sm" type="button">Save Settings</button>
+          <button id="btn-settings-cancel" class="btn btn-sm" type="button" data-i18n="settings.cancel">Cancel</button>
+          <button id="btn-settings-save" class="btn btn-primary btn-sm" type="button" data-i18n="settings.saveApply">Save Settings</button>
         </div>
       </div>
     </div>
@@ -598,15 +598,15 @@
     <div class="dialog-card">
       <div class="dialog-head">
         <h3 id="dialog-title" class="dialog-title">Dialog</h3>
-        <button id="dialog-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+        <button id="dialog-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <form id="dialog-form" class="dialog-body" novalidate>
         <div id="dialog-content"></div>
         <div id="dialog-error" class="dialog-error hidden"></div>
         <div class="dialog-footer">
-          <button id="dialog-cancel" class="btn" type="button">Cancel</button>
-          <button id="dialog-secondary" class="btn hidden" type="button">Discard</button>
-          <button id="dialog-confirm" class="btn btn-primary" type="submit">Confirm</button>
+          <button id="dialog-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
+          <button id="dialog-secondary" class="btn hidden" type="button" data-i18n="common.discard">Discard</button>
+          <button id="dialog-confirm" class="btn btn-primary" type="submit" data-i18n="common.confirm">Confirm</button>
         </div>
       </form>
     </div>
@@ -616,7 +616,7 @@
   <div id="cmd-palette-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="cmd-palette-modal">
       <div class="cmd-palette-head">
-        <input id="cmd-palette-input" class="input cmd-palette-input" type="search" placeholder="Jump to node, add node, run action, or switch workflow..." autocomplete="off" />
+        <input id="cmd-palette-input" class="input cmd-palette-input" type="search" placeholder="Jump to node, add node, run action, or switch workflow..." data-i18n-placeholder="cmdPalette.placeholder" autocomplete="off" />
         <span class="kbd-hint">↑↓ · Enter · Esc</span>
       </div>
       <div id="cmd-palette-list" class="cmd-palette-list" role="listbox"></div>
@@ -629,20 +629,20 @@
       <div class="dialog-header live-picker-head">
         <span id="live-picker-title">Pick Item</span>
         <div class="live-picker-head-actions">
-          <button id="live-picker-refresh" class="btn btn-xs" type="button">Refresh</button>
-          <button id="live-picker-close" class="btn btn-ghost btn-xs" type="button" aria-label="Close picker">Close</button>
+          <button id="live-picker-refresh" class="btn btn-xs" type="button" data-i18n="common.refresh">Refresh</button>
+          <button id="live-picker-close" class="btn btn-ghost btn-xs" type="button" aria-label="Close picker" data-i18n="common.close">Close</button>
         </div>
       </div>
       <div class="dialog-body live-picker-body">
         <div id="live-picker-tabs" class="live-picker-tabs hidden" role="tablist">
-          <button id="live-picker-tab-inv" class="live-picker-tab active" data-lp-tab="inventory" type="button" role="tab" aria-selected="true">In Inventory</button>
-          <button id="live-picker-tab-all" class="live-picker-tab" data-lp-tab="all" type="button" role="tab" aria-selected="false">All Items</button>
+          <button id="live-picker-tab-inv" class="live-picker-tab active" data-lp-tab="inventory" type="button" role="tab" aria-selected="true" data-i18n="picker.inInventory">In Inventory</button>
+          <button id="live-picker-tab-all" class="live-picker-tab" data-lp-tab="all" type="button" role="tab" aria-selected="false" data-i18n="picker.allItems">All Items</button>
         </div>
         <label id="live-picker-option-row" class="live-picker-option hidden">
           <input id="live-picker-extra-check" type="checkbox" />
           <span id="live-picker-extra-label"></span>
         </label>
-        <input id="live-picker-search" class="input" type="search" placeholder="Search..." autocomplete="off" />
+        <input id="live-picker-search" class="input" type="search" placeholder="Search..." data-i18n-placeholder="picker.searchPlaceholder" autocomplete="off" />
         <div id="live-picker-list" class="live-picker-list"></div>
       </div>
     </div>
@@ -720,10 +720,10 @@
     <div class="shortcuts-modal">
       <div class="dialog-header">
         <div style="display:flex;align-items:center;gap:9px;">
-          <h3 id="shortcuts-title">Keyboard Shortcuts</h3>
+          <h3 id="shortcuts-title" data-i18n="shortcuts.title">Keyboard Shortcuts</h3>
           <kbd class="shortcut-kbd">?</kbd>
         </div>
-        <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+        <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <div id="shortcuts-body" class="shortcuts-body"></div>
     </div>
@@ -740,20 +740,20 @@
           </div>
           <h2 id="nd-title" class="detail-drawer-title">Node Details</h2>
         </div>
-        <button id="btn-close-nd" class="btn btn-ghost btn-xs" type="button" aria-label="Close node details">Close</button>
+        <button id="btn-close-nd" class="btn btn-ghost btn-xs" type="button" aria-label="Close node details" data-i18n="common.close">Close</button>
       </div>
 
       <div class="detail-drawer-tabs" role="tablist" aria-label="Node detail sections">
-        <button class="nd-tab active" data-nd-tab="overview" type="button" role="tab" aria-selected="true">Overview</button>
-        <button class="nd-tab" data-nd-tab="outputs" type="button" role="tab" aria-selected="false">Outputs &amp; Errors</button>
+        <button class="nd-tab active" data-nd-tab="overview" type="button" role="tab" aria-selected="true" data-i18n="nodes.overview">Overview</button>
+        <button class="nd-tab" data-nd-tab="outputs" type="button" role="tab" aria-selected="false" data-i18n="nodes.outputsErrors">Outputs &amp; Errors</button>
         <button class="nd-tab" data-nd-tab="json" type="button" role="tab" aria-selected="false">JSON</button>
       </div>
 
       <div id="nd-body" class="detail-drawer-body"></div>
 
       <div class="detail-drawer-foot">
-        <button id="btn-nd-copy-type" class="btn btn-sm" type="button">Copy Type ID</button>
-        <button id="btn-nd-add-canvas" class="btn btn-primary btn-sm" type="button">+ Add to Canvas</button>
+        <button id="btn-nd-copy-type" class="btn btn-sm" type="button" data-i18n="nodes.copyTypeId">Copy Type ID</button>
+        <button id="btn-nd-add-canvas" class="btn btn-primary btn-sm" type="button" data-i18n="nodes.addToCanvas">+ Add to Canvas</button>
       </div>
     </aside>
   </div>
@@ -766,9 +766,9 @@
           <div class="detail-drawer-badges">
             <span class="nd-cat-badge"><span class="nd-cat-dot" style="background:var(--accent);"></span>Off-Thread Pratt Parser</span>
           </div>
-          <h2 id="expr-ref-title" class="detail-drawer-title">Expressions Reference</h2>
+          <h2 id="expr-ref-title" class="detail-drawer-title" data-i18n="nodes.exprRefTitle">Expressions Reference</h2>
         </div>
-        <button id="btn-close-expr-ref" class="btn btn-ghost btn-xs" type="button" aria-label="Close expressions reference">Close</button>
+        <button id="btn-close-expr-ref" class="btn btn-ghost btn-xs" type="button" aria-label="Close expressions reference" data-i18n="common.close">Close</button>
       </div>
       <div class="expr-ref-toolbar">
         <div class="expr-syntax-strip">
@@ -777,7 +777,7 @@
           <span class="expr-syntax-pill"><span class="mono">nodes.id.key</span> Prior Output</span>
           <span class="expr-syntax-pill"><span class="mono">&amp;&amp; || !</span> Short-Circuit</span>
         </div>
-        <input id="expr-ref-search" class="input" type="search" placeholder="Filter namespaces, symbols, or legacy aliases..." />
+        <input id="expr-ref-search" class="input" type="search" placeholder="Filter namespaces, symbols, or legacy aliases..." data-i18n-placeholder="nodes.exprSearchPlaceholder" />
         <div id="expr-ref-group-pills" class="nodes-cat-pills expr-ref-pills" role="tablist" aria-label="Expression namespace groups"></div>
       </div>
       <div id="expr-ref-list" class="detail-drawer-body"></div>
@@ -788,25 +788,25 @@
   <div id="triggers-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="triggers-modal-title">
     <div class="modal" style="max-width:660px;">
       <div class="modal-head">
-        <h3 id="triggers-modal-title" class="modal-title">Workflow Triggers</h3>
+        <h3 id="triggers-modal-title" class="modal-title" data-i18n="triggers.title">Workflow Triggers</h3>
         <button id="btn-close-triggers" class="icon-btn" type="button" aria-label="Close triggers editor">✕</button>
       </div>
       <div class="modal-body" style="max-height:70vh;overflow:auto;">
         <div class="field-group">
           <label class="switch-row">
-            <span class="field-label">Enable Automatic Triggers for This Workflow</span>
+            <span class="field-label" data-i18n="triggers.enableForWorkflow">Enable Automatic Triggers for This Workflow</span>
             <span class="switch"><input id="trig-wf-enabled" type="checkbox" /><span class="switch-track"></span></span>
           </label>
           <div class="field-help">Requires BOTH this switch and global <strong>Triggers Armed</strong> to be enabled. Save the workflow to persist trigger edits.</div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px;">
-          <span class="section-label" style="margin:0;">Configured Triggers</span>
-          <button id="btn-add-trigger" class="btn btn-primary btn-xs" type="button">+ Add Trigger</button>
+          <span class="section-label" style="margin:0;" data-i18n="triggers.configured">Configured Triggers</span>
+          <button id="btn-add-trigger" class="btn btn-primary btn-xs" type="button" data-i18n="triggers.add">+ Add Trigger</button>
         </div>
         <div id="triggers-list" class="triggers-list"></div>
       </div>
       <div class="modal-foot">
-        <button id="btn-triggers-done" class="btn btn-primary btn-sm" type="button">Done</button>
+        <button id="btn-triggers-done" class="btn btn-primary btn-sm" type="button" data-i18n="common.done">Done</button>
       </div>
     </div>
   </div>

@@ -555,6 +555,7 @@ public sealed class LocalWebBridge : IDisposable
                 "triggers.setWorkflowEnabled" => SetWorkflowTriggersEnabled(req.Params),
                 "extensions.list" => ListExtensions(),
                 "extensions.reloadPacks" => await ReloadExtensionPacksAsync(ct).ConfigureAwait(false),
+                "i18n.getBundle" => GetI18nBundle(req.Params),
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
 
@@ -910,6 +911,16 @@ public sealed class LocalWebBridge : IDisposable
             ?? throw new InvalidOperationException("Invalid settings payload.");
 
         return _settings.UpdateSettings(update);
+    }
+
+    private Localization.LocalizationBundle GetI18nBundle(JsonElement? p)
+    {
+        var requested = GetOptionalString(p, "lang");
+        if (string.IsNullOrWhiteSpace(requested))
+            requested = _settings.GetSettings().Language;
+
+        var clientLang = _game.LatestSnapshot.ClientLanguage;
+        return Localization.LocalizationCatalog.Default.GetBundle(requested, clientLang);
     }
 
     /// <summary>

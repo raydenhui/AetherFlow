@@ -255,6 +255,88 @@ public sealed class ItemMetadataCache
         }
     }
 
+    private const int MaxSheetRefCacheEntries = 1024;
+    private readonly ConcurrentDictionary<string, string?> _sheetRefCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Resolves an optional "Sheet:RowId[:Column]" reference (e.g. "Addon:1234", "Leve:500", "Item:36116")
+    /// from Lumina's read-only Excel data with lock-free caching and zero main-thread frame cost.
+    /// </summary>
+    public string? ResolveLuminaSheetRef(string? sheetRef)
+    {
+        if (string.IsNullOrWhiteSpace(sheetRef))
+            return null;
+
+        var key = sheetRef.Trim();
+        if (key.Length > 128)
+            return null;
+
+        if (_sheetRefCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var resolved = ComputeLuminaSheetRef(key);
+        if (_sheetRefCache.Count < MaxSheetRefCacheEntries)
+            _sheetRefCache.TryAdd(key, resolved);
+        return resolved;
+    }
+
+    private string? ComputeLuminaSheetRef(string sheetRef)
+    {
+        if (!AetherFlow.Core.Nodes.SelectMenuNodeHandler.TryParseLuminaSheetRef(sheetRef, out var sheetName, out var rowId, out var colIndex))
+            return null;
+
+        try
+        {
+            if (string.Equals(sheetName, "Addon", StringComparison.OrdinalIgnoreCase))
+            {
+                var sheet = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>();
+                if (sheet is not null && sheet.TryGetRow(rowId, out var row))
+                {
+                    var text = row.Text.ExtractText().Trim();
+                    return string.IsNullOrEmpty(text) ? null : text;
+                }
+            }
+            else if (string.Equals(sheetName, "Leve", StringComparison.OrdinalIgnoreCase))
+            {
+                var meta = ResolveLeve(rowId);
+                return string.IsNullOrWhiteSpace(meta.Title) ? null : meta.Title;
+            }
+            else if (string.Equals(sheetName, "Item", StringComparison.OrdinalIgnoreCase))
+            {
+                var sheet = _dataManager.GetExcelSheet<Item>();
+                if (sheet is not null && sheet.TryGetRow(rowId, out var row))
+                {
+                    var text = row.Name.ExtractText().Trim();
+                    return string.IsNullOrEmpty(text) ? null : text;
+                }
+            }
+            else if (string.Equals(sheetName, "Quest", StringComparison.OrdinalIgnoreCase))
+            {
+                var sheet = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>();
+                if (sheet is not null && sheet.TryGetRow(rowId, out var row))
+                {
+                    var text = row.Name.ExtractText().Trim();
+                    return string.IsNullOrEmpty(text) ? null : text;
+                }
+            }
+            else
+            {
+                var rawSheet = _dataManager.GetExcelSheet<Lumina.Excel.RawRow>(name: sheetName);
+                if (rawSheet is not null && rawSheet.TryGetRow(rowId, out var rawRow) && colIndex < rawRow.Columns.Count)
+                {
+                    var text = rawRow.ReadStringColumn(colIndex).ExtractText().Trim();
+                    return string.IsNullOrEmpty(text) ? null : text;
+                }
+            }
+        }
+        catch
+        {
+            // Fail-open on unknown sheet, column, or missing row.
+        }
+
+        return null;
+    }
+
     private ItemSearchEntry[] BuildCatalog()
     {
         var existing = Volatile.Read(ref _catalog);

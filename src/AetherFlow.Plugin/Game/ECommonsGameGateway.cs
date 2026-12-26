@@ -130,6 +130,23 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     public Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
         => _itemCache.SearchAsync(query, limit, ct);
 
+    public string? ResolveLuminaSheetRef(string sheetRef)
+        => _itemCache.ResolveLuminaSheetRef(sheetRef);
+
+    private static string MapClientLanguage(Dalamud.Game.ClientLanguage lang) => lang switch
+    {
+        Dalamud.Game.ClientLanguage.Japanese => "ja",
+        Dalamud.Game.ClientLanguage.German => "de",
+        Dalamud.Game.ClientLanguage.French => "fr",
+        Dalamud.Game.ClientLanguage.English => "en",
+        _ => lang.ToString() switch
+        {
+            "ChineseSimplified" => "zh-CN",
+            "ChineseTraditional" => "zh-TW",
+            _ => "en"
+        }
+    };
+
     /// <summary>
     /// Called once per frame on IFramework.Update. Strictly bounded to avoid ever freezing FFXIV.
     /// </summary>
@@ -211,6 +228,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             IsBoundByDuty = isBoundByDuty,
             IsDutyPopped = isDutyPopped,
             TerritoryType = _clientState.TerritoryType,
+            ClientLanguage = MapClientLanguage(_clientState.ClientLanguage),
             PlayerPosition = new Vec3(pos.X, pos.Y, pos.Z),
             Gil = gil,
             LeveAllowances = leveAllowances,
