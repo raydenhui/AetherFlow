@@ -1,0 +1,101 @@
+{
+  "packSchemaVersion": 1,
+  "packId": "vnavmesh",
+  "name": "vnavmesh Navigation",
+  "version": "1.0.0",
+  "requiredPlugin": "vnavmesh",
+  "category": "Navigation (vnavmesh)",
+  "accentColor": "#06b6d4",
+  "nodes": [
+    {
+      "typeId": "pack.vnavmesh.moveTo",
+      "displayName": "Pathfind & Move To",
+      "description": "Computes a navmesh path and moves to (x, y, z) using vnavmesh.",
+      "execInputs": [
+        { "id": "exec.in", "label": "In" }
+      ],
+      "execOutputs": [
+        { "id": "exec.out", "label": "Arrived" },
+        { "id": "exec.error", "label": "OnError" }
+      ],
+      "parameters": [
+        { "key": "x", "label": "X", "fieldType": "Float", "defaultValue": 0.0 },
+        { "key": "y", "label": "Y", "fieldType": "Float", "defaultValue": 0.0 },
+        { "key": "z", "label": "Z", "fieldType": "Float", "defaultValue": 0.0 },
+        { "key": "fly", "label": "Allow Flying", "fieldType": "Bool", "defaultValue": false },
+        { "key": "waitForArrival", "label": "Wait Until Arrived", "fieldType": "Bool", "defaultValue": true },
+        {
+          "key": "pollIntervalMs",
+          "label": "Poll Interval (ms)",
+          "fieldType": "Int",
+          "defaultValue": 150,
+          "visibleWhen": { "paramKey": "waitForArrival", "values": ["true"] }
+        }
+      ],
+      "ipc": {
+        "mode": "startAndPoll",
+        "gate": "vnavmesh.SimpleMove.PathfindAndMoveTo",
+        "mainThread": true,
+        "args": [
+          { "clrType": "vec3", "x": "$x", "y": "$y", "z": "$z" },
+          { "clrType": "bool", "param": "fly" }
+        ],
+        "returnType": "bool",
+        "poll": {
+          "whenParamTrue": "waitForArrival",
+          "gate": "vnavmesh.Path.IsRunning",
+          "mainThread": true,
+          "returnType": "bool",
+          "untilEquals": false,
+          "intervalMs": 150
+        },
+        "cancelGate": "vnavmesh.Path.Stop"
+      }
+    },
+    {
+      "typeId": "pack.vnavmesh.stop",
+      "displayName": "Stop Navigation",
+      "description": "Stops any active vnavmesh path immediately.",
+      "execInputs": [
+        { "id": "exec.in", "label": "In" }
+      ],
+      "execOutputs": [
+        { "id": "exec.out", "label": "Out" },
+        { "id": "exec.error", "label": "OnError" }
+      ],
+      "parameters": [],
+      "ipc": {
+        "mode": "call",
+        "gate": "vnavmesh.Path.Stop",
+        "mainThread": true,
+        "args": [],
+        "returnType": "void"
+      }
+    }
+  ],
+  "stateProviders": [
+    {
+      "namespace": "vnavmesh",
+      "label": "vnavmesh",
+      "pollIntervalMs": 500,
+      "fields": [
+        {
+          "key": "isReady",
+          "label": "NavMesh Ready",
+          "gate": "vnavmesh.Nav.IsReady",
+          "returnType": "bool",
+          "defaultValue": false,
+          "description": "True when vnavmesh has finished building the current zone mesh."
+        },
+        {
+          "key": "isMoving",
+          "label": "Path Running",
+          "gate": "vnavmesh.Path.IsRunning",
+          "returnType": "bool",
+          "defaultValue": false,
+          "description": "True while vnavmesh is actively walking or flying a path."
+        }
+      ]
+    }
+  ]
+}

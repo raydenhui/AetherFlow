@@ -74,6 +74,7 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_config.Save(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_extensionHost.ReloadPacks(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Read", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Write", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("Directory.", body, StringComparison.Ordinal);
@@ -353,5 +354,17 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("Copy Share Code (AF1)###edCopyShare", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("Inspect & Preflight###impPreflight", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("_repository.ImportInput(", workflowsSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_ExposesExtensionsSettingsWithAsyncReload()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        Assert.Contains("settingsExtensionsCard", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("Reload Packs###setReloadPacks", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("Copy Packs Folder###setCopyPacksDir", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("_extensionHost.ListExtensions()", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("host.ReloadPacks()", panelsSrc, StringComparison.Ordinal);
     }
 }

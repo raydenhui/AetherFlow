@@ -173,3 +173,17 @@ Workflows may define optional top-level `triggersEnabled` (`bool`, default `fals
 - **AF1 share code format (`WorkflowShareCodec`):** `AF1:<base64url>` encodes raw RFC 1951 `DeflateStream` bytes over minified canonical `WorkflowGraph` JSON with transient `updatedAtUtc` stripped (`+` -> `-`, `/` -> `_`, unpadded).
 - **Decompression bomb & input guards:** Compressed payloads larger than `256 KiB` are rejected before decompression. Decompression reads incrementally into an 8 KiB buffer and aborts cleanly if decoded UTF-8 output exceeds `1 MiB` (raw JSON imports share the same `1 MiB` cap). Malformed Base64URL, truncated deflate streams, invalid UTF-8, or unsupported `schemaVersion` values return structured errors without throwing or writing disk files.
 - **Read-only Import Preflight (`WorkflowImportPreflight`):** Before writing to disk, `WorkflowShareCodec.AnalyzePreflight` reports format (`shareCode` | `json`), name, `suggestedId`, `idConflict`, node/edge counts, `requiredPacks`, `missingPacks`, `ghostNodeTypes`, `referencedNpcIds`, `referencedItemIds` / `referencedItems` (with best-effort Lumina item names), `referencedSubWorkflowIds`, `missingSubWorkflowIds`, `exposedVariables`, `validationIssues`, and `canRun`.
+
+## Declarative JSON / IPC Packs (`packSchemaVersion: 1`)
+
+Tier 1 packs let players wrap third-party Dalamud plugin IPCs without writing C# code. Place `*.pack.json` files inside `<PluginConfigDir>/packs/` and click **Reload Packs** in Settings.
+
+- **Reserved namespaces & limits:** `BuiltInNodeRegistry` blocks external registration under both `core.*` and `game.*`. Tier 1 nodes must use `pack.<packId>.<node>` (up to `100` nodes per pack, up to `8` IPC arguments per call). All pack nodes set `supportsCompletionCondition: true`.
+- **Supported CLR wire types:** `void`, `bool`, `int`, `uint`, `long`, `float`, `double`, `string`, `vec3` (`System.Numerics.Vector3`), and `json` (`string`).
+- **IPC execution modes:**
+  - `mode: "call"` invokes `ipc.gate` once and stores the return value under `ipc.outputKey` (default `"result"`).
+  - `mode: "startAndPoll"` invokes `ipc.gate`, then polls `ipc.poll.gate` every `intervalMs` (clamped `50..5000 ms`, optionally gated by `whenParamTrue`) until the result matches `untilEquals`. On cancellation, timeout, or Emergency Stop, `ipc.cancelGate` runs best-effort.
+  - Missing `requiredPlugin` yields `IPC_NOT_READY` faults (`PluginMissing` status). Dry-Run mode resolves expressions and arguments, then simulates IPC without live actuation.
+- **Polled state providers (`stateProviders[]`):** Each provider declares a unique `namespace` (`<= 64` fields) registered into `IExternalStateStore` as `ext.<namespace>.<field>`. Duplicate namespace collisions are rejected cleanly. All fields of a provider batch into 1 `MainThreadMicroDispatcher` op per `pollIntervalMs` (clamped `>= 250 ms`), skip unloaded plugins, and trip a 5 s backoff circuit breaker after 3 consecutive errors.
+- **Ghost Node preservation:** Removing a pack turns existing workflow nodes into Ghost Nodes (`ValidateForSave` warns while preserving raw config; `ValidateForRun` blocks until the pack returns).
+- **Reference samples:** Ready-to-copy manifests for `vnavmesh` and `Lifestream` live under `docs/examples/packs/` (`vnavmesh.pack.json`, `lifestream.pack.json`).
