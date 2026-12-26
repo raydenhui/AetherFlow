@@ -224,13 +224,10 @@ public sealed class ExtensionsRpcTests : IDisposable
         using (listRes)
         {
             Assert.True(listRes.RootElement.GetProperty("ok").GetBoolean());
-            var exts = listRes.RootElement.GetProperty("result").GetProperty("extensions");
-            Assert.Equal(2, exts.GetArrayLength());
-
-            var raw = exts.GetRawText();
-            Assert.Contains("\"tier\":\"tier1-pack\"", raw, StringComparison.Ordinal);
-            Assert.Contains("\"tier\":\"tier3-addon\"", raw, StringComparison.Ordinal);
-            Assert.Contains("\"id\":\"artisan\"", raw, StringComparison.Ordinal);
+            var exts = listRes.RootElement.GetProperty("result").GetProperty("extensions").EnumerateArray().ToArray();
+            Assert.Equal(2, exts.Length);
+            Assert.Contains(exts, e => e.GetProperty("id").GetString() == "vnavmesh" && e.GetProperty("tier").GetString() == "tier1-pack");
+            Assert.Contains(exts, e => e.GetProperty("id").GetString() == "artisan" && e.GetProperty("tier").GetString() == "tier3-addon");
         }
 
         Assert.NotEmpty(events);

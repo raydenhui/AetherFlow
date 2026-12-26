@@ -183,6 +183,7 @@ public sealed class Tier3AddonManager : IDisposable
             RebuildSnapshotLocked();
         }
 
+        _transport.InvalidatePluginCache();
         RaiseAddonsChanged();
         return SerializeResponse(true);
     }
