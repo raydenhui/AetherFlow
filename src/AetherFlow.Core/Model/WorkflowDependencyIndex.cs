@@ -105,7 +105,8 @@ public sealed record WorkflowDependencyReport(
     string WorkflowId,
     IReadOnlyList<WorkflowReferenceEntry> UsedBy,
     IReadOnlyList<WorkflowReferenceEntry> Calls,
-    IReadOnlyList<WorkflowReferenceEntry> DynamicCallSites);
+    IReadOnlyList<WorkflowReferenceEntry> DynamicCallSites,
+    IReadOnlyList<string> CycleCreatingIds);
 
 public sealed record WorkflowDeleteResult(
     bool Deleted,
@@ -219,12 +220,44 @@ public sealed class WorkflowDependencyIndex
     public IReadOnlyList<WorkflowReferenceEntry> GetDynamicCallSites(string workflowId)
         => _dynamicSites.TryGetValue(workflowId, out var list) ? list : [];
 
+    /// <summary>
+    /// Returns all workflow IDs (including <paramref name="callerId"/> and its transitive static callers)
+    /// that would form a call cycle if invoked by <paramref name="callerId"/>.
+    /// </summary>
+    public IReadOnlyList<string> GetCycleCreatingTargets(string callerId)
+    {
+        if (string.IsNullOrWhiteSpace(callerId))
+            return [];
+
+        var blocked = new HashSet<string>(StringComparer.Ordinal) { callerId };
+        var queue = new Queue<string>();
+        queue.Enqueue(callerId);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!_usedBy.TryGetValue(cur, out var callers))
+                continue;
+
+            foreach (var entry in callers)
+            {
+                if (blocked.Add(entry.WorkflowId))
+                    queue.Enqueue(entry.WorkflowId);
+            }
+        }
+
+        var sorted = blocked.ToList();
+        sorted.Sort(StringComparer.Ordinal);
+        return sorted;
+    }
+
     public WorkflowDependencyReport GetReport(string workflowId)
         => new(
             WorkflowId: workflowId,
             UsedBy: GetUsedBy(workflowId),
             Calls: GetCalls(workflowId),
-            DynamicCallSites: GetDynamicCallSites(workflowId));
+            DynamicCallSites: GetDynamicCallSites(workflowId),
+            CycleCreatingIds: GetCycleCreatingTargets(workflowId));
 
     /// <summary>
     /// Returns true if adding a static call <c>callerId -> candidateTargetId</c> would form a cycle.

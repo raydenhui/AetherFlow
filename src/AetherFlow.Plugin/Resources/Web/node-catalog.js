@@ -202,7 +202,7 @@ export const NODE_GUIDE_META = {
     }
   },
   'core.return': {
-    shortDesc: 'Ends the current workflow or sub-workflow frame early with optional output fields.',
+    shortDesc: 'Ends the current workflow or sub-workflow early with outputs.',
     tip: 'Returned fields merge with output/inout variables onto nodes.<callNodeId>.*.',
     portNotes: {
       'exec.in': 'Terminates the current frame cleanly.',

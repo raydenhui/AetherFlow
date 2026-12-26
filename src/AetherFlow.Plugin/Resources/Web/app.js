@@ -7,6 +7,7 @@ import {
   KEYBOARD_SHORTCUTS,
   MAX_WATCHED_ITEMS,
   buildCommandPaletteItems,
+  classifyContractBinding,
   computeBackEdgeIds,
   computeEdgeGeometry,
   computeExecutionStats,
@@ -20,6 +21,8 @@ import {
   filterAndSortExecutions,
   filterAndSortWorkflows,
   filterTemplates,
+  filterWorkflowPickerCandidates,
+  formatContractBinding,
   formatDurationMs,
   formatEvalPreview,
   formatLoopProgress,
@@ -40,6 +43,7 @@ import {
   normalizeItemId,
   normalizeSettings,
   normalizeTrigger,
+  normalizeVarDirection,
   parseBindingsText,
   parseConfigValue,
   resolveCompletionPresetExpression,
@@ -1603,6 +1607,7 @@ async function showView(viewName, workflowId = null, autoRun = false, { syncFit 
   finishActivePointerInteraction(null, true);
   els.wfMenu.classList.add('hidden');
   if (viewName === 'dashboard') {
+    clearSubWorkflowBreadcrumbs();
     state.activeView = 'dashboard';
     els.viewEditor.classList.add('hidden');
     els.viewDashboard.classList.remove('hidden');
@@ -2510,9 +2515,19 @@ function renderVariables() {
     card.className = 'var-card';
     card.dataset.varKey = key;
     const t = def.type || 'string';
+    const dir = normalizeVarDirection(def.direction);
+    const dirBadge = dir !== 'local'
+      ? `<span class="var-dir-badge is-${escapeHtml(dir)}" title="${escapeHtml(def.description || `Contract ${dir}`)}">${escapeHtml(dir === 'inout' ? 'IN/OUT' : dir.toUpperCase())}${def.required ? ' *' : ''}</span>`
+      : '';
+    const formattedDef = (t === 'json' && def.default && typeof def.default === 'object')
+      ? JSON.stringify(def.default)
+      : String(def.default ?? '');
     card.innerHTML = `
       <div class="var-card-head">
-        <button type="button" class="var-name-chip" title="Copy {{ vars.${escapeHtml(key)} }}">${escapeHtml(key)}</button>
+        <div style="display:flex;align-items:center;gap:5px;min-width:0;">
+          <button type="button" class="var-name-chip" title="Copy {{ vars.${escapeHtml(key)} }}">${escapeHtml(key)}</button>
+          ${dirBadge}
+        </div>
         <div style="display:flex;gap:4px;">
           <button type="button" class="btn btn-ghost btn-xs var-edit">Edit</button>
           <button type="button" class="btn btn-danger-soft btn-xs var-del">Del</button>
@@ -2532,7 +2547,7 @@ function renderVariables() {
                <span class="switch"><input type="checkbox" class="var-def-bool" ${def.default ? 'checked' : ''} /><span class="switch-track"></span></span>
                <span class="mono" style="font-size:11px;">${def.default ? 'true' : 'false'}</span>
              </label>`
-          : `<input class="input var-def-val" style="height:28px;font-size:11.5px;" value="${escapeHtml(String(def.default ?? ''))}" />`
+          : `<input class="input var-def-val" style="height:28px;font-size:11.5px;" value="${escapeHtml(formattedDef)}" />`
         }
       </div>
       <label class="switch-row" style="font-size:11.5px;">
@@ -5999,7 +6014,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       const itemBadgeHtml = p.fieldType === 'itemPicker'
         ? `<div class="picker-value-badge hidden"></div>`
         : (p.fieldType === 'workflowPicker'
-            ? `<div class="wf-picker-wrap" style="margin-top:6px;"><select class="input wf-picker-select"><option value="">-- Choose saved sub-workflow --</option></select><div class="wf-contract-panel hidden"></div></div>`
+            ? `<div class="wf-picker-wrap" style="margin-top:6px;"><input type="search" class="input wf-picker-search" placeholder="Search workflows by name or ID..." /><select class="input wf-picker-select"><option value="">-- Choose saved sub-workflow --</option></select><div class="wf-contract-panel hidden"></div></div>`
             : '');
       const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
       const previewRowHtml = supportsLiveExpr
@@ -6155,7 +6170,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         });
       }
       if (p.fieldType === 'workflowPicker') {
-        wireWorkflowPickerControl(group, node, p, inp, onAnyChange);
+        wireWorkflowPickerControl(container, group, node, p, inp, onAnyChange);
       }
       group.querySelectorAll('.quick-var-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
@@ -8653,9 +8668,13 @@ els.wfSelect.addEventListener('change', () => {
   if (!nextId) return;
   if (store.workflow && store.workflow.id !== nextId && store.isDirty) {
     els.wfSelect.value = store.workflow.id;
-    openUnsavedChangesModal(nextId, () => loadWorkflowById(nextId));
+    openUnsavedChangesModal(nextId, () => {
+      clearSubWorkflowBreadcrumbs();
+      return loadWorkflowById(nextId);
+    });
     return;
   }
+  clearSubWorkflowBreadcrumbs();
   loadWorkflowById(nextId);
 });
 els.btnSave.addEventListener('click', saveWorkflow);
@@ -9955,6 +9974,29 @@ els.nodeLayer.addEventListener('click', (e) => {
 
 const subWorkflowBreadcrumbs = [];
 
+function clearSubWorkflowBreadcrumbs() {
+  if (subWorkflowBreadcrumbs.length === 0) return;
+  subWorkflowBreadcrumbs.length = 0;
+  renderSubWorkflowBreadcrumbs();
+}
+
+function navigateToBreadcrumbIndex(idx) {
+  if (idx < 0 || idx >= subWorkflowBreadcrumbs.length) return;
+  const target = subWorkflowBreadcrumbs[idx];
+  const proceed = async () => {
+    subWorkflowBreadcrumbs.length = idx;
+    renderSubWorkflowBreadcrumbs();
+    if (target && target.id) {
+      await loadWorkflowById(target.id);
+    }
+  };
+  if (store.workflow && store.workflow.id !== target.id && store.isDirty) {
+    openUnsavedChangesModal(target.id, proceed);
+    return;
+  }
+  proceed();
+}
+
 function renderSubWorkflowBreadcrumbs() {
   if (!els.subwfBreadcrumb) return;
   if (subWorkflowBreadcrumbs.length === 0) {
@@ -9962,38 +10004,91 @@ function renderSubWorkflowBreadcrumbs() {
     els.subwfBreadcrumb.innerHTML = '';
     return;
   }
-  const prev = subWorkflowBreadcrumbs[subWorkflowBreadcrumbs.length - 1];
   els.subwfBreadcrumb.classList.remove('hidden');
-  els.subwfBreadcrumb.innerHTML = `<button type="button" class="subwf-crumb-btn" title="Jump back to caller workflow">← Back to ${escapeHtml(prev.name || prev.id)}</button>`;
-  els.subwfBreadcrumb.querySelector('.subwf-crumb-btn').addEventListener('click', async () => {
-    const target = subWorkflowBreadcrumbs.pop();
-    renderSubWorkflowBreadcrumbs();
-    if (target && target.id) {
-      await loadWorkflowById(target.id);
-    }
+  els.subwfBreadcrumb.innerHTML = subWorkflowBreadcrumbs.map((crumb, idx) => {
+    const prefix = idx === 0 ? '← ' : '';
+    const sep = idx > 0 ? '<span class="subwf-crumb-sep">›</span>' : '';
+    return `${sep}<button type="button" class="subwf-crumb-btn" data-crumb-idx="${idx}" title="Jump back to ${escapeHtml(crumb.name || crumb.id)}">${prefix}${escapeHtml(crumb.name || crumb.id)}</button>`;
+  }).join('');
+  els.subwfBreadcrumb.querySelectorAll('.subwf-crumb-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number.parseInt(btn.dataset.crumbIdx || '-1', 10);
+      navigateToBreadcrumbIndex(idx);
+    });
   });
 }
 
 async function openSubWorkflowWithBreadcrumb(targetId) {
   if (!targetId || (store.workflow && store.workflow.id === targetId)) return;
-  if (store.workflow) {
-    subWorkflowBreadcrumbs.push({ id: store.workflow.id, name: store.workflow.name });
+  const caller = store.workflow ? { id: store.workflow.id, name: store.workflow.name } : null;
+  const proceed = async () => {
+    if (caller) {
+      subWorkflowBreadcrumbs.push(caller);
+    }
+    renderSubWorkflowBreadcrumbs();
+    await loadWorkflowById(targetId);
+  };
+  if (store.workflow && store.isDirty) {
+    openUnsavedChangesModal(targetId, proceed);
+    return;
   }
-  renderSubWorkflowBreadcrumbs();
-  await loadWorkflowById(targetId);
+  await proceed();
 }
 
-function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
+function wireWorkflowPickerControl(container, group, node, p, inp, onAnyChange) {
+  const searchInp = group.querySelector('.wf-picker-search');
   const select = group.querySelector('.wf-picker-select');
   const panel = group.querySelector('.wf-contract-panel');
   if (!select || !panel) return;
 
   const curWfId = store.workflow ? store.workflow.id : '';
-  const candidates = (state.workflows || []).filter((w) => w.id !== curWfId);
-  select.innerHTML = '<option value="">-- Choose saved sub-workflow --</option>'
-    + candidates.map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === inp.value.trim() ? 'selected' : ''}>${escapeHtml(w.name)} (${escapeHtml(w.id)})</option>`).join('');
+  let cycleCreatingIds = curWfId ? [curWfId] : [];
+  let contractReqSeq = 0;
+
+  function renderSelectOptions() {
+    const query = searchInp ? searchInp.value : '';
+    const currentVal = inp.value.trim();
+    const candidates = filterWorkflowPickerCandidates(state.workflows || [], curWfId, cycleCreatingIds, query);
+    const hasSelectedInCandidates = candidates.some((w) => w.id === currentVal);
+    let html = '<option value="">-- Choose saved sub-workflow --</option>';
+    if (currentVal && !currentVal.includes('{{') && !hasSelectedInCandidates) {
+      const isCyclic = cycleCreatingIds.includes(currentVal);
+      const label = isCyclic ? `${currentVal} (cycle!)` : currentVal;
+      html += `<option value="${escapeHtml(currentVal)}" selected>${escapeHtml(label)}</option>`;
+    }
+    html += candidates
+      .map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === currentVal ? 'selected' : ''}>${escapeHtml(w.name)} (${escapeHtml(w.id)})</option>`)
+      .join('');
+    select.innerHTML = html;
+  }
+
+  function syncSiblingInputBindingsField(serialized) {
+    if (!container) return;
+    const sibling = container.querySelector('.field-group[data-param-key="inputBindings"] .field-input-row input');
+    if (sibling && sibling.value !== serialized) {
+      sibling.value = serialized;
+    }
+  }
+
+  renderSelectOptions();
+
+  if (curWfId && state.connected) {
+    rpc('workflow.references', { id: curWfId })
+      .then((report) => {
+        if (report && Array.isArray(report.cycleCreatingIds)) {
+          cycleCreatingIds = report.cycleCreatingIds;
+          renderSelectOptions();
+        }
+      })
+      .catch(() => { /* fail-open for unsaved workflows */ });
+  }
+
+  if (searchInp) {
+    searchInp.addEventListener('input', () => renderSelectOptions());
+  }
 
   async function refreshContractPanel(targetId) {
+    const seq = ++contractReqSeq;
     const cleanId = String(targetId || '').trim();
     if (!cleanId || cleanId.includes('{{') || !state.connected) {
       panel.classList.add('hidden');
@@ -10002,6 +10097,7 @@ function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
     }
     try {
       const contract = await rpc('workflow.getContract', { id: cleanId });
+      if (seq !== contractReqSeq) return;
       if (!contract || !Array.isArray(contract.inputs)) {
         panel.classList.add('hidden');
         return;
@@ -10010,39 +10106,101 @@ function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
       const bindingMap = parseBindingsText(latestNode.config && latestNode.config.inputBindings);
       const inputsHtml = contract.inputs.length > 0
         ? `<div class="section-label" style="margin:0 0 4px;">Contract Inputs (${contract.inputs.length})</div>`
-          + contract.inputs.map((v) => `
-            <div class="wf-contract-row">
-              <div class="field-label-row">
-                <label class="field-label mono" style="font-size:11px;">${escapeHtml(v.name)}${v.required ? ' *' : ''}</label>
-                <span class="mono" style="font-size:10px;color:var(--muted);">${escapeHtml(v.type)}</span>
-              </div>
-              <input class="input mono wf-contract-input" data-ckey="${escapeHtml(v.name)}" value="${escapeHtml(bindingMap[v.name] || '')}" placeholder="${escapeHtml(v.description || `Expression (default: ${v.default ?? 'null'})`)}" />
-            </div>
-          `).join('')
+          + contract.inputs.map((v) => {
+            const vType = v.type || 'string';
+            const classified = classifyContractBinding(bindingMap[v.name] || '', vType);
+            const isExpr = classified.mode === 'expression';
+            const inputControl = (vType === 'bool' && !isExpr)
+              ? `<select class="input wf-contract-input" data-ckey="${escapeHtml(v.name)}" data-vtype="${escapeHtml(vType)}" data-mode="fixed">
+                   <option value="" ${classified.value === '' ? 'selected' : ''}>(default: ${escapeHtml(String(v.default ?? false))})</option>
+                   <option value="true" ${classified.value === 'true' ? 'selected' : ''}>true</option>
+                   <option value="false" ${classified.value === 'false' ? 'selected' : ''}>false</option>
+                 </select>`
+              : `<input class="input ${isExpr ? 'mono is-expression' : ''} wf-contract-input" data-ckey="${escapeHtml(v.name)}" data-vtype="${escapeHtml(vType)}" data-mode="${escapeHtml(classified.mode)}" value="${escapeHtml(classified.value)}" placeholder="${escapeHtml(isExpr ? `Expression (e.g. vars.${v.name})` : (v.description || `Fixed ${vType} (default: ${v.default ?? 'null'})`))}" />`;
+            return `
+              <div class="wf-contract-row" data-row-key="${escapeHtml(v.name)}" data-vtype="${escapeHtml(vType)}">
+                <div class="field-label-row">
+                  <span class="wf-contract-meta">
+                    <label class="field-label mono" style="font-size:11px;" title="${escapeHtml(v.description || '')}">${escapeHtml(v.name)}${v.required ? ' *' : ''}</label>
+                    <span class="mono" style="font-size:10px;color:var(--muted);">${escapeHtml(vType)}</span>
+                  </span>
+                  <div class="mode-pill">
+                    <button type="button" class="mode-btn wf-contract-mode-btn ${!isExpr ? 'active' : ''}" data-mode="fixed">Fixed</button>
+                    <button type="button" class="mode-btn wf-contract-mode-btn ${isExpr ? 'active' : ''}" data-mode="expression">Expr</button>
+                  </div>
+                </div>
+                ${inputControl}
+              </div>`;
+          }).join('')
         : '<div class="field-help" style="margin:0;">No declared <code>input</code> variables on target workflow.</div>';
 
+      const returnNote = contract.hasReturnNode ? ' · Return' : '';
       const outputsHtml = Array.isArray(contract.outputs) && contract.outputs.length > 0
-        ? `<div class="section-label" style="margin:6px 0 4px;">Auto-Wired Outputs (${contract.outputs.length})</div>
+        ? `<div class="section-label" style="margin:6px 0 4px;">Auto-Wired Outputs (${contract.outputs.length}${returnNote})</div>
            <div class="wf-contract-chips">${contract.outputs.map((o) => {
              const expr = `nodes.${node.id}.${o.name}`;
              return `<button type="button" class="wf-contract-chip" data-copy="${escapeHtml(expr)}" title="Click to copy ${escapeHtml(expr)}">${escapeHtml(expr)}</button>`;
            }).join('')}</div>`
-        : '';
+        : (contract.hasReturnNode
+            ? '<div class="field-help" style="margin:6px 0 0;">Uses <code>core.return</code> early exit.</div>'
+            : '');
 
       panel.innerHTML = inputsHtml + outputsHtml;
       panel.classList.remove('hidden');
 
-      panel.querySelectorAll('.wf-contract-input').forEach((ci) => {
-        ci.addEventListener('input', () => {
-          const curNode = store.getNode(node.id);
-          const nextMap = parseBindingsText(curNode && curNode.config && curNode.config.inputBindings);
-          const k = ci.dataset.ckey;
-          const val = ci.value.trim();
-          if (val) nextMap[k] = val;
-          else delete nextMap[k];
-          const serialized = serializeBindingsText(nextMap);
-          store.updateNode(node.id, { config: { inputBindings: serialized } });
-          onAnyChange();
+      const commitContractInput = (el) => {
+        const curNode = store.getNode(node.id);
+        const nextMap = parseBindingsText(curNode && curNode.config && curNode.config.inputBindings);
+        const k = el.dataset.ckey;
+        const mode = el.dataset.mode || 'expression';
+        const vType = el.dataset.vtype || 'string';
+        const formatted = formatContractBinding(el.value, mode, vType);
+        if (formatted) nextMap[k] = formatted;
+        else delete nextMap[k];
+        const serialized = serializeBindingsText(nextMap);
+        store.updateNode(node.id, { config: { inputBindings: serialized } });
+        syncSiblingInputBindingsField(serialized);
+        onAnyChange();
+      };
+
+      const bindContractControl = (el) => {
+        const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
+        el.addEventListener(evtName, () => commitContractInput(el));
+      };
+
+      panel.querySelectorAll('.wf-contract-input').forEach(bindContractControl);
+
+      panel.querySelectorAll('.wf-contract-row').forEach((row) => {
+        const vType = row.dataset.vtype || 'string';
+        const cKey = row.dataset.rowKey;
+        const buttons = row.querySelectorAll('.wf-contract-mode-btn');
+        buttons.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextMode = btn.dataset.mode === 'fixed' ? 'fixed' : 'expression';
+            const oldCtrl = row.querySelector('.wf-contract-input');
+            if (!oldCtrl || oldCtrl.dataset.mode === nextMode) return;
+            buttons.forEach((b) => b.classList.toggle('active', b === btn));
+
+            const curVal = oldCtrl.value;
+            let nextCtrl;
+            if (vType === 'bool' && nextMode === 'fixed') {
+              nextCtrl = document.createElement('select');
+              nextCtrl.className = 'input wf-contract-input';
+              const normBool = curVal.trim().toLowerCase();
+              nextCtrl.innerHTML = `<option value="">(default)</option><option value="true" ${normBool === 'true' ? 'selected' : ''}>true</option><option value="false" ${normBool === 'false' ? 'selected' : ''}>false</option>`;
+            } else {
+              nextCtrl = document.createElement('input');
+              nextCtrl.className = `input ${nextMode === 'expression' ? 'mono is-expression' : ''} wf-contract-input`;
+              nextCtrl.value = curVal;
+              nextCtrl.placeholder = nextMode === 'expression' ? `Expression (e.g. vars.${cKey})` : `Fixed ${vType}`;
+            }
+            nextCtrl.dataset.ckey = cKey;
+            nextCtrl.dataset.vtype = vType;
+            nextCtrl.dataset.mode = nextMode;
+            oldCtrl.replaceWith(nextCtrl);
+            bindContractControl(nextCtrl);
+            commitContractInput(nextCtrl);
+          });
         });
       });
 
@@ -10054,6 +10212,7 @@ function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
         });
       });
     } catch {
+      if (seq !== contractReqSeq) return;
       panel.classList.add('hidden');
       panel.innerHTML = '';
     }
@@ -10069,7 +10228,7 @@ function wireWorkflowPickerControl(group, node, p, inp, onAnyChange) {
   });
 
   inp.addEventListener('change', () => {
-    select.value = inp.value.trim();
+    renderSelectOptions();
     refreshContractPanel(inp.value.trim());
   });
 

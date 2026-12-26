@@ -657,6 +657,8 @@ public sealed class LocalWebBridge : IDisposable
     private WorkflowDependencyReport GetWorkflowReferences(JsonElement? p)
     {
         var id = GetRequiredString(p, "id");
+        if (!WorkflowGraph.IsValidId(id))
+            throw new ArgumentException($"Invalid workflow id '{id}'.");
         var all = _repository.ListAll();
         var index = WorkflowDependencyIndex.Build(all);
         return index.GetReport(id);

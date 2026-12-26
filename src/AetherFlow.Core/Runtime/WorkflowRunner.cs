@@ -1058,34 +1058,64 @@ public sealed class WorkflowRunner : IDisposable
         ref string? lastEdgeId,
         Action<string, string?, string> log)
     {
-        var nodeId = faultingNodeId;
+        if (callStack.Count == 0)
+            return false;
 
-        while (callStack.Count > 0)
+        // Inspect from top of stack downwards first so uncaught faults keep the full CallStack intact.
+        var frames = callStack.ToArray(); // index 0 = top (deepest), frames[^1] = root
+        var probeNodeId = faultingNodeId;
+        var catchIndex = -1;
+        WorkflowEdge? catchEdge = null;
+        WorkflowNode? catchNext = null;
+
+        for (var i = 0; i < frames.Length; i++)
         {
-            var frame = callStack.Peek();
-            if (frame.EdgesBySource.TryGetValue((nodeId, "exec.error"), out var errEdge) &&
+            var frame = frames[i];
+            if (frame.EdgesBySource.TryGetValue((probeNodeId, "exec.error"), out var errEdge) &&
                 frame.NodesById.TryGetValue(errEdge.ToNode, out var errNext))
             {
-                frame.Variables["lastErrorCode"] = WorkflowValue.FromString(errorCode);
-                frame.Variables["lastErrorMessage"] = WorkflowValue.FromString(errorMessage);
-                if (frame.Depth == 0)
-                    lastEdgeId = errEdge.Id;
-                frame.CurrentNode = errNext;
-                log("WARN", errNext.Id, $"Routed fault to OnError handler '{errNext.Id}'.");
-                return true;
+                catchIndex = i;
+                catchEdge = errEdge;
+                catchNext = errNext;
+                break;
             }
 
-            if (callStack.Count == 1)
-                return false;
+            if (i + 1 < frames.Length)
+                probeNodeId = frame.CallingNodeId!;
+        }
 
-            // Unwind child frame and try the calling core.subWorkflow node's exec.error port in parent.
+        if (catchIndex < 0)
+        {
+            // No handler caught the fault: mark the root call node faulted if inside a sub-workflow,
+            // but keep all nested frames on callStack so PublishTerminalSnapshot reports full CallStack context.
+            if (frames.Length > 1)
+            {
+                var topChildOfRoot = frames[^2];
+                var rootCallNodeId = topChildOfRoot.CallingNodeId;
+                if (!string.IsNullOrEmpty(rootCallNodeId))
+                {
+                    var elapsed = Math.Round(_time.GetElapsedTime(topChildOfRoot.StartedTimestamp).TotalMilliseconds, 1);
+                    nodePins[rootCallNodeId] = new NodePinSnapshot(
+                        rootCallNodeId, "faulted", elapsed,
+                        new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                        {
+                            ["workflowId"] = WorkflowValue.FromString(topChildOfRoot.Graph.Id)
+                        },
+                        errorCode, errorMessage);
+                }
+            }
+            return false;
+        }
+
+        // Unwind child frames down to the catching frame.
+        for (var p = 0; p < catchIndex; p++)
+        {
             var popped = callStack.Pop();
-            nodeId = popped.CallingNodeId!;
-            if (callStack.Peek().Depth == 0)
+            if (callStack.Peek().Depth == 0 && !string.IsNullOrEmpty(popped.CallingNodeId))
             {
                 var elapsed = Math.Round(_time.GetElapsedTime(popped.StartedTimestamp).TotalMilliseconds, 1);
-                nodePins[nodeId] = new NodePinSnapshot(
-                    nodeId, "faulted", elapsed,
+                nodePins[popped.CallingNodeId] = new NodePinSnapshot(
+                    popped.CallingNodeId, "faulted", elapsed,
                     new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
                     {
                         ["workflowId"] = WorkflowValue.FromString(popped.Graph.Id)
@@ -1094,7 +1124,14 @@ public sealed class WorkflowRunner : IDisposable
             }
         }
 
-        return false;
+        var catchingFrame = callStack.Peek();
+        catchingFrame.Variables["lastErrorCode"] = WorkflowValue.FromString(errorCode);
+        catchingFrame.Variables["lastErrorMessage"] = WorkflowValue.FromString(errorMessage);
+        if (catchingFrame.Depth == 0)
+            lastEdgeId = catchEdge!.Id;
+        catchingFrame.CurrentNode = catchNext!;
+        log("WARN", catchNext!.Id, $"Routed fault to OnError handler '{catchNext.Id}'.");
+        return true;
     }
 
     private string ResolvePrimaryBypassPort(ExecutionFrame frame, WorkflowNode node)

@@ -341,7 +341,13 @@ export function parseBindingsText(raw) {
   const map = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw)) {
-      if (k.trim()) map[k.trim()] = v === null || v === undefined ? '' : String(v);
+      if (k.trim()) {
+        if (typeof v === 'string') {
+          map[k.trim()] = v.includes('{{') ? v : JSON.stringify(v);
+        } else {
+          map[k.trim()] = v === null || v === undefined ? '' : JSON.stringify(v);
+        }
+      }
     }
     return map;
   }
@@ -352,7 +358,13 @@ export function parseBindingsText(raw) {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const [k, v] of Object.entries(parsed)) {
-          if (k.trim()) map[k.trim()] = typeof v === 'string' ? v : JSON.stringify(v);
+          if (k.trim()) {
+            if (typeof v === 'string') {
+              map[k.trim()] = v.includes('{{') ? v : JSON.stringify(v);
+            } else {
+              map[k.trim()] = JSON.stringify(v);
+            }
+          }
         }
         return map;
       }
@@ -406,6 +418,110 @@ export function serializeBindingsText(map) {
     pairs.push(`${key}=${val}`);
   }
   return pairs.join(', ');
+}
+
+/**
+ * Filter candidate sub-workflows for WorkflowPicker, excluding self, cycle-creating IDs,
+ * and non-matching search queries.
+ */
+export function filterWorkflowPickerCandidates(workflows, currentWorkflowId, cycleCreatingIds = [], searchQuery = '') {
+  if (!Array.isArray(workflows)) return [];
+  const blocked = new Set(Array.isArray(cycleCreatingIds) ? cycleCreatingIds : []);
+  if (typeof currentWorkflowId === 'string' && currentWorkflowId.trim() !== '') {
+    blocked.add(currentWorkflowId.trim());
+  }
+  const q = String(searchQuery ?? '').trim().toLowerCase();
+  return workflows.filter((w) => {
+    if (!w || typeof w.id !== 'string' || !w.id.trim()) return false;
+    if (blocked.has(w.id)) return false;
+    if (!q) return true;
+    const idMatch = w.id.toLowerCase().includes(q);
+    const nameMatch = typeof w.name === 'string' && w.name.toLowerCase().includes(q);
+    return idMatch || nameMatch;
+  });
+}
+
+/**
+ * Classify a parsed input binding expression as Fixed (literal) or Expression mode for contract rows.
+ */
+export function classifyContractBinding(rawExpr, varType = 'string') {
+  const raw = String(rawExpr ?? '').trim();
+  if (!raw) return { mode: 'fixed', value: '' };
+  if (raw.includes('{{')) return { mode: 'expression', value: raw };
+
+  const type = String(varType || 'string').toLowerCase();
+  if (type === 'string') {
+    if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === 'string') return { mode: 'fixed', value: parsed };
+      } catch {
+        // Fall through to expression mode.
+      }
+    }
+    if (raw.startsWith('\'') && raw.endsWith('\'') && raw.length >= 2) {
+      const inner = raw.slice(1, -1);
+      if (!/(?<!\\)'/.test(inner)) {
+        return { mode: 'fixed', value: inner.replace(/\\'/g, '\'').replace(/\\\\/g, '\\') };
+      }
+    }
+    return { mode: 'expression', value: raw };
+  }
+  if (type === 'int') {
+    return /^-?\d+$/.test(raw) ? { mode: 'fixed', value: raw } : { mode: 'expression', value: raw };
+  }
+  if (type === 'float') {
+    return /^-?\d+(?:\.\d+)?$/.test(raw) ? { mode: 'fixed', value: raw } : { mode: 'expression', value: raw };
+  }
+  if (type === 'bool') {
+    const lower = raw.toLowerCase();
+    return (lower === 'true' || lower === 'false')
+      ? { mode: 'fixed', value: lower }
+      : { mode: 'expression', value: raw };
+  }
+  if (type === 'json') {
+    if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
+      try {
+        JSON.parse(raw);
+        return { mode: 'fixed', value: raw };
+      } catch {
+        return { mode: 'expression', value: raw };
+      }
+    }
+    return { mode: 'expression', value: raw };
+  }
+  return { mode: 'expression', value: raw };
+}
+
+/**
+ * Format a contract input row value into an expression string suitable for inputBindings.
+ */
+export function formatContractBinding(rawValue, mode = 'expression', varType = 'string') {
+  const rawStr = rawValue === null || rawValue === undefined ? '' : String(rawValue);
+  if (mode !== 'fixed') {
+    return rawStr.trim();
+  }
+  if (rawStr === '') return '';
+
+  const type = String(varType || 'string').toLowerCase();
+  if (type === 'string') {
+    return JSON.stringify(rawStr);
+  }
+  const trimmed = rawStr.trim();
+  if (!trimmed) return '';
+  if (type === 'bool') {
+    const lower = trimmed.toLowerCase();
+    return (lower === 'true' || lower === '1') ? 'true' : 'false';
+  }
+  if (type === 'int') {
+    const n = Number.parseInt(trimmed, 10);
+    return Number.isFinite(n) ? String(n) : trimmed;
+  }
+  if (type === 'float') {
+    const n = Number.parseFloat(trimmed);
+    return Number.isFinite(n) ? String(n) : trimmed;
+  }
+  return trimmed;
 }
 
 function normalizeOffset(offset) {

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
@@ -928,7 +929,40 @@ public static class WorkflowValidator
             }
             else
             {
-                retDoc.Dispose();
+                using (retDoc)
+                {
+                    foreach (var prop in retDoc.RootElement.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind != JsonValueKind.String)
+                            continue;
+
+                        var text = prop.Value.GetString() ?? string.Empty;
+                        if (text.Contains("{{", StringComparison.Ordinal))
+                        {
+                            var tmplErr = ExpressionEvaluator.ValidateTemplate(text);
+                            if (tmplErr is not null)
+                            {
+                                issues.Add(new ValidationIssue(
+                                    ValidationSeverity.Error,
+                                    "INVALID_TEMPLATE",
+                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid template syntax: {tmplErr}",
+                                    NodeId: node.Id));
+                            }
+                        }
+                        else
+                        {
+                            var exprErr = ExpressionEvaluator.ValidateSyntax(text);
+                            if (exprErr is not null)
+                            {
+                                issues.Add(new ValidationIssue(
+                                    ValidationSeverity.Error,
+                                    "INVALID_EXPRESSION",
+                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid expression syntax: {exprErr}",
+                                    NodeId: node.Id));
+                            }
+                        }
+                    }
+                }
             }
         }
 

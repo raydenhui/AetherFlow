@@ -379,6 +379,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
     /// </summary>
     public WorkflowDeleteResult DeleteGuarded(string id, bool force = false)
     {
+        _ = GetSafePath(id);
         var all = ListAll();
         var index = WorkflowDependencyIndex.Build(all);
         var usedBy = index.GetUsedBy(id);
@@ -399,26 +400,50 @@ public sealed class WorkflowRepository : IWorkflowResolver
         bool updateReferences = false)
     {
         var renamed = Rename(oldId, newId, newName);
+        var updatedCallers = updateReferences
+            ? RewriteCallerReferences(oldId, renamed.Id)
+            : [];
+
+        return new WorkflowRenameResult(renamed, updatedCallers);
+    }
+
+    /// <summary>
+    /// Saves an edited workflow under a new ID and optionally rewrites static <c>core.subWorkflow</c> references in all caller workflows.
+    /// </summary>
+    public WorkflowRenameResult SaveAndRenameWithReferences(
+        string oldId,
+        WorkflowGraph updated,
+        bool updateReferences = false)
+    {
+        var saved = SaveAndRename(oldId, updated);
+        var updatedCallers = updateReferences
+            ? RewriteCallerReferences(oldId, saved.Id)
+            : [];
+
+        return new WorkflowRenameResult(saved, updatedCallers);
+    }
+
+    private List<string> RewriteCallerReferences(string oldId, string newId)
+    {
         var updatedCallers = new List<string>();
+        if (string.Equals(oldId, newId, StringComparison.Ordinal))
+            return updatedCallers;
 
-        if (updateReferences && !string.Equals(oldId, newId, StringComparison.Ordinal))
+        var all = ListAll();
+        foreach (var wf in all)
         {
-            var all = ListAll();
-            foreach (var wf in all)
-            {
-                if (string.Equals(wf.Id, newId, StringComparison.Ordinal))
-                    continue;
+            if (string.Equals(wf.Id, newId, StringComparison.Ordinal))
+                continue;
 
-                var (rewritten, count) = WorkflowGraphEditor.RewriteSubWorkflowReferences(wf, oldId, newId);
-                if (count > 0)
-                {
-                    Save(rewritten);
-                    updatedCallers.Add(wf.Id);
-                }
+            var (rewritten, count) = WorkflowGraphEditor.RewriteSubWorkflowReferences(wf, oldId, newId);
+            if (count > 0)
+            {
+                Save(rewritten);
+                updatedCallers.Add(wf.Id);
             }
         }
 
-        return new WorkflowRenameResult(renamed, updatedCallers);
+        return updatedCallers;
     }
 
     /// <summary>
