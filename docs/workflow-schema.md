@@ -189,3 +189,16 @@ Tier 1 packs let players wrap third-party Dalamud plugin IPCs without writing C#
 - **Polled state providers (`stateProviders[]`):** Each provider declares a unique `namespace` (`<= 64` fields) registered into `IExternalStateStore` as `ext.<namespace>.<field>`. Duplicate namespace collisions are rejected cleanly. All fields of a provider batch into 1 `MainThreadMicroDispatcher` op per `pollIntervalMs` (clamped `>= 250 ms`), skip unloaded plugins, and trip a 5 s backoff circuit breaker after 3 consecutive errors.
 - **Ghost Node preservation:** Removing a pack turns existing workflow nodes into Ghost Nodes (`ValidateForSave` warns while preserving raw config; `ValidateForRun` blocks until the pack returns).
 - **Reference samples:** Ready-to-copy manifests for `vnavmesh` and `Lifestream` live under `docs/examples/packs/` (`vnavmesh.pack.json`, `lifestream.pack.json`).
+
+## Standalone Dalamud Plugin Addons (Tier 3 JSON-over-IPC)
+
+Third-party C# authors can ship normal Dalamud plugins with zero binary reference to `AetherFlow.dll`:
+
+- **Host CallGates:** `AetherFlow.ApiVersion` (`int` -> `1`), `AetherFlow.RegisterAddon` (`string` manifest JSON -> `{ "ok": true|false, "error"?: "..." }`), `AetherFlow.UnregisterAddon` (`string` addonId -> `bool`), `AetherFlow.PushState` (`(addonId, stateJson)` -> `bool`, capped at `64 KiB` UTF-8), and `AetherFlow.OnHostReady` (`SendMessage(1)` on AetherFlow startup so already-loaded addons re-register).
+- **Namespaces & limits:** Addon nodes must use `ext.<addonId>.<node>` (`<= 100` nodes, `SupportsCompletionCondition = true`). Both `core.*` and `game.*` are rejected. Optional `stateNamespace` declares up to `64` fields under `ext.<namespace>.<field>` with strict duplicate-namespace rejection across packs and addons.
+- **Execution CallGates (`{ipcPrefix}.*`):**
+  - `{ipcPrefix}.Start(execId, requestJson)` and `{ipcPrefix}.Poll(execId)` return `{ "status": "running"|"completed"|"faulted", "nextPort"?: "...", "outputs"?: { ... }, "errorCode"?: "...", "errorMessage"?: "..." }`.
+  - `{ipcPrefix}.Cancel(execId)` runs best-effort on timeout, Emergency Stop, or user abort.
+  - Optional `{ipcPrefix}.QueryState()` provides a `>= 500 ms` pull fallback (circuit-breaker protected) when an addon does not push state.
+  - Execution runs **off-thread by default** (`mainThread: false`). Nodes may opt into `mainThread: true` to route through `MainThreadMicroDispatcher` with `RunContinuationsAsynchronously`. Dry-Run mode resolves parameters and simulates execution without calling `{ipcPrefix}.Start`.
+- **Unload watchdog & Ghost Nodes:** A 2 s background watchdog and `IPC_NOT_READY` error handling automatically unregister crashed or unloaded addons (`registry.changed`, `expression.catalogChanged`, `extensions.changed`). Saved workflows preserve addon node configs as Ghost Nodes until the addon returns.
