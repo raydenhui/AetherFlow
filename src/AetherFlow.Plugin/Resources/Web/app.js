@@ -1672,6 +1672,7 @@ function renderDashboard() {
       <div class="wf-card-actions">
         <button type="button" class="btn btn-primary btn-sm act-open">Open Editor</button>
         <button type="button" class="btn btn-run btn-sm act-run" ${!wf.canRun ? 'disabled title="Fix validation errors before running"' : ''}>Run</button>
+        <button type="button" class="btn btn-ghost btn-sm act-share" title="Copy Share Code (AF1)">Share</button>
         <button type="button" class="btn btn-ghost btn-sm act-dup">Duplicate</button>
         <button type="button" class="btn btn-danger-soft btn-sm act-del" title="Hold Ctrl + Click to delete workflow">Delete</button>
       </div>
@@ -1688,6 +1689,7 @@ function renderDashboard() {
     });
     card.querySelector('.act-open').addEventListener('click', () => showView('editor', wf.id));
     card.querySelector('.act-run').addEventListener('click', () => showView('editor', wf.id, true));
+    card.querySelector('.act-share').addEventListener('click', () => copyWorkflowShareCode(wf.id));
     card.querySelector('.act-dup').addEventListener('click', () => duplicateWorkflowById(wf.id));
     card.querySelector('.act-del').addEventListener('click', (e) => requestDeleteWorkflow(wf, e));
 
@@ -7923,9 +7925,15 @@ function renderImportPreflightReview(pf) {
     `);
   }
 
-  if (pf.missingSubWorkflowIds && pf.missingSubWorkflowIds.length > 0) {
-    const subChips = pf.missingSubWorkflowIds
-      .map((s) => `<span class="preflight-chip is-warn">Missing child: ${escapeHtml(s)}</span>`)
+  const refSubs = Array.isArray(pf.referencedSubWorkflowIds) ? pf.referencedSubWorkflowIds : [];
+  const missSubs = new Set((pf.missingSubWorkflowIds || []).map((s) => String(s)));
+  if (refSubs.length > 0 || missSubs.size > 0) {
+    const allSubs = refSubs.length > 0 ? refSubs : Array.from(missSubs);
+    const subChips = allSubs
+      .map((s) => {
+        const isMissing = missSubs.has(String(s));
+        return `<span class="preflight-chip ${isMissing ? 'is-warn' : 'is-ok'}">${isMissing ? 'Missing child: ' : 'Child: '}${escapeHtml(s)}</span>`;
+      })
       .join('');
     sections.push(`
       <div class="preflight-section">
@@ -7937,7 +7945,12 @@ function renderImportPreflightReview(pf) {
 
   if (pf.exposedVariables && pf.exposedVariables.length > 0) {
     const varChips = pf.exposedVariables
-      .map((v) => `<span class="preflight-chip">${escapeHtml(v.label || v.name)} (${escapeHtml(v.type)}) = ${escapeHtml(String(v.default ?? ''))}</span>`)
+      .map((v) => {
+        const formattedDefault = typeof v.default === 'object' && v.default !== null
+          ? JSON.stringify(v.default)
+          : String(v.default ?? '');
+        return `<span class="preflight-chip">${escapeHtml(v.label || v.name)} (${escapeHtml(v.type)}) = ${escapeHtml(formattedDefault)}</span>`;
+      })
       .join('');
     sections.push(`
       <div class="preflight-section">
@@ -8029,6 +8042,7 @@ els.impPfBack.addEventListener('click', () => {
 els.impPfTargetId.addEventListener('input', () => {
   const target = els.impPfTargetId.value.trim();
   const conflict = Boolean(target && state.workflows.some((w) => w.id.toLowerCase() === target.toLowerCase()));
+  if (!conflict) els.impPfOverwrite.checked = false;
   els.impPfOverwriteRow.classList.toggle('hidden', !conflict);
 });
 els.impPfConfirm.addEventListener('click', async () => {
