@@ -95,6 +95,17 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private string T(string key, params object?[] args)
         => LocalizationCatalog.Default.T(_frameResolvedLanguage, key, args);
 
+    private string TNode(string typeId, string fallbackDisplayName)
+        => LocalizationCatalog.Default.TranslateNodeLabel(_frameResolvedLanguage, typeId, fallbackDisplayName);
+
+    private string ExtensionStatusLabel(string? status) => status switch
+    {
+        "Active" => T("ext.active"),
+        "PluginMissing" => T("ext.pluginMissing"),
+        "Faulted" => T("ext.faulted"),
+        _ => status ?? string.Empty
+    };
+
     private void OnSettingsChangedForLocale(PluginSettingsSnapshot snap)
         => Volatile.Write(ref _cachedLanguageSetting, snap.Language);
 

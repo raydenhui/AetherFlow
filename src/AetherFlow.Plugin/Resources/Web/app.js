@@ -28,6 +28,7 @@ import {
   formatEvalPreview,
   formatI18n,
   formatLoopProgress,
+  formatNodeLabel,
   formatRelativeTime,
   getConnectableTargets,
   getExpressionCompletions,
@@ -594,6 +595,10 @@ function t(key, params = null, fallback = null) {
   return formatI18n(state.i18n && state.i18n.strings, key, params, fallback);
 }
 
+function tNode(typeId, fallbackDisplayName) {
+  return formatNodeLabel(state.i18n && state.i18n.strings, typeId, fallbackDisplayName);
+}
+
 function applyI18nDom() {
   const resolved = (state.i18n && state.i18n.resolvedLang) || 'en';
   document.documentElement.lang = resolved;
@@ -626,6 +631,13 @@ function applyI18nDom() {
     els.consoleLastMsg.textContent = t('console.hint', null, 'Right-click canvas, nodes, or wires for quick actions.');
   }
   if (state.triggersStatus) applyTriggersStatus(state.triggersStatus);
+  if (state.schemas.length > 0) {
+    renderPalette();
+    renderNodesCatalog();
+  }
+  if (state.activeView === 'dashboard') {
+    renderDashboard();
+  }
   if (els.settingsBackdrop && !els.settingsBackdrop.classList.contains('hidden')) {
     renderSettingsModal();
   }
@@ -1854,7 +1866,7 @@ function renderDashboard() {
       <div class="wf-card-actions">
         <button type="button" class="btn btn-primary btn-sm act-open">Open Editor</button>
         <button type="button" class="btn btn-run btn-sm act-run" ${!wf.canRun ? 'disabled title="Fix validation errors before running"' : ''}>Run</button>
-        <button type="button" class="btn btn-ghost btn-sm act-share" title="Copy Share Code (AF1)">Share</button>
+        <button type="button" class="btn btn-ghost btn-sm act-share" title="${escapeHtml(t('share.copyShareCode', null, 'Copy Share Code (AF1)'))}">${escapeHtml(t('share.shareButton', null, 'Share'))}</button>
         <button type="button" class="btn btn-ghost btn-sm act-dup">Duplicate</button>
         <button type="button" class="btn btn-danger-soft btn-sm act-del" title="Hold Ctrl + Click to delete workflow">Delete</button>
       </div>
@@ -1936,8 +1948,8 @@ function openForceDeleteBlockedDialog(wf, blockedBy) {
     .map((ref) => `<li><strong>${escapeHtml(ref.workflowName || ref.workflowId)}</strong> (<span class="mono">${escapeHtml(ref.workflowId)}</span> · node <span class="mono">${escapeHtml(ref.nodeId)}</span>)</li>`)
     .join('');
   openDialog({
-    title: 'Workflow Referenced by Callers',
-    confirmLabel: 'Delete Anyway',
+    title: t('subwf.referencedByTitle', null, 'Workflow Referenced by Callers'),
+    confirmLabel: t('subwf.deleteAnyway', null, 'Delete Anyway'),
     confirmClass: 'btn btn-danger',
     requireCtrl: true,
     bodyHtml: `
@@ -2047,12 +2059,13 @@ function renderPalette() {
       btn.className = 'palette-card';
       btn.draggable = true;
       btn.style.setProperty('--item-accent', item.accentColor || '#6366f1');
+      const nodeDisplayTitle = tNode(item.typeId, item.displayName);
       btn.innerHTML = `
         <div class="palette-card-head">
-          <span class="palette-card-title">${escapeHtml(item.displayName)}</span>
+          <span class="palette-card-title">${escapeHtml(nodeDisplayTitle)}</span>
           <span class="palette-card-actions">
             <span class="palette-card-add">+ Add</span>
-            <button type="button" class="palette-info-btn" title="View node details" aria-label="View details for ${escapeHtml(item.displayName)}">?</button>
+            <button type="button" class="palette-info-btn" title="View node details" aria-label="View details for ${escapeHtml(nodeDisplayTitle)}">?</button>
           </span>
         </div>
         <div class="palette-card-desc">${escapeHtml(item.shortDesc)}</div>
@@ -2221,9 +2234,10 @@ function renderNodesCatalog() {
         `<span class="mini-port-pill ${miniPortToneClass(p.id)}"><span class="mini-port-dot"></span>${escapeHtml(p.label)}</span>`
       ).join('');
 
+      const localizedTitle = tNode(item.typeId, item.displayName);
       card.innerHTML = `
         <div class="catalog-node-head">
-          <span class="catalog-node-name">${escapeHtml(item.displayName)}</span>
+          <span class="catalog-node-name">${escapeHtml(localizedTitle)}</span>
           <span class="catalog-node-type">${escapeHtml(item.typeId)}</span>
         </div>
         <p class="catalog-node-desc">${escapeHtml(item.shortDesc)}</p>
@@ -2237,7 +2251,7 @@ function renderNodesCatalog() {
         e.preventDefault();
         e.stopPropagation();
         showContextMenuAt(e.clientX, e.clientY, (menu) => {
-          addCtxHeader(menu, item.displayName, item.typeId);
+          addCtxHeader(menu, localizedTitle, item.typeId);
           addCtxItem(menu, 'See Details', () => openNodeDetailDrawer(item.typeId, 'overview'));
           addCtxItem(menu, 'Outputs & Errors', () => openNodeDetailDrawer(item.typeId, 'outputs'));
           addCtxItem(menu, 'Copy Type ID', () => copyText(item.typeId));
@@ -2392,7 +2406,7 @@ function renderNodeDetailDrawer() {
 
   els.ndCatBadge.innerHTML = `<span class="nd-cat-dot" style="background:${escapeHtml(item.accentColor)};"></span>${escapeHtml(item.category)}`;
   els.ndTypeCopy.textContent = item.typeId;
-  els.ndTitle.textContent = item.displayName;
+  els.ndTitle.textContent = tNode(item.typeId, item.displayName);
   els.btnNdAddCanvas.classList.toggle('hidden', !item.canAddToCanvas);
 
   document.querySelectorAll('[data-nd-tab]').forEach((btn) => {
@@ -5186,7 +5200,7 @@ function renderQuickNodePickerList() {
         <span class="quick-picker-dot" style="background:${escapeHtml(item.accentColor || grp.accent || '#6366f1')};"></span>
         <span class="quick-picker-main">
           <span class="quick-picker-top">
-            <span class="quick-picker-name">${escapeHtml(item.displayName)}</span>
+            <span class="quick-picker-name">${escapeHtml(tNode(item.typeId, item.displayName))}</span>
             ${portsHtml}
           </span>
           <span class="quick-picker-desc">${escapeHtml(item.shortDesc || item.typeId)}</span>
@@ -5725,7 +5739,7 @@ function openWorkflowRowContextMenu(clientX, clientY, wf) {
     addCtxItem(menu, 'Open in Editor', () => showView('editor', wf.id));
     addCtxItem(menu, 'Run Workflow', () => showView('editor', wf.id, true), { disabled: !wf.canRun });
     addCtxSep(menu);
-    addCtxItem(menu, 'Copy Share Code (AF1)', () => copyWorkflowShareCode(wf.id));
+    addCtxItem(menu, t('share.copyShareCode', null, 'Copy Share Code (AF1)'), () => copyWorkflowShareCode(wf.id));
     addCtxItem(menu, 'Duplicate', () => duplicateWorkflowById(wf.id));
     addCtxItem(menu, 'Export JSON', () => exportWorkflowById(wf.id));
     addCtxItem(menu, 'Copy JSON', () => copyWorkflowJsonById(wf.id));
@@ -6155,7 +6169,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       const itemBadgeHtml = p.fieldType === 'itemPicker'
         ? `<div class="picker-value-badge hidden"></div>`
         : (p.fieldType === 'workflowPicker'
-            ? `<div class="wf-picker-wrap" style="margin-top:6px;"><input type="search" class="input wf-picker-search" placeholder="Search workflows by name or ID..." /><select class="input wf-picker-select"><option value="">-- Choose saved sub-workflow --</option></select><div class="wf-contract-panel hidden"></div></div>`
+            ? `<div class="wf-picker-wrap" style="margin-top:6px;"><input type="search" class="input wf-picker-search" placeholder="${escapeHtml(t('subwf.searchPlaceholder', null, 'Search workflows by name or ID...'))}" /><select class="input wf-picker-select"><option value="">${escapeHtml(t('subwf.chooseTarget', null, '-- Choose saved sub-workflow --'))}</option></select><div class="wf-contract-panel hidden"></div></div>`
             : '');
       const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
       const previewRowHtml = supportsLiveExpr
@@ -6901,14 +6915,26 @@ function renderSettingsModal() {
     const extList = Array.isArray(state.extensions) ? state.extensions : [];
     const summary = summarizeExtensions(extList);
     const packsDir = state.extensionsPacksDirectory || '<PluginConfigDir>/packs';
-    const reloadLabel = state.extensionsReloading ? 'Reloading…' : 'Reload Packs';
+    const reloadLabel = state.extensionsReloading
+      ? t('ext.reloading', null, 'Reloading…')
+      : t('ext.reloadPacks', null, 'Reload Packs');
+
+    const statusLabelFor = (st) => {
+      if (st === 'Active') return t('ext.active', null, 'Active');
+      if (st === 'PluginMissing') return t('ext.pluginMissing', null, 'Plugin Missing');
+      if (st === 'Faulted') return t('ext.faulted', null, 'Faulted');
+      return String(st || '');
+    };
 
     const cardsHtml = extList.length === 0
-      ? `<div class="empty-note">No <code>*.pack.json</code> packs or Tier 3 IPC addons loaded yet. Copy a sample pack (such as <code>vnavmesh.pack.json</code> or <code>lifestream.pack.json</code>) into your packs folder and click <strong>Reload Packs</strong>, or load a standalone Dalamud addon targeting <code>AetherFlow.RegisterAddon</code>.</div>`
+      ? `<div class="empty-note">${escapeHtml(t('ext.emptyHint', null, 'No *.pack.json packs or Tier 3 IPC addons loaded yet. Copy a pack into your packs folder and click Reload Packs, or load a standalone Dalamud addon targeting AetherFlow.RegisterAddon.'))}</div>`
       : extList.map((ext) => {
           const statusClass = ext.status === 'Active'
             ? 'is-active'
             : (ext.status === 'PluginMissing' ? 'is-missing' : 'is-faulted');
+          const tierLabel = ext.tier === 'tier3-addon'
+            ? t('ext.tier3Addon', null, 'Tier 3 Addon')
+            : t('ext.tier1Pack', null, 'Tier 1 Pack');
           const nsChips = ext.stateNamespaces.length > 0
             ? ext.stateNamespaces.map((ns) => `<span class="ext-ns-chip">ext.${escapeHtml(ns)}.*</span>`).join('')
             : '';
@@ -6928,9 +6954,9 @@ function renderSettingsModal() {
                 <div class="ext-card-title">
                   <span class="ext-card-name">${escapeHtml(ext.name)}</span>
                   <span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(ext.id)} v${escapeHtml(ext.version)}</span>
-                  <span class="ext-tier-badge">${escapeHtml(ext.tierLabel)}</span>
+                  <span class="ext-tier-badge">${escapeHtml(tierLabel)}</span>
                 </div>
-                <span class="ext-status-pill ${statusClass}">${escapeHtml(ext.status)}</span>
+                <span class="ext-status-pill ${statusClass}">${escapeHtml(statusLabelFor(ext.status))}</span>
               </div>
               <div class="ext-meta-row">
                 <span><strong>${ext.nodeCount}</strong> node(s)</span>
@@ -6945,23 +6971,23 @@ function renderSettingsModal() {
         }).join('');
 
     c.innerHTML = `
-      <div class="section-label">Extensions: Declarative Packs (Tier 1) &amp; IPC Addons (Tier 3)</div>
+      <div class="section-label">${escapeHtml(t('ext.sectionTitle', null, 'Extensions: Declarative Packs (Tier 1) & IPC Addons (Tier 3)'))}</div>
       <div class="field-group">
         <div class="field-label-row">
-          <label class="field-label">Packs Folder</label>
+          <label class="field-label">${escapeHtml(t('ext.packsFolder', null, 'Packs Folder'))}</label>
           <div class="ext-toolbar">
-            <button id="btn-copy-packsdir" type="button" class="btn btn-xs">Copy Path</button>
-            <button id="btn-reload-packs" type="button" class="btn btn-primary btn-xs" ${state.extensionsReloading || !state.connected ? 'disabled' : ''}>${reloadLabel}</button>
+            <button id="btn-copy-packsdir" type="button" class="btn btn-xs">${escapeHtml(t('ext.copyPath', null, 'Copy Path'))}</button>
+            <button id="btn-reload-packs" type="button" class="btn btn-primary btn-xs" ${state.extensionsReloading || !state.connected ? 'disabled' : ''}>${escapeHtml(reloadLabel)}</button>
           </div>
         </div>
         <input class="input mono" readonly value="${escapeHtml(packsDir)}" />
-        <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>Reload Packs</strong> to register <code>pack.&lt;id&gt;.*</code> nodes. Standalone Dalamud Tier 3 addons register <code>ext.&lt;addon&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state automatically over <code>AetherFlow.*</code> IPC.</div>
+        <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>${escapeHtml(t('ext.reloadPacks', null, 'Reload Packs'))}</strong> to register <code>pack.&lt;id&gt;.*</code> nodes. Standalone Dalamud Tier 3 addons register <code>ext.&lt;addon&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state automatically over <code>AetherFlow.*</code> IPC.</div>
       </div>
       <div class="ext-summary-strip">
-        <div class="ext-stat-pill"><span class="ext-stat-val">${summary.total}</span><span class="ext-stat-lbl">Loaded</span></div>
-        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--success);">${summary.active}</span><span class="ext-stat-lbl">Active</span></div>
-        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--warning-text);">${summary.pluginMissing}</span><span class="ext-stat-lbl">Plugin Missing</span></div>
-        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--danger-text);">${summary.faulted}</span><span class="ext-stat-lbl">Faulted</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val">${summary.total}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.loaded', null, 'Loaded'))}</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--success);">${summary.active}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.active', null, 'Active'))}</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--warning-text);">${summary.pluginMissing}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.pluginMissing', null, 'Plugin Missing'))}</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--danger-text);">${summary.faulted}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.faulted', null, 'Faulted'))}</span></div>
       </div>
       <div class="ext-list">${cardsHtml}</div>
     `;
@@ -7070,7 +7096,7 @@ function renderDebugCallStackBar(st, frameState) {
     return `${sep}<button type="button" class="callstack-crumb${isTop ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}" data-frame-idx="${idx}" title="Inspect frame [${frame.depth}] ${escapeHtml(label)} (${escapeHtml(frame.workflowId)})">[${frame.depth}] ${escapeHtml(label)}${escapeHtml(nodeSuffix)}</button>`;
   }).join('');
 
-  els.debugCallstackBar.innerHTML = `<span class="callstack-label">Call Stack</span>${crumbsHtml}`;
+  els.debugCallstackBar.innerHTML = `<span class="callstack-label">${escapeHtml(t('subwf.callStack', null, 'Call Stack'))}</span>${crumbsHtml}`;
   els.debugCallstackBar.querySelectorAll('.callstack-crumb').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number.parseInt(btn.dataset.frameIdx || '-1', 10);
@@ -8185,13 +8211,13 @@ function closeTemplatesModal() {
 }
 
 function renderTemplatesGallery() {
-  const categories = ['all', ...Array.from(new Set(templatesCache.map((t) => t.category).filter(Boolean)))];
+  const categories = ['all', ...Array.from(new Set(templatesCache.map((tpl) => tpl.category).filter(Boolean)))];
   els.tplCatPills.innerHTML = '';
   for (const cat of categories) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `nodes-cat-pill${templatesCategory === cat ? ' active' : ''}`;
-    btn.textContent = cat === 'all' ? 'All' : cat;
+    btn.textContent = cat === 'all' ? t('wf.all', null, 'All') : cat;
     btn.addEventListener('click', () => {
       templatesCategory = cat;
       renderTemplatesGallery();
@@ -8206,7 +8232,7 @@ function renderTemplatesGallery() {
 
   els.tplGrid.innerHTML = '';
   if (filtered.length === 0) {
-    els.tplGrid.innerHTML = '<div class="empty-note">No starter templates match the current filter.</div>';
+    els.tplGrid.innerHTML = `<div class="empty-note">${escapeHtml(t('tpl.empty', null, 'No starter templates match the current filter.'))}</div>`;
     return;
   }
 
@@ -8227,13 +8253,13 @@ function renderTemplatesGallery() {
       </div>
       <div class="tpl-card-foot">
         <span class="mono" style="font-size:11px;color:var(--muted);">${tpl.nodeCount} nodes · ${tpl.edgeCount} wires</span>
-        <button type="button" class="btn btn-primary btn-xs tpl-use-btn">Use Template</button>
+        <button type="button" class="btn btn-primary btn-xs tpl-use-btn">${escapeHtml(t('tpl.useTemplate', null, 'Use Template'))}</button>
       </div>
     `;
     card.querySelector('.tpl-use-btn').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      btn.textContent = 'Creating…';
+      btn.textContent = t('tpl.creating', null, 'Creating…');
       try {
         const created = await rpc('template.instantiate', { templateId: tpl.id });
         closeTemplatesModal();
@@ -8242,7 +8268,7 @@ function renderTemplatesGallery() {
         showToast(`Created from template: "${created.name}"`);
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = 'Use Template';
+        btn.textContent = t('tpl.useTemplate', null, 'Use Template');
         showToast(`Template failed: ${err.message}`);
       }
     });
@@ -8253,7 +8279,7 @@ function renderTemplatesGallery() {
 async function openTemplatesModal() {
   templatesCategory = 'all';
   els.tplSearch.value = '';
-  els.tplGrid.innerHTML = '<div class="empty-note">Loading starter templates…</div>';
+  els.tplGrid.innerHTML = `<div class="empty-note">${escapeHtml(t('tpl.loading', null, 'Loading starter templates…'))}</div>`;
   els.templatesBackdrop.classList.remove('hidden');
   try {
     const list = await rpc('template.list');
@@ -8289,13 +8315,13 @@ function updateImportFormatBadge() {
   els.impPfFormatBadge.classList.remove('hidden');
   if (isShareCode(raw)) {
     els.impPfFormatBadge.className = 'preflight-chip is-ok';
-    els.impPfFormatBadge.textContent = 'AF1 Share Code';
+    els.impPfFormatBadge.textContent = t('preflight.formatShareCode', null, 'AF1 Share Code');
   } else if (raw.startsWith('{')) {
     els.impPfFormatBadge.className = 'preflight-chip';
-    els.impPfFormatBadge.textContent = 'Workflow JSON';
+    els.impPfFormatBadge.textContent = t('preflight.formatWorkflowJson', null, 'Workflow JSON');
   } else {
     els.impPfFormatBadge.className = 'preflight-chip is-warn';
-    els.impPfFormatBadge.textContent = 'Unrecognized format';
+    els.impPfFormatBadge.textContent = t('preflight.formatUnrecognized', null, 'Unrecognized format');
   }
 }
 
@@ -8305,20 +8331,20 @@ function renderImportPreflightReview(pf) {
   sections.push(`
     <div class="preflight-summary-grid">
       <div class="preflight-stat">
-        <div class="preflight-stat-label">Workflow</div>
+        <div class="preflight-stat-label">${escapeHtml(t('hud.workflow', null, 'Workflow'))}</div>
         <div class="preflight-stat-val" title="${escapeHtml(pf.name)}">${escapeHtml(pf.name)}</div>
       </div>
       <div class="preflight-stat">
-        <div class="preflight-stat-label">Format</div>
-        <div class="preflight-stat-val">${pf.format === 'shareCode' ? 'AF1 Share Code' : 'Raw JSON'}</div>
+        <div class="preflight-stat-label">${escapeHtml(t('preflight.format', null, 'Format'))}</div>
+        <div class="preflight-stat-val">${escapeHtml(pf.format === 'shareCode' ? t('preflight.formatShareCode', null, 'AF1 Share Code') : t('preflight.formatRawJson', null, 'Raw JSON'))}</div>
       </div>
       <div class="preflight-stat">
-        <div class="preflight-stat-label">Graph</div>
+        <div class="preflight-stat-label">${escapeHtml(t('preflight.graph', null, 'Graph'))}</div>
         <div class="preflight-stat-val">${pf.nodeCount} nodes · ${pf.edgeCount} wires</div>
       </div>
       <div class="preflight-stat">
-        <div class="preflight-stat-label">Run Ready</div>
-        <div class="preflight-stat-val" style="color:${pf.canRun ? 'var(--success, #4ade80)' : 'var(--danger-text)'};">${pf.canRun ? 'Yes' : 'Has Errors'}</div>
+        <div class="preflight-stat-label">${escapeHtml(t('preflight.runReady', null, 'Run Ready'))}</div>
+        <div class="preflight-stat-val" style="color:${pf.canRun ? 'var(--success, #4ade80)' : 'var(--danger-text)'};">${escapeHtml(pf.canRun ? t('preflight.yes', null, 'Yes') : t('preflight.hasErrors', null, 'Has Errors'))}</div>
       </div>
     </div>
   `);
@@ -8330,7 +8356,7 @@ function renderImportPreflightReview(pf) {
   if (pf.idConflict) {
     sections.push(`
       <div class="preflight-section" style="border-color:var(--warning-border);">
-        <div class="preflight-section-title" style="color:var(--warning-text);">ID Collision Detected</div>
+        <div class="preflight-section-title" style="color:var(--warning-text);">${escapeHtml(t('preflight.idCollision', null, 'ID Collision Detected'))}</div>
         <div style="font-size:12px;color:var(--text-secondary);">A workflow with ID <span class="mono">${escapeHtml(pf.suggestedId)}</span> already exists. Rename the Target Workflow ID below or enable Overwrite.</div>
       </div>
     `);
@@ -8348,7 +8374,7 @@ function renderImportPreflightReview(pf) {
       .join('');
     sections.push(`
       <div class="preflight-section">
-        <div class="preflight-section-title">Packs &amp; Node Types</div>
+        <div class="preflight-section-title">${escapeHtml(t('preflight.packsAndNodes', null, 'Packs & Node Types'))}</div>
         <div class="preflight-chips">${packChips}${ghostChips}</div>
       </div>
     `);
@@ -8364,7 +8390,7 @@ function renderImportPreflightReview(pf) {
     }).join('');
     sections.push(`
       <div class="preflight-section">
-        <div class="preflight-section-title">Referenced FFXIV IDs to Verify</div>
+        <div class="preflight-section-title">${escapeHtml(t('preflight.referencedIds', null, 'Referenced FFXIV IDs to Verify'))}</div>
         <div class="preflight-chips">${npcChips}${itemChips}</div>
       </div>
     `);
@@ -8382,7 +8408,7 @@ function renderImportPreflightReview(pf) {
       .join('');
     sections.push(`
       <div class="preflight-section">
-        <div class="preflight-section-title">Sub-Workflow Dependencies</div>
+        <div class="preflight-section-title">${escapeHtml(t('preflight.subWorkflowDeps', null, 'Sub-Workflow Dependencies'))}</div>
         <div class="preflight-chips">${subChips}</div>
       </div>
     `);
@@ -9235,23 +9261,24 @@ function renderExtractSubWorkflowPreview(previewRes, nodeCount) {
     return items.map((v) => `<span class="var-dir-badge ${badgeClass}">${escapeHtml(v)}</span>`).join('');
   };
 
+  const noneText = t('subwf.none', null, 'None');
   els.extSubPreview.innerHTML = `
     <div class="extract-subwf-row">
-      <span class="extract-subwf-label">Selected Nodes:</span>
+      <span class="extract-subwf-label">${escapeHtml(t('subwf.selectedNodes', null, 'Selected Nodes:'))}</span>
       <span class="wf-contract-chip">${nodeCount} node${nodeCount === 1 ? '' : 's'}</span>
     </div>
     <div class="extract-subwf-row">
-      <span class="extract-subwf-label">Inferred Inputs:</span>
-      ${renderChips(inputs, '', 'None')}
+      <span class="extract-subwf-label">${escapeHtml(t('subwf.inferredInputs', null, 'Inferred Inputs:'))}</span>
+      ${renderChips(inputs, '', noneText)}
     </div>
     <div class="extract-subwf-row">
-      <span class="extract-subwf-label">Inferred Outputs:</span>
-      ${renderChips(outputs, 'is-output', 'None')}
+      <span class="extract-subwf-label">${escapeHtml(t('subwf.inferredOutputs', null, 'Inferred Outputs:'))}</span>
+      ${renderChips(outputs, 'is-output', noneText)}
     </div>
     ${inouts.length > 0 ? `
       <div class="extract-subwf-row">
-        <span class="extract-subwf-label">Inferred In/Out:</span>
-        ${renderChips(inouts, 'is-inout', 'None')}
+        <span class="extract-subwf-label">${escapeHtml(t('subwf.inferredInOuts', null, 'Inferred In/Out:'))}</span>
+        ${renderChips(inouts, 'is-inout', noneText)}
       </div>` : ''}
   `;
 }
@@ -9271,7 +9298,7 @@ async function openExtractSubWorkflowModal(nodeIds) {
   els.extSubId.value = defaultId;
   els.extSubError.classList.add('hidden');
   els.extSubConfirm.disabled = true;
-  els.extSubPreview.innerHTML = '<div class="extract-subwf-note">Analyzing variable flow &amp; boundaries…</div>';
+  els.extSubPreview.innerHTML = `<div class="extract-subwf-note">${escapeHtml(t('subwf.analyzing', null, 'Analyzing variable flow & boundaries…'))}</div>`;
   els.extractSubwfBackdrop.classList.remove('hidden');
   els.extSubName.focus();
   els.extSubName.select();
@@ -9340,7 +9367,7 @@ if (els.extSubConfirm) {
     }
 
     els.extSubConfirm.disabled = true;
-    els.extSubConfirm.textContent = 'Extracting…';
+    els.extSubConfirm.textContent = t('subwf.extracting', null, 'Extracting…');
     try {
       const res = await rpc('workflow.extractSubWorkflow', {
         workflow: store.workflow,
@@ -9371,7 +9398,7 @@ if (els.extSubConfirm) {
       els.extSubError.classList.remove('hidden');
     } finally {
       els.extSubConfirm.disabled = false;
-      els.extSubConfirm.textContent = 'Extract Sub-workflow';
+      els.extSubConfirm.textContent = t('subwf.extractButton', null, 'Extract Sub-workflow');
     }
   });
 }
@@ -10571,7 +10598,7 @@ function wireWorkflowPickerControl(container, group, node, p, inp, onAnyChange) 
       const latestNode = store.getNode(node.id) || node;
       const bindingMap = parseBindingsText(latestNode.config && latestNode.config.inputBindings);
       const inputsHtml = contract.inputs.length > 0
-        ? `<div class="section-label" style="margin:0 0 4px;">Contract Inputs (${contract.inputs.length})</div>`
+        ? `<div class="section-label" style="margin:0 0 4px;">${escapeHtml(t('subwf.contractInputs', null, 'Contract Inputs'))} (${contract.inputs.length})</div>`
           + contract.inputs.map((v) => {
             const vType = v.type || 'string';
             const classified = classifyContractBinding(bindingMap[v.name] || '', vType);
@@ -10598,11 +10625,11 @@ function wireWorkflowPickerControl(container, group, node, p, inp, onAnyChange) 
                 ${inputControl}
               </div>`;
           }).join('')
-        : '<div class="field-help" style="margin:0;">No declared <code>input</code> variables on target workflow.</div>';
+        : `<div class="field-help" style="margin:0;">${escapeHtml(t('subwf.noDeclaredInputs', null, 'No declared input variables on target workflow.'))}</div>`;
 
       const returnNote = contract.hasReturnNode ? ' · Return' : '';
       const outputsHtml = Array.isArray(contract.outputs) && contract.outputs.length > 0
-        ? `<div class="section-label" style="margin:6px 0 4px;">Auto-Wired Outputs (${contract.outputs.length}${returnNote})</div>
+        ? `<div class="section-label" style="margin:6px 0 4px;">${escapeHtml(t('subwf.autoWiredOutputs', null, 'Auto-Wired Outputs'))} (${contract.outputs.length}${returnNote})</div>
            <div class="wf-contract-chips">${contract.outputs.map((o) => {
              const expr = `nodes.${node.id}.${o.name}`;
              return `<button type="button" class="wf-contract-chip" data-copy="${escapeHtml(expr)}" title="Click to copy ${escapeHtml(expr)}">${escapeHtml(expr)}</button>`;

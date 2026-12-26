@@ -101,11 +101,11 @@ public sealed partial class RunnerHudWindow
                     ImGui.SameLine();
                     if (UiTheme.DrawAccentButton($"{T("run.stepOver")}###runnerStep")) _runner.StepOver();
                     ImGui.SameLine();
-                    if (UiTheme.DrawAccentButton("Step Into###runnerStepInto")) _runner.StepInto();
+                    if (UiTheme.DrawAccentButton($"{T("run.stepInto")}###runnerStepInto")) _runner.StepInto();
                     ImGui.SameLine();
                     var canStepOut = (snap.CallStack?.Count ?? 0) > 1;
                     ImGui.BeginDisabled(!canStepOut);
-                    if (ImGui.Button("Step Out###runnerStepOut")) _runner.StepOut();
+                    if (ImGui.Button($"{T("run.stepOut")}###runnerStepOut")) _runner.StepOut();
                     ImGui.EndDisabled();
                 }
 
@@ -240,7 +240,7 @@ public sealed partial class RunnerHudWindow
                     _selectedTelemetryFrameDepth = null;
 
                 ImGui.Spacing();
-                ImGui.TextDisabled($"Call Stack ({callStack.Count}):");
+                ImGui.TextDisabled($"{T("subwf.callStack")} ({callStack.Count}):");
                 for (var i = 0; i < callStack.Count; i++)
                 {
                     var frame = callStack[i];
@@ -1461,12 +1461,12 @@ public sealed partial class RunnerHudWindow
         if (_extensionHost is not null)
         {
             ImGui.Spacing();
-            UiTheme.DrawCard(IconFont, "settingsExtensionsCard", "Extensions & Declarative Packs", () =>
+            UiTheme.DrawCard(IconFont, "settingsExtensionsCard", T("ext.imguiCardTitle"), () =>
             {
                 var extensions = _extensionHost.ListExtensions();
-                ImGui.TextDisabled($"Packs folder: {_extensionHost.PacksDirectory}");
+                ImGui.TextDisabled($"{T("ext.packsFolder")}: {_extensionHost.PacksDirectory}");
 
-                if (UiTheme.DrawAccentButton("Reload Packs###setReloadPacks"))
+                if (UiTheme.DrawAccentButton($"{T("ext.reloadPacks")}###setReloadPacks"))
                 {
                     var host = _extensionHost;
                     RunBackgroundIo(() =>
@@ -1476,7 +1476,7 @@ public sealed partial class RunnerHudWindow
                     });
                 }
                 ImGui.SameLine();
-                if (ImGui.Button("Copy Packs Folder###setCopyPacksDir"))
+                if (ImGui.Button($"{T("ext.copyPacksFolder")}###setCopyPacksDir"))
                 {
                     ImGui.SetClipboardText(_extensionHost.PacksDirectory);
                     SetFeedback("Copied packs directory path to clipboard.", isError: false);
@@ -1485,22 +1485,24 @@ public sealed partial class RunnerHudWindow
                 ImGui.Spacing();
                 if (extensions.Count == 0)
                 {
-                    ImGui.TextDisabled("No *.pack.json packs or Tier 3 IPC addons loaded. Drop manifests into the packs folder and click Reload Packs.");
+                    ImGui.TextDisabled(T("ext.emptyHint"));
                 }
                 else if (ImGui.BeginTable("###extPacksTable", 4,
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
                 {
-                    ImGui.TableSetupColumn("Extension", ImGuiTableColumnFlags.WidthStretch);
-                    ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 110f);
-                    ImGui.TableSetupColumn("Nodes", ImGuiTableColumnFlags.WidthFixed, 60f);
-                    ImGui.TableSetupColumn("State", ImGuiTableColumnFlags.WidthFixed, 60f);
+                    ImGui.TableSetupColumn(T("ext.colExtension"), ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableSetupColumn(T("ext.colStatus"), ImGuiTableColumnFlags.WidthFixed, 110f);
+                    ImGui.TableSetupColumn(T("ext.colNodes"), ImGuiTableColumnFlags.WidthFixed, 60f);
+                    ImGui.TableSetupColumn(T("ext.colState"), ImGuiTableColumnFlags.WidthFixed, 60f);
                     ImGui.TableHeadersRow();
 
                     foreach (var ext in extensions)
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
-                        var tierTag = string.Equals(ext.Tier, "tier3-addon", StringComparison.OrdinalIgnoreCase) ? "[Tier 3 Addon]" : "[Tier 1 Pack]";
+                        var tierTag = string.Equals(ext.Tier, "tier3-addon", StringComparison.OrdinalIgnoreCase)
+                            ? $"[{T("ext.tier3Addon")}]"
+                            : $"[{T("ext.tier1Pack")}]";
                         ImGui.TextUnformatted($"{ext.Name} ({ext.Id} v{ext.Version}) {tierTag}");
                         if (!string.IsNullOrWhiteSpace(ext.Error))
                             ImGui.TextColored(UiTheme.ErrorColor, ext.Error);
@@ -1514,7 +1516,7 @@ public sealed partial class RunnerHudWindow
                             "PluginMissing" => UiTheme.WarningColor,
                             _ => UiTheme.ErrorColor
                         };
-                        UiTheme.DrawStatusPill(badgeCol, ext.Status);
+                        UiTheme.DrawStatusPill(badgeCol, ExtensionStatusLabel(ext.Status));
 
                         ImGui.TableNextColumn();
                         ImGui.TextUnformatted(ext.NodeCount.ToString());
