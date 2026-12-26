@@ -382,7 +382,9 @@ public sealed class WorkflowRepository : IWorkflowResolver
         _ = GetSafePath(id);
         var all = ListAll();
         var index = WorkflowDependencyIndex.Build(all);
-        var usedBy = index.GetUsedBy(id);
+        var usedBy = index.GetUsedBy(id)
+            .Where(r => !string.Equals(r.WorkflowId, id, StringComparison.Ordinal))
+            .ToList();
         if (usedBy.Count > 0 && !force)
             return new WorkflowDeleteResult(Deleted: false, BlockedBy: usedBy);
 

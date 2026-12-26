@@ -2658,7 +2658,10 @@ public sealed partial class RunnerHudWindow
         ImGui.TextColored(UiTheme.ErrorColor, $"Delete '{target.Name}' ({target.Id})?");
         ImGui.TextDisabled("This permanently removes the workflow JSON file.");
 
-        var usedBy = GetCachedDependencyIndex(out _).GetUsedBy(target.Id);
+        var usedBy = GetCachedDependencyIndex(out _)
+            .GetUsedBy(target.Id)
+            .Where(r => !string.Equals(r.WorkflowId, target.Id, StringComparison.Ordinal))
+            .ToList();
         if (usedBy.Count > 0)
         {
             ImGui.Spacing();

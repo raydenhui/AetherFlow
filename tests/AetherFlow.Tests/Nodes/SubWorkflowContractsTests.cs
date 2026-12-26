@@ -776,6 +776,155 @@ public sealed class SubWorkflowContractsTests : IDisposable
         Assert.Throws<ArgumentException>(() => repo.DeleteGuarded("../evil", force: false));
     }
 
+    [Fact]
+    public async Task CsvFixedJsonInputBindings_PassValidationAndBindJsonIntoChild_AndRejectMalformedJson()
+    {
+        var child = new WorkflowGraph
+        {
+            Id = "child-json-in",
+            Name = "Child JSON Input",
+            Variables = new(StringComparer.Ordinal)
+            {
+                ["payload"] = new() { Type = "json", Direction = "input", Required = true, Default = WorkflowValue.FromJsonStrict("{}") },
+                ["items"] = new() { Type = "json", Direction = "input", Required = true, Default = WorkflowValue.FromJsonStrict("[]") },
+                ["summary"] = new() { Type = "int", Direction = "output", Default = WorkflowValue.FromInt(0) }
+            },
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "calc",
+                    Type = "core.setVariable",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["name"] = WorkflowValue.FromString("summary"),
+                        ["expression"] = WorkflowValue.FromString("vars.payload.a + len(vars.items)")
+                    }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "calc", ToPort = "exec.in" }]
+        };
+
+        var parent = new WorkflowGraph
+        {
+            Id = "parent-json-in",
+            Name = "Parent JSON Input",
+            Variables = new(StringComparer.Ordinal)
+            {
+                ["result"] = new() { Type = "int", Default = WorkflowValue.FromInt(0) }
+            },
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "call_json",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["workflowId"] = WorkflowValue.FromString("child-json-in"),
+                        ["inputBindings"] = WorkflowValue.FromString("""payload={"a":10,"nested":{"ok":true}}, items=[1,2,3]""")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "read",
+                    Type = "core.setVariable",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["name"] = WorkflowValue.FromString("result"),
+                        ["expression"] = WorkflowValue.FromString("nodes.call_json.summary")
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "call_json", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "call_json", FromPort = "exec.out", ToNode = "read", ToPort = "exec.in" }
+            ]
+        };
+
+        var resolver = new InMemoryWorkflowResolver(parent, child);
+        var issues = WorkflowValidator.ValidateForRun(parent, _registry, resolver);
+        Assert.DoesNotContain(issues, i => i.Severity == ValidationSeverity.Error);
+
+        using var runner = new WorkflowRunner(_registry, new FakeGameGateway(), workflowResolver: resolver);
+        await runner.StartAsync(parent).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.Equal(13L, runner.LatestSnapshot.Variables["result"].AsInt()); // 10 + 3
+
+        // Malformed JSON literal in CSV inputBindings fails both validation and runtime cleanly.
+        var badParent = parent with
+        {
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "call_bad_json",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["workflowId"] = WorkflowValue.FromString("child-json-in"),
+                        ["inputBindings"] = WorkflowValue.FromString("payload={not-json}")
+                    }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "call_bad_json", ToPort = "exec.in" }]
+        };
+        var badIssues = WorkflowValidator.ValidateForRun(badParent, _registry, resolver);
+        Assert.Contains(badIssues, i => i.NodeId == "call_bad_json" && i.Code == "INVALID_INPUT_BINDINGS" && i.Severity == ValidationSeverity.Error);
+
+        var handler = new SubWorkflowNodeHandler();
+        var badRes = await handler.ExecuteAsync(
+            new NodeExecutionContext(
+                badParent.Nodes[1],
+                new FakeGameGateway(),
+                new Core.Expressions.ExpressionEvaluator(),
+                TimeProvider.System,
+                new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+                new Dictionary<string, int>(StringComparer.Ordinal),
+                static (_, _, _) => { }),
+            CancellationToken.None);
+        Assert.Equal(NodeOutcomeKind.Fault, badRes.Kind);
+        Assert.Equal("INVALID_INPUT_BINDINGS", badRes.ErrorCode);
+    }
+
+    [Fact]
+    public void DeleteGuarded_ExcludesSelfReferences_SoBrokenSelfCallingWorkflowCanBeDeleted()
+    {
+        var dir = Path.Combine(_tempDir, "wf-self-del");
+        Directory.CreateDirectory(dir);
+        var repo = new WorkflowRepository(dir);
+        var selfRef = new WorkflowGraph
+        {
+            Id = "self-broken",
+            Name = "Self Broken",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "c_self",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal) { ["workflowId"] = WorkflowValue.FromString("self-broken") }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "c_self", ToPort = "exec.in" }]
+        };
+        // Simulate a hand-edited/corrupted workflow file on disk that calls itself.
+        File.WriteAllText(Path.Combine(dir, "self-broken.json"), WorkflowJson.Serialize(selfRef));
+        Assert.NotNull(repo.Get("self-broken"));
+
+        var res = repo.DeleteGuarded("self-broken", force: false);
+        Assert.True(res.Deleted);
+        Assert.Empty(res.BlockedBy);
+        Assert.Null(repo.Get("self-broken"));
+    }
+
     private static async Task<JsonDocument> SendRpcAsync(ClientWebSocket ws, string id, string method, object? @params = null)
     {
         var req = JsonSerializer.Serialize(new { id, method, @params }, WorkflowJson.Options);

@@ -92,9 +92,19 @@ public sealed class SubWorkflowNodeHandler : INodeHandler
                 return $"Invalid input binding '{entry}'. Variable name cannot be empty.";
 
             if (valueExpr.Contains("{{", StringComparison.Ordinal))
+            {
                 target[key] = await ctx.Expressions.ResolveValueAsync(WorkflowValue.FromString(valueExpr), exprCtx, ct).ConfigureAwait(false);
+            }
+            else if (valueExpr.StartsWith('{') || valueExpr.StartsWith('['))
+            {
+                if (!WorkflowValue.TryParseJsonStrict(valueExpr, out var jsonVal, out var jsonErr))
+                    return $"Invalid JSON literal in input binding '{key}': {jsonErr}";
+                target[key] = jsonVal;
+            }
             else
+            {
                 target[key] = await ctx.Expressions.EvaluateAsync(valueExpr, exprCtx, ct).ConfigureAwait(false);
+            }
         }
 
         return null;
@@ -295,7 +305,19 @@ public sealed class SubWorkflowNodeHandler : INodeHandler
                 return false;
             }
             var isTmpl = valueExpr.Contains("{{", StringComparison.Ordinal);
-            entries[key] = (valueExpr, isTmpl, false);
+            if (!isTmpl && (valueExpr.StartsWith('{') || valueExpr.StartsWith('[')))
+            {
+                if (!WorkflowValue.TryParseJsonStrict(valueExpr, out _, out var jsonErr))
+                {
+                    error = $"Invalid JSON literal in input binding '{key}': {jsonErr}";
+                    return false;
+                }
+                entries[key] = (valueExpr, false, true);
+            }
+            else
+            {
+                entries[key] = (valueExpr, isTmpl, false);
+            }
         }
 
         return true;
