@@ -80,7 +80,23 @@ public sealed class WebUiContractTests
             "minimap-svg",
             "cmd-palette-backdrop",
             "cmd-palette-input",
-            "cmd-palette-list"
+            "cmd-palette-list",
+            "dash-btn-templates",
+            "act-copy-share-code",
+            "templates-backdrop",
+            "tpl-cat-pills",
+            "tpl-search",
+            "tpl-grid",
+            "import-preflight-backdrop",
+            "imp-step-input",
+            "imp-step-review",
+            "imp-pf-file",
+            "imp-pf-text",
+            "imp-pf-inspect",
+            "imp-pf-summary",
+            "imp-pf-target-id",
+            "imp-pf-overwrite",
+            "imp-pf-confirm"
         ];
 
         foreach (var id in requiredIds)
@@ -161,6 +177,10 @@ public sealed class WebUiContractTests
             "workflow.delete",
             "workflow.import",
             "workflow.export",
+            "workflow.exportShareCode",
+            "workflow.preflightImport",
+            "template.list",
+            "template.instantiate",
             "workflow.validate",
             "workflow.listBackups",
             "workflow.restoreBackup",
@@ -486,6 +506,10 @@ public sealed class WebUiContractTests
         Assert.Contains("workflow.restoreBackup", md, StringComparison.Ordinal);
         Assert.Contains("buildCommandPaletteItems", md, StringComparison.Ordinal);
         Assert.Contains("computeMinimapLayout", md, StringComparison.Ordinal);
+        Assert.Contains("isShareCode", md, StringComparison.Ordinal);
+        Assert.Contains("filterTemplates", md, StringComparison.Ordinal);
+        Assert.Contains("workflow.preflightImport", md, StringComparison.Ordinal);
+        Assert.Contains("template.instantiate", md, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -633,5 +657,47 @@ public sealed class WebUiContractTests
 
         foreach (var token in new[] { "normalizeTrigger", "validateTriggerHotkey", "setTriggersEnabled", "addTrigger", "disarmTriggersOnEmergencyStop" })
             Assert.Contains(token, storeJs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WebStudio_SupportsTemplatesGalleryShareCodesAndImportPreflight()
+    {
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains("export function isShareCode(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function filterTemplates(", storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "openTemplatesModal",
+            "renderTemplatesGallery",
+            "copyWorkflowShareCode",
+            "renderImportPreflightReview",
+            "Copy Share Code (AF1)",
+            "workflow.exportShareCode",
+            "workflow.preflightImport",
+            "template.list",
+            "template.instantiate",
+            "act-share"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotMatch(@"\b(?:window\.)?(?:prompt|confirm)\s*\(", appJs);
+
+        foreach (var selector in new[]
+        {
+            ".templates-dialog",
+            ".tpl-grid",
+            ".tpl-card",
+            ".preflight-dialog",
+            ".preflight-chip"
+        })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
     }
 }
