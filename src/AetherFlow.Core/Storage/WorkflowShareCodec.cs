@@ -264,12 +264,55 @@ public static class WorkflowShareCodec
     {
         ArgumentNullException.ThrowIfNull(workflow);
 
-        var safeNodes = workflow.Nodes ?? [];
-        var safeEdges = workflow.Edges ?? [];
-        var safeVariables = workflow.Variables ?? new Dictionary<string, WorkflowVariable>(StringComparer.Ordinal);
-        var safePacks = workflow.RequiredPacks ?? [];
+        var safeNodes = (workflow.Nodes ?? [])
+            .Where(static n => n is not null)
+            .Select(static n => n with
+            {
+                Id = n.Id ?? string.Empty,
+                Type = n.Type ?? string.Empty,
+                Config = n.Config ?? new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+                Resilience = n.Resilience ?? new NodeResilienceConfig(),
+                Position = n.Position ?? new NodePosition(0, 0)
+            })
+            .ToList();
+
+        var safeEdges = (workflow.Edges ?? [])
+            .Where(static e => e is not null)
+            .Select(static e => e with
+            {
+                Id = e.Id ?? string.Empty,
+                FromNode = e.FromNode ?? string.Empty,
+                FromPort = e.FromPort ?? string.Empty,
+                ToNode = e.ToNode ?? string.Empty,
+                ToPort = e.ToPort ?? string.Empty
+            })
+            .ToList();
+
+        var safeVariables = new Dictionary<string, WorkflowVariable>(StringComparer.Ordinal);
+        if (workflow.Variables is not null)
+        {
+            foreach (var (k, v) in workflow.Variables)
+            {
+                if (k is null || v is null)
+                    continue;
+                safeVariables[k] = v with
+                {
+                    Type = v.Type ?? "string",
+                    Label = v.Label ?? string.Empty
+                };
+            }
+        }
+
+        var safePacks = (workflow.RequiredPacks ?? [])
+            .Where(static p => !string.IsNullOrWhiteSpace(p))
+            .Select(static p => p.Trim())
+            .ToList();
+
         var normalizedWorkflow = workflow with
         {
+            Id = workflow.Id ?? string.Empty,
+            Name = workflow.Name ?? string.Empty,
+            Description = workflow.Description ?? string.Empty,
             Nodes = safeNodes,
             Edges = safeEdges,
             Variables = safeVariables,
@@ -285,8 +328,6 @@ public static class WorkflowShareCodec
         var idConflict = existingWorkflowIds is not null && existingWorkflowIds.Contains(suggestedId);
 
         var requiredPacks = safePacks
-            .Where(static p => !string.IsNullOrWhiteSpace(p))
-            .Select(static p => p.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -330,10 +371,7 @@ public static class WorkflowShareCodec
 
         foreach (var node in safeNodes)
         {
-            if (node is null)
-                continue;
-
-            var config = node.Config ?? new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
+            var config = node.Config;
             if (registry is not null && !string.IsNullOrWhiteSpace(node.Type) && !registry.TryGet(node.Type, out _))
             {
                 if (ghostSeen.Add(node.Type))
@@ -383,7 +421,7 @@ public static class WorkflowShareCodec
         }
 
         var exposedVars = safeVariables
-            .Where(static kv => kv.Value is not null && kv.Value.Exposed)
+            .Where(static kv => kv.Value.Exposed)
             .Select(static kv => new WorkflowPreflightVariable(kv.Key, kv.Value.Type, kv.Value.Label, kv.Value.Default))
             .ToList();
 
@@ -440,9 +478,33 @@ public static class WorkflowShareCodec
             return false;
         }
 
-        if (parsed.Nodes.Any(static n => n is null) || parsed.Edges.Any(static e => e is null))
+        if (parsed.Variables.Values.Any(static v => v is null || v.Type is null || v.Label is null))
         {
-            error = $"{sourceLabel} contains null node or edge entries.";
+            error = $"{sourceLabel} contains null or malformed variable entries.";
+            return false;
+        }
+
+        if (parsed.Nodes.Any(static n =>
+                n is null ||
+                n.Id is null ||
+                n.Type is null ||
+                n.Config is null ||
+                n.Resilience is null ||
+                n.Position is null))
+        {
+            error = $"{sourceLabel} contains null or malformed node entries.";
+            return false;
+        }
+
+        if (parsed.Edges.Any(static e =>
+                e is null ||
+                e.Id is null ||
+                e.FromNode is null ||
+                e.FromPort is null ||
+                e.ToNode is null ||
+                e.ToPort is null))
+        {
+            error = $"{sourceLabel} contains null or malformed edge entries.";
             return false;
         }
 

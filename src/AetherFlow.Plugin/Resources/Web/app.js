@@ -7999,9 +7999,18 @@ els.importPreflightBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === els.importPreflightBackdrop) closeImportPreflightModal();
 });
 els.impPfText.addEventListener('input', updateImportFormatBadge);
+const MAX_IMPORT_BYTES = 1024 * 1024;
+
 els.impPfFile.addEventListener('change', async () => {
   const f = els.impPfFile.files && els.impPfFile.files[0];
   if (!f) return;
+  els.impPfError.classList.add('hidden');
+  if (f.size > MAX_IMPORT_BYTES) {
+    els.impPfFile.value = '';
+    els.impPfError.textContent = 'Selected file exceeds the 1024 KiB import safety limit.';
+    els.impPfError.classList.remove('hidden');
+    return;
+  }
   els.impPfText.value = await f.text();
   updateImportFormatBadge();
 });
@@ -8010,6 +8019,11 @@ els.impPfInspect.addEventListener('click', async () => {
   els.impPfError.classList.add('hidden');
   if (!rawInput) {
     els.impPfError.textContent = 'Paste an AF1: share code, workflow JSON, or select a .json file first.';
+    els.impPfError.classList.remove('hidden');
+    return;
+  }
+  if (new TextEncoder().encode(rawInput).length > MAX_IMPORT_BYTES) {
+    els.impPfError.textContent = 'Import input exceeds the 1024 KiB safety limit.';
     els.impPfError.classList.remove('hidden');
     return;
   }
@@ -9361,6 +9375,8 @@ window.addEventListener('keydown', (e) => {
       !els.livePickerBackdrop.classList.contains('hidden') ||
       !els.shortcutsBackdrop.classList.contains('hidden') ||
       (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
+      !els.templatesBackdrop.classList.contains('hidden') ||
+      !els.importPreflightBackdrop.classList.contains('hidden') ||
       !els.exprRefBackdrop.classList.contains('hidden') ||
       !els.nodeDetailBackdrop.classList.contains('hidden') ||
       !els.settingsBackdrop.classList.contains('hidden') ||

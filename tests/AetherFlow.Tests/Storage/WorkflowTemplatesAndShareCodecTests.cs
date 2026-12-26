@@ -280,6 +280,23 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
         Assert.Null(decodedBomb);
         Assert.Contains("1024 KiB", bombErr!, StringComparison.OrdinalIgnoreCase);
 
+        // 2b. Exact 1 MiB + 1 decompressed boundary must reject cleanly, while exact 1 MiB valid JSON succeeds.
+        const string exactPrefix = "{\"schemaVersion\":1,\"id\":\"max-fit\",\"name\":\"Max Fit\",\"description\":\"";
+        const string exactSuffix = "\",\"nodes\":[{\"id\":\"n_start\",\"type\":\"core.start\"}],\"edges\":[],\"variables\":{}}";
+        var overhead = Encoding.UTF8.GetByteCount(exactPrefix) + Encoding.UTF8.GetByteCount(exactSuffix);
+        var exactOneMiBJson = exactPrefix + new string('z', WorkflowShareCodec.MaxDecompressedBytes - overhead) + exactSuffix;
+        Assert.Equal(WorkflowShareCodec.MaxDecompressedBytes, Encoding.UTF8.GetByteCount(exactOneMiBJson));
+        var exactOneMiBCode = CompressToShareCode(Encoding.UTF8.GetBytes(exactOneMiBJson));
+        Assert.True(WorkflowShareCodec.TryDecodeInput(exactOneMiBCode, out var exactDecoded, out _, out var exactErr), exactErr);
+        Assert.Equal("max-fit", exactDecoded!.Id);
+
+        var overByOneJson = exactPrefix + new string('z', WorkflowShareCodec.MaxDecompressedBytes - overhead + 1) + exactSuffix;
+        Assert.Equal(WorkflowShareCodec.MaxDecompressedBytes + 1, Encoding.UTF8.GetByteCount(overByOneJson));
+        var overByOneCode = CompressToShareCode(Encoding.UTF8.GetBytes(overByOneJson));
+        Assert.False(WorkflowShareCodec.TryDecodeInput(overByOneCode, out var overDecoded, out _, out var overErr));
+        Assert.Null(overDecoded);
+        Assert.Contains("1024 KiB", overErr!, StringComparison.OrdinalIgnoreCase);
+
         // 3. Raw JSON > 1 MiB must also be rejected cleanly.
         var hugeJson = "{\"schemaVersion\":1,\"id\":\"big\",\"name\":\"big\",\"description\":\"" + new string('a', WorkflowShareCodec.MaxDecompressedBytes + 10) + "\"}";
         Assert.False(WorkflowShareCodec.TryDecodeInput(hugeJson, out var decodedHugeJson, out var jsonFmt, out var jsonErr));
@@ -293,6 +310,71 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
             Description = new string('x', WorkflowShareCodec.MaxDecompressedBytes + 100)
         };
         Assert.Throws<InvalidOperationException>(() => WorkflowShareCodec.Encode(giantGraph));
+    }
+
+    [Fact]
+    public void ShareCodec_HostileNullSubObjects_AreRejectedOnDecodeAndSanitizedInAnalyzePreflight()
+    {
+        var registry = new BuiltInNodeRegistry();
+
+        string[] hostilePayloads =
+        [
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{"a":null},"nodes":[{"id":"n1","type":"core.start"}],"edges":[]}""",
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{},"nodes":[{"id":"n1","type":"core.start","config":null,"position":null,"resilience":null}],"edges":[]}""",
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{},"nodes":[{"id":"n1","type":"core.start"}],"edges":[{"id":"e1","fromNode":null,"fromPort":"exec.out","toNode":"n1","toPort":"exec.in"}]}"""
+        ];
+
+        foreach (var rawJson in hostilePayloads)
+        {
+            Assert.False(WorkflowShareCodec.TryDecodeInput(rawJson, out var decodedJson, out var fmtJson, out var jsonErr));
+            Assert.Equal("json", fmtJson);
+            Assert.Null(decodedJson);
+            Assert.False(string.IsNullOrWhiteSpace(jsonErr));
+
+            var af1 = CompressToShareCode(Encoding.UTF8.GetBytes(rawJson));
+            Assert.False(WorkflowShareCodec.TryDecodeInput(af1, out var decodedAf1, out var fmtAf1, out var af1Err));
+            Assert.Equal("shareCode", fmtAf1);
+            Assert.Null(decodedAf1);
+            Assert.False(string.IsNullOrWhiteSpace(af1Err));
+        }
+
+        // Defensively passing a graph with null sub-objects directly into AnalyzePreflight must not throw NRE.
+        var malformedDirect = new WorkflowGraph
+        {
+            Id = "direct-nulls",
+            Name = "Direct Nulls",
+            Variables = new Dictionary<string, WorkflowVariable>(StringComparer.Ordinal)
+            {
+                ["bad"] = null!
+            },
+            Nodes =
+            [
+                new WorkflowNode
+                {
+                    Id = "n_start",
+                    Type = "core.start",
+                    Config = null!,
+                    Resilience = null!,
+                    Position = null!
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge
+                {
+                    Id = "e1",
+                    FromNode = null!,
+                    FromPort = null!,
+                    ToNode = null!,
+                    ToPort = null!
+                }
+            ]
+        };
+
+        var pf = WorkflowShareCodec.AnalyzePreflight(malformedDirect, "json", registry, null, null);
+        Assert.Equal("direct-nulls", pf.SuggestedId);
+        Assert.False(pf.CanRun);
+        Assert.NotEmpty(pf.ValidationIssues);
     }
 
     [Fact]
