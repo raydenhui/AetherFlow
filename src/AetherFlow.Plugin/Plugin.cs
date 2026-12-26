@@ -42,6 +42,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ECommonsGameGateway _gateway;
     private readonly DalamudDynamicIpcInvoker _ipcInvoker;
     private readonly DeclarativePackManager _packManager;
+    private readonly AddonIpcHost _addonIpcHost;
+    private readonly CompositeExtensionHost _extensionHost;
     private readonly ExtensionStatePoller _statePoller;
     private readonly WorkflowRunner _runner;
     private readonly WorkflowTriggerEngine _triggerEngine;
@@ -94,6 +96,8 @@ public sealed class Plugin : IDalamudPlugin
             _externalStateStore,
             _ipcInvoker,
             onWarning: msg => _log.Warning(msg, "Extensions"));
+        _addonIpcHost = new AddonIpcHost(PluginInterface, _registry, _externalStateStore, _gateway.Dispatcher, _log);
+        _extensionHost = new CompositeExtensionHost(_packManager, _addonIpcHost.Manager);
         _statePoller = new ExtensionStatePoller(_packManager, _externalStateStore, _ipcInvoker, _log);
 
         _runner = new WorkflowRunner(
@@ -134,7 +138,7 @@ public sealed class Plugin : IDalamudPlugin
             _settingsBridge,
             historyStore: _historyStore,
             triggerEngine: _triggerEngine,
-            extensionHost: _packManager);
+            extensionHost: _extensionHost);
 
         // Load declarative Tier 1 packs off-thread so plugin startup never blocks the game thread.
         _ = Task.Run(() =>
@@ -142,6 +146,9 @@ public sealed class Plugin : IDalamudPlugin
             try { _packManager.ReloadPacks(); }
             catch (Exception ex) { _log.Warning(ex, "Initial extension pack scan failed.", "Extensions"); }
         });
+
+        // Register Tier 3 AetherFlow.* IPC CallGates and broadcast OnHostReady to already-loaded addons.
+        _addonIpcHost.Start();
 
         if (_config.AutoStartWebServer)
         {
@@ -182,7 +189,7 @@ public sealed class Plugin : IDalamudPlugin
             PluginInterface.UiBuilder,
             _miniHudWindow.ToggleManual,
             () => _miniHudWindow.IsOpen,
-            _packManager,
+            _extensionHost,
             _cjkFont);
         _windowSystem.AddWindow(_hudWindow);
         _windowSystem.AddWindow(_miniHudWindow);
@@ -425,6 +432,8 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_triggerEngine.Dispose);
         SafeDispose(_settingsBridge.Dispose);
         SafeDispose(_statePoller.Dispose);
+        SafeDispose(_addonIpcHost.Dispose);
+        SafeDispose(_extensionHost.Dispose);
         SafeDispose(_packManager.Dispose);
         SafeDispose(_supervisor.Dispose);
         SafeDispose(_runner.Dispose);

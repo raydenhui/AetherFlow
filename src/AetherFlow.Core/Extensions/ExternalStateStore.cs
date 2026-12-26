@@ -143,8 +143,14 @@ public sealed partial class ExternalStateStore : IExternalStateStore
                 var merged = new Dictionary<string, WorkflowValue>(current.Values, StringComparer.OrdinalIgnoreCase);
                 foreach (var (k, v) in values)
                 {
-                    if (!string.IsNullOrWhiteSpace(k))
-                        merged[k.Trim()] = v;
+                    if (string.IsNullOrWhiteSpace(k))
+                        continue;
+
+                    var trimmedKey = k.Trim();
+                    if (!merged.ContainsKey(trimmedKey) && merged.Count >= MaxFieldsPerNamespace)
+                        continue;
+
+                    merged[trimmedKey] = v;
                 }
 
                 valuesEqual = DictionariesEqual(current.Values, merged);

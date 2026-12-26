@@ -6858,7 +6858,7 @@ function renderSettingsModal() {
     const reloadLabel = state.extensionsReloading ? 'Reloading…' : 'Reload Packs';
 
     const cardsHtml = extList.length === 0
-      ? `<div class="empty-note">No <code>*.pack.json</code> packs loaded yet. Copy a sample pack (such as <code>vnavmesh.pack.json</code> or <code>lifestream.pack.json</code>) into your packs folder and click <strong>Reload Packs</strong>.</div>`
+      ? `<div class="empty-note">No <code>*.pack.json</code> packs or Tier 3 IPC addons loaded yet. Copy a sample pack (such as <code>vnavmesh.pack.json</code> or <code>lifestream.pack.json</code>) into your packs folder and click <strong>Reload Packs</strong>, or load a standalone Dalamud addon targeting <code>AetherFlow.RegisterAddon</code>.</div>`
       : extList.map((ext) => {
           const statusClass = ext.status === 'Active'
             ? 'is-active'
@@ -6869,8 +6869,9 @@ function renderSettingsModal() {
           const reqNote = ext.requiredPlugin
             ? `<span>Plugin: <code class="mono">${escapeHtml(ext.requiredPlugin)}</code></span>`
             : '<span>Plugin: <code class="mono">none</code></span>';
+          const sourceLabel = ext.tier === 'tier3-addon' ? 'IPC' : 'File';
           const fileNote = ext.sourceFile
-            ? `<span>File: <code class="mono">${escapeHtml(ext.sourceFile)}</code></span>`
+            ? `<span>${sourceLabel}: <code class="mono">${escapeHtml(ext.sourceFile)}</code></span>`
             : '';
           const errBlock = ext.error
             ? `<div class="ext-error-box">${escapeHtml(ext.error)}</div>`
@@ -6898,7 +6899,7 @@ function renderSettingsModal() {
         }).join('');
 
     c.innerHTML = `
-      <div class="section-label">Declarative JSON / IPC Packs (Tier 1)</div>
+      <div class="section-label">Extensions: Declarative Packs (Tier 1) &amp; IPC Addons (Tier 3)</div>
       <div class="field-group">
         <div class="field-label-row">
           <label class="field-label">Packs Folder</label>
@@ -6908,7 +6909,7 @@ function renderSettingsModal() {
           </div>
         </div>
         <input class="input mono" readonly value="${escapeHtml(packsDir)}" />
-        <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>Reload Packs</strong> to register <code>pack.&lt;id&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state without restarting FFXIV.</div>
+        <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>Reload Packs</strong> to register <code>pack.&lt;id&gt;.*</code> nodes. Standalone Dalamud Tier 3 addons register <code>ext.&lt;addon&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state automatically over <code>AetherFlow.*</code> IPC.</div>
       </div>
       <div class="ext-summary-strip">
         <div class="ext-stat-pill"><span class="ext-stat-val">${summary.total}</span><span class="ext-stat-lbl">Loaded</span></div>

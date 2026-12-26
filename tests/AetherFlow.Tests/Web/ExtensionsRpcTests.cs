@@ -144,4 +144,102 @@ public sealed class ExtensionsRpcTests : IDisposable
         // At least one dynamic update push event fired during reload (registry.changed / expression.catalogChanged / extensions.changed).
         Assert.NotEmpty(events);
     }
+
+    private sealed class StubTier3Transport : ITier3AddonTransport
+    {
+        public HashSet<string> Loaded { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool IsPluginLoaded(string pluginInternalName) => Loaded.Contains(pluginInternalName);
+        public Task<string> InvokeStartAsync(string ipcPrefix, string execId, string requestJson, bool runOnMainThread, CancellationToken ct)
+            => Task.FromResult("""{"status":"completed"}""");
+        public Task<string> InvokePollAsync(string ipcPrefix, string execId, bool runOnMainThread, CancellationToken ct)
+            => Task.FromResult("""{"status":"completed"}""");
+        public Task InvokeCancelAsync(string ipcPrefix, string execId, bool runOnMainThread, CancellationToken ct)
+            => Task.CompletedTask;
+        public Task<string?> InvokeQueryStateAsync(string ipcPrefix, bool runOnMainThread, CancellationToken ct)
+            => Task.FromResult<string?>(null);
+    }
+
+    [Fact]
+    public async Task ExtensionsRpcs_CompositeHost_SurfacesTier3AddonsAlongsideTier1PacksAndBroadcastsChanges()
+    {
+        var workflowsDir = Path.Combine(_tempDir, "workflows-c");
+        var packsDir = Path.Combine(_tempDir, "packs-c");
+        Directory.CreateDirectory(packsDir);
+        File.Copy(
+            RepoPaths.PathFromRoot("docs", "examples", "packs", "vnavmesh.pack.json"),
+            Path.Combine(packsDir, "vnavmesh.pack.json"));
+
+        var repo = new WorkflowRepository(workflowsDir);
+        var registry = new BuiltInNodeRegistry();
+        var exprCatalog = new ExpressionCatalog();
+        var stateStore = new ExternalStateStore(exprCatalog);
+
+        var packIpc = new StubIpcInvoker();
+        packIpc.Loaded.Add("vnavmesh");
+        var addonTransport = new StubTier3Transport();
+        addonTransport.Loaded.Add("Artisan");
+
+        using var packManager = new DeclarativePackManager(packsDir, registry, stateStore, packIpc);
+        using var addonManager = new Tier3AddonManager(registry, stateStore, addonTransport);
+        using var composite = new CompositeExtensionHost(packManager, addonManager);
+        packManager.ReloadPacks();
+
+        var gw = new FakeGameGateway();
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var bridge = new LocalWebBridge(
+            runner,
+            repo,
+            registry,
+            gw,
+            static _ => null,
+            expressionCatalog: exprCatalog,
+            extensionHost: composite);
+        bridge.Start(0);
+
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+
+        // Register a Tier 3 addon live while WebSocket client is connected.
+        const string addonManifest = """
+            {
+              "addonId": "artisan",
+              "pluginInternalName": "Artisan",
+              "displayName": "Artisan Addon",
+              "version": "1.2.0",
+              "ipcPrefix": "Artisan.AetherFlow",
+              "nodes": [{ "typeId": "ext.artisan.craft", "displayName": "Craft" }],
+              "stateNamespace": {
+                "namespace": "artisan",
+                "label": "Artisan",
+                "fields": [{ "key": "isCrafting", "returnType": "bool", "defaultValue": false }]
+              }
+            }
+            """;
+        var regReply = addonManager.RegisterAddon(addonManifest);
+        using (var regDoc = JsonDocument.Parse(regReply))
+            Assert.True(regDoc.RootElement.GetProperty("ok").GetBoolean());
+
+        var (listRes, events) = await SendRpcAndCollectEventsAsync(ws, "c1", "extensions.list");
+        using (listRes)
+        {
+            Assert.True(listRes.RootElement.GetProperty("ok").GetBoolean());
+            var exts = listRes.RootElement.GetProperty("result").GetProperty("extensions").EnumerateArray().ToArray();
+            Assert.Equal(2, exts.Length);
+            Assert.Contains(exts, e => e.GetProperty("id").GetString() == "vnavmesh" && e.GetProperty("tier").GetString() == "tier1-pack");
+            Assert.Contains(exts, e => e.GetProperty("id").GetString() == "artisan" && e.GetProperty("tier").GetString() == "tier3-addon");
+        }
+
+        Assert.NotEmpty(events);
+
+        // Unregister Tier 3 addon -> disappears from extensions.list cleanly while Tier 1 pack stays Active.
+        Assert.True(addonManager.UnregisterAddon("artisan"));
+        var (listAfter, _) = await SendRpcAndCollectEventsAsync(ws, "c2", "extensions.list");
+        using (listAfter)
+        {
+            var exts = listAfter.RootElement.GetProperty("result").GetProperty("extensions");
+            Assert.Equal(1, exts.GetArrayLength());
+            Assert.Equal("vnavmesh", exts[0].GetProperty("id").GetString());
+        }
+    }
 }

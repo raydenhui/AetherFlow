@@ -1432,12 +1432,12 @@ public sealed partial class RunnerHudWindow
                 ImGui.Spacing();
                 if (extensions.Count == 0)
                 {
-                    ImGui.TextDisabled("No *.pack.json files loaded. Drop manifests into the packs folder and click Reload Packs.");
+                    ImGui.TextDisabled("No *.pack.json packs or Tier 3 IPC addons loaded. Drop manifests into the packs folder and click Reload Packs.");
                 }
                 else if (ImGui.BeginTable("###extPacksTable", 4,
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
                 {
-                    ImGui.TableSetupColumn("Pack", ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableSetupColumn("Extension", ImGuiTableColumnFlags.WidthStretch);
                     ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 110f);
                     ImGui.TableSetupColumn("Nodes", ImGuiTableColumnFlags.WidthFixed, 60f);
                     ImGui.TableSetupColumn("State", ImGuiTableColumnFlags.WidthFixed, 60f);
@@ -1447,11 +1447,12 @@ public sealed partial class RunnerHudWindow
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted($"{ext.Name} ({ext.Id} v{ext.Version})");
+                        var tierTag = string.Equals(ext.Tier, "tier3-addon", StringComparison.OrdinalIgnoreCase) ? "[Tier 3 Addon]" : "[Tier 1 Pack]";
+                        ImGui.TextUnformatted($"{ext.Name} ({ext.Id} v{ext.Version}) {tierTag}");
                         if (!string.IsNullOrWhiteSpace(ext.Error))
                             ImGui.TextColored(UiTheme.ErrorColor, ext.Error);
                         else if (!string.IsNullOrWhiteSpace(ext.RequiredPlugin))
-                            ImGui.TextDisabled($"Requires: {ext.RequiredPlugin}");
+                            ImGui.TextDisabled($"Plugin: {ext.RequiredPlugin}");
 
                         ImGui.TableNextColumn();
                         var badgeCol = ext.Status switch

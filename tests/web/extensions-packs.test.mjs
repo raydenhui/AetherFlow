@@ -165,3 +165,28 @@ test('filterExpressionCatalog and getExpressionCompletions surface dynamic ext.<
   assert.ok(ac.items.some((item) => item.label === 'ext.vnavmesh.isReady'));
   assert.ok(ac.items.some((item) => item.label === 'ext.vnavmesh.isMoving'));
 });
+
+test('groupNodeCatalog surfaces Tier 3 ext.<addon>.* schemas cleanly alongside Tier 1 packs', () => {
+  const schemas = [
+    {
+      typeId: 'ext.artisan.craft',
+      displayName: 'Craft Recipe',
+      category: 'Crafting (Artisan)',
+      description: 'Runs an Artisan craft over Tier 3 IPC.',
+      accentColor: '#f59e0b',
+      execInputs: [{ id: 'exec.in', label: 'In' }],
+      execOutputs: [
+        { id: 'exec.out', label: 'Finished' },
+        { id: 'exec.error', label: 'OnError' }
+      ],
+      parameters: [{ key: 'recipeId', label: 'Recipe ID', fieldType: 'int', defaultValue: 0 }],
+      supportsCompletionCondition: true
+    }
+  ];
+
+  const grouped = groupNodeCatalog(schemas, { inlineInsertOnly: true });
+  assert.equal(grouped.totalCount, 1);
+  assert.equal(grouped.groups[0].name, 'Crafting (Artisan)');
+  assert.equal(grouped.groups[0].items[0].packPrefix, 'ext');
+  assert.equal(grouped.groups[0].items[0].typeId, 'ext.artisan.craft');
+});
