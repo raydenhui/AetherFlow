@@ -1,0 +1,711 @@
+using System.IO.Compression;
+using System.Text;
+using AetherFlow.Core.Expressions;
+using AetherFlow.Core.Model;
+using AetherFlow.Core.Nodes;
+using AetherFlow.Core.Runtime;
+using AetherFlow.Core.Storage;
+
+namespace AetherFlow.Tests;
+
+public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"aetherflow-share-tests-{Guid.NewGuid():N}");
+
+    [Fact]
+    public void WorkflowTemplates_ExposesAllFiveCuratedTemplatesAndAllPassValidateForRun()
+    {
+        var registry = new BuiltInNodeRegistry();
+        var summaries = WorkflowTemplates.GetSummaries();
+
+        string[] expectedIds =
+        [
+            "leve-turnin",
+            "repeat-npc-menu",
+            "dialog-yesno-guard",
+            "resilient-retry-pattern",
+            "subworkflow-caller"
+        ];
+
+        Assert.Equal(expectedIds.Length, summaries.Count);
+        Assert.Equal(expectedIds, summaries.Select(static s => s.Id).ToArray());
+
+        foreach (var summary in summaries)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(summary.Name));
+            Assert.False(string.IsNullOrWhiteSpace(summary.Category));
+            Assert.False(string.IsNullOrWhiteSpace(summary.Description));
+            Assert.NotEmpty(summary.Tags);
+            Assert.True(summary.NodeCount >= 4, $"Template '{summary.Id}' should have at least 4 nodes.");
+            Assert.True(summary.EdgeCount >= 3, $"Template '{summary.Id}' should have at least 3 edges.");
+
+            var graph = WorkflowTemplates.TryCreate(summary.Id);
+            Assert.NotNull(graph);
+            Assert.Equal(summary.NodeCount, graph!.Nodes.Count);
+            Assert.Equal(summary.EdgeCount, graph.Edges.Count);
+
+            var runIssues = WorkflowValidator.ValidateForRun(graph, registry);
+            Assert.Empty(runIssues);
+
+            // Verify every configured parameter key matches the node schema definition (zero typos/stale params).
+            foreach (var node in graph.Nodes)
+            {
+                Assert.True(registry.TryGet(node.Type, out var handler), $"Unknown node type '{node.Type}' in template '{summary.Id}'.");
+                var definedKeys = handler.Definition.Parameters.Select(static p => p.Key).ToHashSet(StringComparer.Ordinal);
+                foreach (var paramKey in node.Config.Keys)
+                {
+                    Assert.True(
+                        definedKeys.Contains(paramKey),
+                        $"Template '{summary.Id}' node '{node.Id}' ({node.Type}) configures unknown parameter '{paramKey}'.");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WorkflowTemplates_EveryExpressionAndTemplateEvaluatesCleanlyAgainstFakeGateway()
+    {
+        var registry = new BuiltInNodeRegistry();
+        var evaluator = new ExpressionEvaluator();
+        var gw = new FakeGameGateway();
+        gw.SetItemCount(36116, true, 9);
+
+        foreach (var summary in WorkflowTemplates.GetSummaries())
+        {
+            var graph = WorkflowTemplates.TryCreate(summary.Id)!;
+            var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+            {
+                ["lastErrorCode"] = WorkflowValue.FromString("TEST_ERR")
+            };
+            foreach (var (k, v) in graph.Variables)
+                vars[k] = v.Default;
+
+            var exprCtx = new ExpressionContext(
+                vars,
+                new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+                gw);
+
+            foreach (var node in graph.Nodes)
+            {
+                Assert.True(registry.TryGet(node.Type, out var handler));
+                var paramByKey = handler.Definition.Parameters.ToDictionary(static p => p.Key, StringComparer.Ordinal);
+
+                foreach (var (key, val) in node.Config)
+                {
+                    if (val.Kind != WorkflowValueKind.String || string.IsNullOrWhiteSpace(val.StringValue))
+                        continue;
+
+                    if (paramByKey.TryGetValue(key, out var def) && def.FieldType == ParameterFieldType.Expression)
+                    {
+                        _ = await evaluator.EvaluateAsync(val.StringValue, exprCtx, CancellationToken.None);
+                    }
+                    else if (val.StringValue.Contains("{{", StringComparison.Ordinal))
+                    {
+                        _ = await evaluator.RenderTemplateAsync(val.StringValue, exprCtx, CancellationToken.None);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void WorkflowTemplates_TryCreateAndRepositoryInstantiate_GenerateUniqueIdsAndRejectDuplicates()
+    {
+        Assert.Null(WorkflowTemplates.TryCreate("does-not-exist"));
+        Assert.Null(WorkflowTemplates.TryCreate("   "));
+
+        var repo = new WorkflowRepository(_tempDir);
+
+        var first = repo.InstantiateTemplate("leve-turnin");
+        Assert.Equal("leve-turnin", first.Id);
+        Assert.NotNull(repo.Get("leve-turnin"));
+
+        var second = repo.InstantiateTemplate("leve-turnin");
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.StartsWith("leve-turnin-", second.Id, StringComparison.Ordinal);
+
+        var custom = repo.InstantiateTemplate("dialog-yesno-guard", id: "my-yesno", name: "My Custom Guard");
+        Assert.Equal("my-yesno", custom.Id);
+        Assert.Equal("My Custom Guard", custom.Name);
+
+        Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("dialog-yesno-guard", id: "my-yesno"));
+        Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("dialog-yesno-guard", id: "../escape"));
+        Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("unknown-template"));
+    }
+
+    [Fact]
+    public void ShareCodec_IsShareCode_ValidatesPrefixCharsetAndMinimumLength()
+    {
+        var graph = WorkflowTemplates.TryCreate("leve-turnin")!;
+        var code = WorkflowShareCodec.Encode(graph);
+
+        Assert.True(WorkflowShareCodec.IsShareCode(code));
+        Assert.True(WorkflowShareCodec.IsShareCode($"  {code}\n"));
+        Assert.DoesNotContain('+', code);
+        Assert.DoesNotContain('/', code);
+        Assert.DoesNotContain('=', code);
+
+        Assert.False(WorkflowShareCodec.IsShareCode(null));
+        Assert.False(WorkflowShareCodec.IsShareCode(""));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF1:short"));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF2:abcdefghijkl"));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF1:abcd+efgh"));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF1:abcd/efgh"));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF1:abcdefgh=="));
+        Assert.False(WorkflowShareCodec.IsShareCode("AF1:abcd efghij"));
+        Assert.False(WorkflowShareCodec.IsShareCode("{\"schemaVersion\":1}"));
+    }
+
+    [Fact]
+    public void ShareCodec_EncodeStripsUpdatedAtUtcAndRoundTripsRichGraphFidelity()
+    {
+        var rich = new WorkflowGraph
+        {
+            Id = "rich-roundtrip",
+            Name = "Rich Workflow Round-Trip",
+            Description = "Exercises all value kinds, completion config, muted nodes, and edge metadata.",
+            UpdatedAtUtc = DateTimeOffset.Parse("2026-01-02T03:04:05Z"),
+            RequiredPacks = ["core.builtin", "pack.navmesh"],
+            Variables = new(StringComparer.Ordinal)
+            {
+                ["strVar"] = new() { Type = "string", Default = WorkflowValue.FromString("hello"), Exposed = true, Label = "Greeting" },
+                ["intVar"] = new() { Type = "int", Default = WorkflowValue.FromInt(42), Exposed = true, Label = "Count" },
+                ["dblVar"] = new() { Type = "float", Default = WorkflowValue.FromDouble(3.5), Exposed = false, Label = "Radius" },
+                ["boolVar"] = new() { Type = "bool", Default = WorkflowValue.FromBool(true), Exposed = true, Label = "Enabled" },
+                ["jsonVar"] = new() { Type = "json", Default = WorkflowValue.FromJsonStrict("{\"items\":[1,2,3],\"ok\":true}"), Exposed = true, Label = "Payload" }
+            },
+            Nodes =
+            [
+                new() { Id = "n_start", Type = "core.start", Label = "Start", Position = new(40, 120) },
+                new()
+                {
+                    Id = "n_npc",
+                    Type = "game.interactNpc",
+                    Label = "Talk NPC",
+                    Position = new(320, 120),
+                    Disabled = true,
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["dataId"] = WorkflowValue.FromInt(1037282),
+                        ["maxDistance"] = WorkflowValue.FromDouble(5.5)
+                    },
+                    Resilience = new() { TimeoutMs = 9000, MaxRetries = 3, RetryDelayMs = 750 },
+                    Completion = new()
+                    {
+                        Enabled = true,
+                        Preset = "addonOpened",
+                        PresetTarget = "SelectString",
+                        PollIntervalMs = 120,
+                        TimeoutMs = 4000,
+                        StableForMs = 200,
+                        OnTimeout = "continue"
+                    }
+                }
+            ],
+            Edges =
+            [
+                new()
+                {
+                    Id = "e1",
+                    FromNode = "n_start",
+                    FromPort = "exec.out",
+                    ToNode = "n_npc",
+                    ToPort = "exec.in",
+                    Routing = "step",
+                    LoopSide = "bottom",
+                    AboveNodes = true,
+                    Color = "#8b5cf6",
+                    Label = "Go",
+                    Bend = new(180, 90)
+                }
+            ]
+        };
+
+        var sameWithDifferentTimestamp = rich with { UpdatedAtUtc = DateTimeOffset.Parse("2026-12-25T10:11:12Z") };
+
+        var code1 = WorkflowShareCodec.Encode(rich);
+        var code2 = WorkflowShareCodec.Encode(sameWithDifferentTimestamp);
+        Assert.Equal(code1, code2);
+
+        Assert.True(WorkflowShareCodec.TryDecodeInput(code1, out var decoded, out var format, out var err));
+        Assert.Null(err);
+        Assert.Equal("shareCode", format);
+        Assert.NotNull(decoded);
+        Assert.Null(decoded!.UpdatedAtUtc);
+        Assert.Equal(rich.Id, decoded.Id);
+        Assert.Equal(rich.Name, decoded.Name);
+        Assert.Equal(rich.Description, decoded.Description);
+        Assert.Equal(rich.RequiredPacks, decoded.RequiredPacks);
+        Assert.Equal(rich.Variables.Count, decoded.Variables.Count);
+        Assert.Equal(42, decoded.Variables["intVar"].Default.IntValue);
+        Assert.Equal(WorkflowValueKind.Json, decoded.Variables["jsonVar"].Default.Kind);
+        Assert.Equal(rich.Nodes.Count, decoded.Nodes.Count);
+        Assert.True(decoded.Nodes[1].Disabled);
+        Assert.Equal("addonOpened", decoded.Nodes[1].Completion?.Preset);
+        Assert.Equal("SelectString", decoded.Nodes[1].Completion?.PresetTarget);
+        Assert.Equal(rich.Edges[0].Routing, decoded.Edges[0].Routing);
+        Assert.Equal(rich.Edges[0].Bend, decoded.Edges[0].Bend);
+        Assert.Equal(rich.Edges[0].Label, decoded.Edges[0].Label);
+    }
+
+    [Fact]
+    public void ShareCodec_RejectsCompressedOver256KiBAndDecompressionBombOver1MiB()
+    {
+        // 1. Compressed payload > 256 KiB (256 KiB + 1 byte of incompressible pseudo-random bytes).
+        var rng = new Random(4040);
+        var oversizedCompressed = new byte[WorkflowShareCodec.MaxCompressedBytes + 1];
+        rng.NextBytes(oversizedCompressed);
+        var oversizedCode = WorkflowShareCodec.Prefix + ToBase64Url(oversizedCompressed);
+
+        Assert.False(WorkflowShareCodec.TryDecodeShareCode(oversizedCode, out var decodedOversized, out var oversizedErr));
+        Assert.Null(decodedOversized);
+        Assert.Contains("256 KiB", oversizedErr!, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Classic decompression bomb: 4 MiB of repeated ASCII spaces compresses to ~4 KiB, well under 256 KiB compressed,
+        // but must be aborted incrementally at the 1 MiB decompressed cap without unbounded memory allocation.
+        var bombRaw = new byte[4 * 1024 * 1024];
+        Array.Fill(bombRaw, (byte)' ');
+        byte[] bombCompressed;
+        using (var ms = new MemoryStream())
+        {
+            using (var deflate = new DeflateStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+                deflate.Write(bombRaw, 0, bombRaw.Length);
+            bombCompressed = ms.ToArray();
+        }
+        Assert.True(bombCompressed.Length < 16 * 1024, "Expected highly compressible zip-bomb payload.");
+
+        var bombCode = WorkflowShareCodec.Prefix + ToBase64Url(bombCompressed);
+        Assert.False(WorkflowShareCodec.TryDecodeInput(bombCode, out var decodedBomb, out var fmt, out var bombErr));
+        Assert.Equal("shareCode", fmt);
+        Assert.Null(decodedBomb);
+        Assert.Contains("1024 KiB", bombErr!, StringComparison.OrdinalIgnoreCase);
+
+        // 2b. Exact 1 MiB + 1 decompressed boundary must reject cleanly, while exact 1 MiB valid JSON succeeds.
+        const string exactPrefix = "{\"schemaVersion\":1,\"id\":\"max-fit\",\"name\":\"Max Fit\",\"description\":\"";
+        const string exactSuffix = "\",\"nodes\":[{\"id\":\"n_start\",\"type\":\"core.start\"}],\"edges\":[],\"variables\":{}}";
+        var overhead = Encoding.UTF8.GetByteCount(exactPrefix) + Encoding.UTF8.GetByteCount(exactSuffix);
+        var exactOneMiBJson = exactPrefix + new string('z', WorkflowShareCodec.MaxDecompressedBytes - overhead) + exactSuffix;
+        Assert.Equal(WorkflowShareCodec.MaxDecompressedBytes, Encoding.UTF8.GetByteCount(exactOneMiBJson));
+        var exactOneMiBCode = CompressToShareCode(Encoding.UTF8.GetBytes(exactOneMiBJson));
+        Assert.True(WorkflowShareCodec.TryDecodeInput(exactOneMiBCode, out var exactDecoded, out _, out var exactErr), exactErr);
+        Assert.Equal("max-fit", exactDecoded!.Id);
+
+        var overByOneJson = exactPrefix + new string('z', WorkflowShareCodec.MaxDecompressedBytes - overhead + 1) + exactSuffix;
+        Assert.Equal(WorkflowShareCodec.MaxDecompressedBytes + 1, Encoding.UTF8.GetByteCount(overByOneJson));
+        var overByOneCode = CompressToShareCode(Encoding.UTF8.GetBytes(overByOneJson));
+        Assert.False(WorkflowShareCodec.TryDecodeInput(overByOneCode, out var overDecoded, out _, out var overErr));
+        Assert.Null(overDecoded);
+        Assert.Contains("1024 KiB", overErr!, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Raw JSON > 1 MiB must also be rejected cleanly.
+        var hugeJson = "{\"schemaVersion\":1,\"id\":\"big\",\"name\":\"big\",\"description\":\"" + new string('a', WorkflowShareCodec.MaxDecompressedBytes + 10) + "\"}";
+        Assert.False(WorkflowShareCodec.TryDecodeInput(hugeJson, out var decodedHugeJson, out var jsonFmt, out var jsonErr));
+        Assert.Equal("json", jsonFmt);
+        Assert.Null(decodedHugeJson);
+        Assert.Contains("1024 KiB", jsonErr!, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Encode also refuses workflows serializing past 1 MiB.
+        var giantGraph = WorkflowTemplates.TryCreate("leve-turnin")! with
+        {
+            Description = new string('x', WorkflowShareCodec.MaxDecompressedBytes + 100)
+        };
+        Assert.Throws<InvalidOperationException>(() => WorkflowShareCodec.Encode(giantGraph));
+    }
+
+    [Fact]
+    public void ShareCodec_HostileNullSubObjects_AreRejectedOnDecodeAndSanitizedInAnalyzePreflight()
+    {
+        var registry = new BuiltInNodeRegistry();
+
+        string[] hostilePayloads =
+        [
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{"a":null},"nodes":[{"id":"n1","type":"core.start"}],"edges":[]}""",
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{},"nodes":[{"id":"n1","type":"core.start","config":null,"position":null,"resilience":null}],"edges":[]}""",
+            """{"schemaVersion":1,"id":"x","name":"x","variables":{},"nodes":[{"id":"n1","type":"core.start"}],"edges":[{"id":"e1","fromNode":null,"fromPort":"exec.out","toNode":"n1","toPort":"exec.in"}]}"""
+        ];
+
+        foreach (var rawJson in hostilePayloads)
+        {
+            Assert.False(WorkflowShareCodec.TryDecodeInput(rawJson, out var decodedJson, out var fmtJson, out var jsonErr));
+            Assert.Equal("json", fmtJson);
+            Assert.Null(decodedJson);
+            Assert.False(string.IsNullOrWhiteSpace(jsonErr));
+
+            var af1 = CompressToShareCode(Encoding.UTF8.GetBytes(rawJson));
+            Assert.False(WorkflowShareCodec.TryDecodeInput(af1, out var decodedAf1, out var fmtAf1, out var af1Err));
+            Assert.Equal("shareCode", fmtAf1);
+            Assert.Null(decodedAf1);
+            Assert.False(string.IsNullOrWhiteSpace(af1Err));
+        }
+
+        // Defensively passing a graph with null sub-objects directly into AnalyzePreflight must not throw NRE.
+        var malformedDirect = new WorkflowGraph
+        {
+            Id = "direct-nulls",
+            Name = "Direct Nulls",
+            Variables = new Dictionary<string, WorkflowVariable>(StringComparer.Ordinal)
+            {
+                ["bad"] = null!
+            },
+            Nodes =
+            [
+                new WorkflowNode
+                {
+                    Id = "n_start",
+                    Type = "core.start",
+                    Config = null!,
+                    Resilience = null!,
+                    Position = null!
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge
+                {
+                    Id = "e1",
+                    FromNode = null!,
+                    FromPort = null!,
+                    ToNode = null!,
+                    ToPort = null!
+                }
+            ]
+        };
+
+        var pf = WorkflowShareCodec.AnalyzePreflight(malformedDirect, "json", registry, null, null);
+        Assert.Equal("direct-nulls", pf.SuggestedId);
+        Assert.False(pf.CanRun);
+        Assert.NotEmpty(pf.ValidationIssues);
+    }
+
+    [Fact]
+    public void ShareCodec_MalformedHostileInputsReturnStructuredErrorsWithoutThrowing()
+    {
+        var validCode = WorkflowShareCodec.Encode(WorkflowTemplates.TryCreate("leve-turnin")!);
+
+        // Standard Base64 characters (+, /, =) or whitespace inside payload rejected strictly
+        var standardB64 = "AF1:AAAA+BBB/CCC==";
+        Assert.False(WorkflowShareCodec.TryDecodeShareCode(standardB64, out _, out var b64Err));
+        Assert.NotNull(b64Err);
+
+        // Truncated deflate stream
+        var truncated = validCode[..(validCode.Length / 2)];
+        Assert.False(WorkflowShareCodec.TryDecodeShareCode(truncated, out _, out var truncErr));
+        Assert.NotNull(truncErr);
+
+        // Unsupported schemaVersion inside compressed share code and raw JSON
+        var badSchemaJson = """{"schemaVersion":2,"id":"bad","name":"Bad","nodes":[],"edges":[],"variables":{}}""";
+        Assert.False(WorkflowShareCodec.TryDecodeInput(badSchemaJson, out _, out _, out var schemaErr));
+        Assert.Contains("schemaVersion", schemaErr!, StringComparison.OrdinalIgnoreCase);
+
+        var badSchemaCode = CompressToShareCode(Encoding.UTF8.GetBytes(badSchemaJson));
+        Assert.False(WorkflowShareCodec.TryDecodeInput(badSchemaCode, out _, out _, out var schemaCodeErr));
+        Assert.Contains("schemaVersion", schemaCodeErr!, StringComparison.OrdinalIgnoreCase);
+
+        // Invalid UTF-8 bytes inside valid deflate stream
+        var invalidUtf8Code = CompressToShareCode([0xFF, 0xFE, 0xC0, 0xAF]);
+        Assert.False(WorkflowShareCodec.TryDecodeInput(invalidUtf8Code, out _, out _, out var utf8Err));
+        Assert.NotNull(utf8Err);
+
+        // Null required collections inside JSON
+        var nullCollectionsJson = """{"schemaVersion":1,"id":"n","name":"Nulls","nodes":null,"edges":null,"variables":null}""";
+        Assert.False(WorkflowShareCodec.TryDecodeInput(nullCollectionsJson, out _, out _, out var nullErr));
+        Assert.NotNull(nullErr);
+
+        // Cyclic variable reference in AnalyzePreflight must not stack-overflow
+        var cyclicGraph = new WorkflowGraph
+        {
+            Id = "cyclic-vars",
+            Name = "Cyclic Vars",
+            Variables = new(StringComparer.Ordinal)
+            {
+                ["a"] = new() { Type = "string", Default = WorkflowValue.FromString("{{ vars.b }}"), Exposed = true },
+                ["b"] = new() { Type = "string", Default = WorkflowValue.FromString("{{ vars.a }}"), Exposed = true }
+            },
+            Nodes =
+            [
+                new() { Id = "n_start", Type = "core.start" },
+                new()
+                {
+                    Id = "n_npc",
+                    Type = "game.interactNpc",
+                    Config = new(StringComparer.Ordinal) { ["dataId"] = WorkflowValue.FromString("{{ vars.a }}") }
+                },
+                new()
+                {
+                    Id = "n_sub",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal) { ["workflowId"] = WorkflowValue.FromString("{{ vars.a }}") }
+                }
+            ],
+            Edges =
+            [
+                new() { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_npc", ToPort = "exec.in" },
+                new() { Id = "e2", FromNode = "n_npc", FromPort = "exec.out", ToNode = "n_sub", ToPort = "exec.in" }
+            ]
+        };
+
+        var pf = WorkflowShareCodec.AnalyzePreflight(cyclicGraph, "json", new BuiltInNodeRegistry(), null, null);
+        Assert.Empty(pf.ReferencedNpcIds);
+        Assert.Empty(pf.ReferencedSubWorkflowIds);
+    }
+
+    [Fact]
+    public void ShareCodec_SeededPropertyRoundTripAndFuzz_NeverThrowsAndPreservesGraphs()
+    {
+        var rng = new Random(2026040);
+
+        // 1. Seeded round-trip across 60 generated workflows
+        for (var i = 0; i < 60; i++)
+        {
+            var nodeCount = rng.Next(2, 10);
+            var nodes = new List<WorkflowNode>
+            {
+                new() { Id = "n_start", Type = "core.start", Label = "Start", Position = new(rng.Next(0, 500), rng.Next(0, 500)) }
+            };
+            var edges = new List<WorkflowEdge>();
+            var prev = "n_start";
+
+            for (var n = 1; n < nodeCount; n++)
+            {
+                var nid = $"n_{n}";
+                nodes.Add(new WorkflowNode
+                {
+                    Id = nid,
+                    Type = n % 2 == 0 ? "core.delay" : "core.log",
+                    Label = $"Step {n}",
+                    Disabled = rng.Next(0, 4) == 0,
+                    Position = new(rng.Next(-1000, 1000), rng.Next(-1000, 1000)),
+                    Config = n % 2 == 0
+                        ? new(StringComparer.Ordinal) { ["durationMs"] = WorkflowValue.FromInt(rng.Next(0, 5000)) }
+                        : new(StringComparer.Ordinal) { ["level"] = WorkflowValue.FromString("INFO"), ["message"] = WorkflowValue.FromString($"msg-{i}-{n}") }
+                });
+                edges.Add(new WorkflowEdge
+                {
+                    Id = $"e_{n}",
+                    FromNode = prev,
+                    FromPort = "exec.out",
+                    ToNode = nid,
+                    ToPort = "exec.in",
+                    Routing = (n % 3) switch { 0 => "bezier", 1 => "step", _ => "straight" }
+                });
+                prev = nid;
+            }
+
+            var wf = new WorkflowGraph
+            {
+                Id = $"prop-wf-{i}",
+                Name = $"Property Graph #{i}",
+                Description = $"Generated seed case {i}",
+                UpdatedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-i),
+                Variables = new(StringComparer.Ordinal)
+                {
+                    ["v_int"] = new() { Type = "int", Default = WorkflowValue.FromInt(rng.Next(-1000, 1000)), Exposed = rng.Next(0, 2) == 1 },
+                    ["v_bool"] = new() { Type = "bool", Default = WorkflowValue.FromBool(rng.Next(0, 2) == 1), Exposed = false }
+                },
+                Nodes = nodes,
+                Edges = edges
+            };
+
+            var encoded = WorkflowShareCodec.Encode(wf);
+            Assert.True(WorkflowShareCodec.IsShareCode(encoded));
+            Assert.True(WorkflowShareCodec.TryDecodeInput(encoded, out var decoded, out var format, out var err), err);
+            Assert.Equal("shareCode", format);
+            Assert.NotNull(decoded);
+            Assert.Equal(wf.Id, decoded!.Id);
+            Assert.Equal(wf.Name, decoded.Name);
+            Assert.Equal(wf.Nodes.Count, decoded.Nodes.Count);
+            Assert.Equal(wf.Edges.Count, decoded.Edges.Count);
+            Assert.Equal(wf.Variables["v_int"].Default.IntValue, decoded.Variables["v_int"].Default.IntValue);
+            Assert.Equal(wf.Nodes[^1].Disabled, decoded.Nodes[^1].Disabled);
+        }
+
+        // 2. Seeded fuzzing: 100 mutated / random payloads never throw unhandled exceptions
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_+=/ \n\t{}[]\"";
+        for (var i = 0; i < 100; i++)
+        {
+            var len = rng.Next(0, 128);
+            var sb = new StringBuilder(len + 4);
+            if (i % 2 == 0)
+                sb.Append("AF1:");
+            for (var c = 0; c < len; c++)
+                sb.Append(alphabet[rng.Next(alphabet.Length)]);
+
+            var ok = WorkflowShareCodec.TryDecodeInput(sb.ToString(), out var wf, out _, out var err);
+            if (!ok)
+            {
+                Assert.Null(wf);
+                Assert.False(string.IsNullOrWhiteSpace(err));
+            }
+        }
+    }
+
+    [Fact]
+    public void AnalyzePreflight_HandlesBuiltInPacksMissingPacksGhostNodesIdsSubWorkflowsAndIsReadOnly()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.InstantiateTemplate("leve-turnin", id: "existing-wf");
+        var filesBefore = Directory.GetFiles(_tempDir, "*.json").OrderBy(static x => x).ToArray();
+
+        var registry = new BuiltInNodeRegistry();
+
+        // 1. Built-in template must NOT flag core.builtin as missing!
+        var builtInTemplate = WorkflowTemplates.TryCreate("leve-turnin", idOverride: "existing-wf")!;
+        var builtInPf = WorkflowShareCodec.AnalyzePreflight(
+            builtInTemplate,
+            "shareCode",
+            registry,
+            repo,
+            existingWorkflowIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "existing-wf" },
+            itemNames: new Dictionary<uint, string> { [36116] = "Tsai tou Vounou" });
+
+        Assert.True(builtInPf.IdConflict);
+        Assert.Equal("existing-wf", builtInPf.SuggestedId);
+        Assert.Equal(["core.builtin"], builtInPf.RequiredPacks);
+        Assert.Empty(builtInPf.MissingPacks);
+        Assert.Empty(builtInPf.GhostNodeTypes);
+        Assert.Contains(1037282u, builtInPf.ReferencedNpcIds);
+        Assert.Contains(36116u, builtInPf.ReferencedItemIds);
+        Assert.Contains(builtInPf.ReferencedItems, it => it.ItemId == 36116u && it.Name == "Tsai tou Vounou");
+        Assert.Equal(4, builtInPf.ExposedVariables.Count);
+        Assert.True(builtInPf.CanRun);
+
+        // 2. Workflow requiring an unloaded pack + ghost node + missing child sub-workflow
+        var communityGraph = new WorkflowGraph
+        {
+            Id = "community-nav",
+            Name = "Community NavMesh Route",
+            RequiredPacks = ["core.builtin", "pack.navmesh"],
+            Nodes =
+            [
+                new() { Id = "n_start", Type = "core.start" },
+                new() { Id = "n_nav", Type = "pack.navmesh.moveTo" },
+                new()
+                {
+                    Id = "n_sub_missing",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal) { ["workflowId"] = WorkflowValue.FromString("missing-child") }
+                },
+                new()
+                {
+                    Id = "n_sub_present",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal) { ["workflowId"] = WorkflowValue.FromString("existing-wf") }
+                }
+            ],
+            Edges =
+            [
+                new() { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_nav", ToPort = "exec.in" },
+                new() { Id = "e2", FromNode = "n_nav", FromPort = "exec.out", ToNode = "n_sub_missing", ToPort = "exec.in" },
+                new() { Id = "e3", FromNode = "n_sub_missing", FromPort = "exec.out", ToNode = "n_sub_present", ToPort = "exec.in" }
+            ]
+        };
+
+        var pfMissing = WorkflowShareCodec.AnalyzePreflight(
+            communityGraph,
+            "shareCode",
+            registry,
+            repo,
+            existingWorkflowIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "existing-wf" });
+
+        Assert.False(pfMissing.IdConflict);
+        Assert.Equal(["pack.navmesh"], pfMissing.MissingPacks);
+        Assert.Equal(["pack.navmesh.moveTo"], pfMissing.GhostNodeTypes);
+        Assert.Equal(["missing-child", "existing-wf"], pfMissing.ReferencedSubWorkflowIds);
+        Assert.Equal(["missing-child"], pfMissing.MissingSubWorkflowIds);
+        Assert.False(pfMissing.CanRun);
+
+        // 3. Registering the third-party INodeProvider clears MissingPacks and GhostNodeTypes
+        registry.RegisterProvider(new StubPackProvider("pack.navmesh", "pack.navmesh.moveTo"));
+        var pfLoaded = WorkflowShareCodec.AnalyzePreflight(
+            communityGraph,
+            "shareCode",
+            registry,
+            repo,
+            existingWorkflowIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "existing-wf" });
+        Assert.Empty(pfLoaded.MissingPacks);
+        Assert.Empty(pfLoaded.GhostNodeTypes);
+
+        // Strictly read-only: no files written during preflight
+        var filesAfter = Directory.GetFiles(_tempDir, "*.json").OrderBy(static x => x).ToArray();
+        Assert.Equal(filesBefore, filesAfter);
+    }
+
+    [Fact]
+    public void WorkflowRepository_ImportInput_HandlesShareCodesConflictGuardsOverwriteAndBackups()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var original = repo.InstantiateTemplate("dialog-yesno-guard", id: "my-guard", name: "Original Guard");
+        var code = repo.ExportShareCode("my-guard");
+
+        Assert.True(WorkflowShareCodec.IsShareCode(code));
+
+        // Explicit targetId collision with overwrite=false must throw and preserve original
+        Assert.Throws<InvalidOperationException>(() => repo.ImportInput(code, targetId: "my-guard", overwrite: false));
+        Assert.Equal("Original Guard", repo.Get("my-guard")!.Name);
+
+        // Explicit non-colliding targetId imports cleanly
+        var renamed = repo.ImportInput(code, targetId: "my-guard-copy", overwrite: false);
+        Assert.Equal("my-guard-copy", renamed.Id);
+        Assert.NotNull(repo.Get("my-guard-copy"));
+
+        // Overwrite=true replaces existing workflow and creates a rolling backup
+        var updatedCode = WorkflowShareCodec.Encode(original with { Name = "Updated Guard" });
+        var overwritten = repo.ImportInput(updatedCode, targetId: "my-guard", overwrite: true);
+        Assert.Equal("Updated Guard", overwritten.Name);
+        Assert.NotEmpty(repo.ListBackups("my-guard"));
+
+        // Omitted targetId with overwrite=false auto-slugifies to a unique ID
+        var autoUnique = repo.ImportInput(code, targetId: null, overwrite: false);
+        Assert.NotEqual("my-guard", autoUnique.Id);
+        Assert.StartsWith("my-guard-", autoUnique.Id, StringComparison.Ordinal);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            // Ignore temp cleanup errors.
+        }
+    }
+
+    private static string CompressToShareCode(byte[] raw)
+    {
+        using var ms = new MemoryStream();
+        using (var deflate = new DeflateStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+            deflate.Write(raw, 0, raw.Length);
+        return WorkflowShareCodec.Prefix + ToBase64Url(ms.ToArray());
+    }
+
+    private static string ToBase64Url(byte[] bytes)
+        => Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    private sealed class StubPackProvider(string providerId, string typeId) : INodeProvider
+    {
+        public string ProviderId => providerId;
+
+        public IReadOnlyList<INodeHandler> GetHandlers() => [new StubNodeHandler(typeId)];
+    }
+
+    private sealed class StubNodeHandler(string typeId) : INodeHandler
+    {
+        public string TypeId => typeId;
+
+        public NodeDefinition Definition { get; } = new(
+            TypeId: typeId,
+            DisplayName: "Stub Pack Node",
+            Category: "Extensions",
+            Description: "Stub handler for preflight pack resolution test.",
+            AccentColor: "#6366f1",
+            ExecInputs: [new PortDefinition("exec.in", "In")],
+            ExecOutputs: [new PortDefinition("exec.out", "Out")],
+            Parameters: []);
+
+        public Task<NodeResult> ExecuteAsync(NodeExecutionContext ctx, CancellationToken ct)
+            => Task.FromResult(NodeResult.Next("exec.out"));
+    }
+}

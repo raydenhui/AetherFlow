@@ -507,6 +507,10 @@ public sealed class LocalWebBridge : IDisposable
                 "workflow.delete" => DeleteWorkflow(req.Params),
                 "workflow.import" => ImportWorkflow(req.Params),
                 "workflow.export" => ExportWorkflow(req.Params),
+                "workflow.exportShareCode" => ExportWorkflowShareCode(req.Params),
+                "workflow.preflightImport" => await PreflightImportWorkflowAsync(req.Params, ct).ConfigureAwait(false),
+                "template.list" => WorkflowTemplates.GetSummaries(),
+                "template.instantiate" => InstantiateTemplate(req.Params),
                 "workflow.validate" => ValidateWorkflow(req.Params),
                 "workflow.listBackups" => ListWorkflowBackups(req.Params),
                 "workflow.restoreBackup" => RestoreWorkflowBackup(req.Params),
@@ -623,9 +627,10 @@ public sealed class LocalWebBridge : IDisposable
 
     private object ImportWorkflow(JsonElement? p)
     {
-        var json = GetRequiredString(p, "json");
+        var input = GetOptionalString(p, "input") ?? GetRequiredString(p, "json");
+        var targetId = GetOptionalString(p, "targetId");
         var overwrite = GetOptionalBool(p, "overwrite") ?? false;
-        var imported = _repository.ImportJson(json, overwrite);
+        var imported = _repository.ImportInput(input, targetId, overwrite);
         return new { imported = true, id = imported.Id, name = imported.Name, workflow = imported };
     }
 
@@ -634,6 +639,72 @@ public sealed class LocalWebBridge : IDisposable
         var id = GetRequiredString(p, "id");
         var json = _repository.ExportJson(id);
         return new { id, json };
+    }
+
+    private object ExportWorkflowShareCode(JsonElement? p)
+    {
+        var id = GetRequiredString(p, "id");
+        var code = _repository.ExportShareCode(id);
+        return new { id, code, byteLength = Encoding.UTF8.GetByteCount(code) };
+    }
+
+    private async Task<object> PreflightImportWorkflowAsync(JsonElement? p, CancellationToken ct)
+    {
+        var input = GetOptionalString(p, "input") ?? GetOptionalString(p, "json") ?? string.Empty;
+        if (!WorkflowShareCodec.TryDecodeInput(input, out var decoded, out var format, out var error) || decoded is null)
+            return new { ok = false, error = error ?? "Failed to decode import input." };
+
+        var existingIds = _repository.ListAll()
+            .Select(static w => w.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Best-effort off-thread item name lookup for referenced items (never blocks or fails preflight).
+        Dictionary<uint, string>? itemNames = null;
+        var itemIds = WorkflowItemExtractor.ExtractItemIds(decoded, _registry);
+        if (itemIds.Count > 0)
+        {
+            itemNames = new Dictionary<uint, string>();
+            var cap = Math.Min(itemIds.Count, 16);
+            for (var i = 0; i < cap; i++)
+            {
+                var id = itemIds[i];
+                try
+                {
+                    var matches = await _game.SearchItemsAsync(id.ToString(System.Globalization.CultureInfo.InvariantCulture), 5, ct).ConfigureAwait(false);
+                    var exact = matches.FirstOrDefault(m => m.ItemId == id);
+                    if (exact is not null && !string.IsNullOrWhiteSpace(exact.Name))
+                        itemNames[id] = exact.Name;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Best-effort name resolution only.
+                }
+            }
+        }
+
+        var preflight = WorkflowShareCodec.AnalyzePreflight(
+            decoded,
+            format,
+            _registry,
+            _repository,
+            existingIds,
+            itemNames);
+
+        return new { ok = true, preflight };
+    }
+
+    private object InstantiateTemplate(JsonElement? p)
+    {
+        var templateId = GetRequiredString(p, "templateId");
+        var id = GetOptionalString(p, "id");
+        var name = GetOptionalString(p, "name");
+        var created = _repository.InstantiateTemplate(templateId, id, name);
+        WatchWorkflow(created);
+        return new { id = created.Id, name = created.Name, workflow = created };
     }
 
     private object ListWorkflowBackups(JsonElement? p)

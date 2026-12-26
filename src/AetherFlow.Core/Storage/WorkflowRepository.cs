@@ -244,10 +244,68 @@ public sealed class WorkflowRepository : IWorkflowResolver
         return Get(result.Workflow.Id) ?? result.Workflow;
     }
 
+    public WorkflowGraph ImportInput(string input, string? targetId = null, bool overwrite = false)
+    {
+        if (!WorkflowShareCodec.TryDecodeInput(input, out var decoded, out _, out var decodeError) || decoded is null)
+            throw new InvalidOperationException(decodeError ?? "Failed to decode workflow input.");
+
+        var normalized = decoded;
+        if (!string.IsNullOrWhiteSpace(targetId))
+        {
+            var trimmedTarget = targetId.Trim();
+            if (!WorkflowGraph.IsValidId(trimmedTarget))
+                throw new InvalidOperationException($"Invalid target workflow id '{trimmedTarget}'.");
+            normalized = normalized with { Id = trimmedTarget };
+        }
+        else if (string.IsNullOrWhiteSpace(normalized.Id) || !WorkflowGraph.IsValidId(normalized.Id))
+        {
+            var existingIds = overwrite ? null : ListAll().Select(static w => w.Id);
+            normalized = normalized with
+            {
+                Id = WorkflowGraphEditor.SlugifyId(
+                    string.IsNullOrWhiteSpace(normalized.Name) ? "imported-workflow" : normalized.Name,
+                    existingIds)
+            };
+        }
+
+        if (!overwrite)
+        {
+            var existing = ListAll().Select(static w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (existing.Contains(normalized.Id))
+            {
+                if (!string.IsNullOrWhiteSpace(targetId))
+                    throw new InvalidOperationException($"Workflow '{normalized.Id}' already exists. Choose a different ID or enable Overwrite.");
+
+                normalized = normalized with { Id = WorkflowGraphEditor.SlugifyId(normalized.Id, existing) };
+            }
+        }
+
+        if (!overwrite)
+            return CreateNew(normalized);
+
+        Save(normalized);
+        return Get(normalized.Id) ?? normalized;
+    }
+
+    public WorkflowGraph InstantiateTemplate(string templateId, string? id = null, string? name = null)
+    {
+        var existingIds = ListAll().Select(static w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var created = WorkflowTemplates.TryCreate(templateId, idOverride: id, nameOverride: name, existingIds: existingIds)
+            ?? throw new InvalidOperationException($"Unknown starter template '{templateId}'.");
+
+        return CreateNew(created);
+    }
+
     public string ExportJson(string id)
     {
         var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
         return WorkflowJson.Serialize(wf);
+    }
+
+    public string ExportShareCode(string id)
+    {
+        var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
+        return WorkflowShareCodec.Encode(wf);
     }
 
     public WorkflowGraph Rename(string oldId, string newId, string? newName = null)

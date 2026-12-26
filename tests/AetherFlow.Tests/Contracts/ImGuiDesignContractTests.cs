@@ -68,6 +68,9 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_repository.SaveAndRename(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Delete(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Rename(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.InstantiateTemplate(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.ExportShareCode(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.ImportInput(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_config.Save(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
@@ -305,5 +308,50 @@ public sealed class ImGuiDesignContractTests
 
         Assert.Contains("Dry Run###runnerDryRun", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("DRY RUN", panelsSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindowSharing_PairsAllPopupsAndSupportsTemplatesShareCodeAndPreflight()
+    {
+        var sharingPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Sharing.cs");
+        var workflowsPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs");
+        Assert.True(File.Exists(sharingPath), "Missing RunnerHudWindow.Sharing.cs");
+
+        var sharingSrc = File.ReadAllText(sharingPath);
+        var workflowsSrc = File.ReadAllText(workflowsPath);
+
+        var openMatches = Regex.Matches(sharingSrc, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+        var beginMatches = Regex.Matches(sharingSrc, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+        Assert.True(openMatches.Count >= 1, "Expected at least 1 popup in RunnerHudWindow.Sharing.cs.");
+        Assert.Equal(openMatches.Count, beginMatches.Count);
+
+        var popupMethods = Regex.Matches(
+            sharingSrc,
+            @"private\s+void\s+Draw[A-Za-z0-9_]*Popup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+
+        var matchedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match pm in popupMethods)
+        {
+            var body = pm.Groups["body"].Value;
+            var open = Regex.Match(body, @"ImGui\.OpenPopup\((?<id>[A-Za-z0-9_]+)\)");
+            var begin = Regex.Match(body, @"ImGui\.BeginPopup\((?<id>[A-Za-z0-9_]+)\)");
+            Assert.True(open.Success && begin.Success);
+            Assert.Equal(open.Groups["id"].Value, begin.Groups["id"].Value);
+            matchedIds.Add(open.Groups["id"].Value);
+        }
+
+        Assert.Equal(openMatches.Count, matchedIds.Count);
+        Assert.Contains("WorkflowTemplates.GetSummaries()", sharingSrc, StringComparison.Ordinal);
+        Assert.Contains("_repository.InstantiateTemplate(", sharingSrc, StringComparison.Ordinal);
+        Assert.Contains("_repository.ExportShareCode(", sharingSrc, StringComparison.Ordinal);
+        Assert.Contains("WorkflowShareCodec.AnalyzePreflight(", sharingSrc, StringComparison.Ordinal);
+        Assert.Contains("TryGetCachedItemName(", sharingSrc, StringComparison.Ordinal);
+
+        Assert.Contains("Templates###wfBtnTpl", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Share###rowShare", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Copy Share Code (AF1)###edCopyShare", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Inspect & Preflight###impPreflight", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("_repository.ImportInput(", workflowsSrc, StringComparison.Ordinal);
     }
 }

@@ -1,0 +1,640 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Model;
+using AetherFlow.Core.Runtime;
+
+namespace AetherFlow.Core.Storage;
+
+public sealed record WorkflowPreflightVariable(
+    string Name,
+    string Type,
+    string? Label,
+    WorkflowValue Default);
+
+public sealed record WorkflowPreflightItemRef(
+    uint ItemId,
+    string? Name = null);
+
+public sealed record WorkflowImportPreflight(
+    string Format,
+    string Name,
+    string SuggestedId,
+    string Description,
+    bool IdConflict,
+    int NodeCount,
+    int EdgeCount,
+    IReadOnlyList<string> RequiredPacks,
+    IReadOnlyList<string> MissingPacks,
+    IReadOnlyList<string> GhostNodeTypes,
+    IReadOnlyList<uint> ReferencedNpcIds,
+    IReadOnlyList<uint> ReferencedItemIds,
+    IReadOnlyList<WorkflowPreflightItemRef> ReferencedItems,
+    IReadOnlyList<string> ReferencedSubWorkflowIds,
+    IReadOnlyList<string> MissingSubWorkflowIds,
+    IReadOnlyList<WorkflowPreflightVariable> ExposedVariables,
+    IReadOnlyList<ValidationIssue> ValidationIssues,
+    bool CanRun);
+
+/// <summary>
+/// Compact share-code codec (`AF1:&lt;base64url(deflate(minifiedJson))&gt;`) with strict
+/// decompression bomb guards (256 KiB compressed input cap, 1 MiB incremental decompressed output cap)
+/// and read-only import preflight analyzer. Pure net10.0 with zero external dependencies.
+/// </summary>
+public static class WorkflowShareCodec
+{
+    public const string Prefix = "AF1:";
+    public const int MaxCompressedBytes = 256 * 1024;   // 256 KiB
+    public const int MaxDecompressedBytes = 1024 * 1024; // 1 MiB
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters =
+        {
+            new JsonStringEnumConverter(JsonNamingPolicy.CamelCase),
+            new WorkflowValueJsonConverter()
+        }
+    };
+
+    public static bool IsShareCode(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return false;
+
+        var trimmed = input.Trim();
+        if (!trimmed.StartsWith(Prefix, StringComparison.Ordinal) || trimmed.Length < Prefix.Length + 8)
+            return false;
+
+        return IsValidBase64UrlPayload(trimmed.AsSpan(Prefix.Length));
+    }
+
+    /// <summary>
+    /// Encodes a workflow into a compact `AF1:&lt;base64url&gt;` share code, stripping transient timestamps.
+    /// </summary>
+    public static string Encode(WorkflowGraph workflow)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+
+        // Strip transient UpdatedAtUtc so identical graphs produce compact deterministic share codes.
+        var normalized = workflow with { UpdatedAtUtc = null };
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(normalized, CompactJsonOptions);
+        if (utf8.Length > MaxDecompressedBytes)
+            throw new InvalidOperationException($"Workflow JSON exceeds the {MaxDecompressedBytes / 1024} KiB share-code limit.");
+
+        using var ms = new MemoryStream();
+        using (var deflate = new DeflateStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            deflate.Write(utf8, 0, utf8.Length);
+        }
+
+        var compressed = ms.ToArray();
+        if (compressed.Length > MaxCompressedBytes)
+            throw new InvalidOperationException($"Compressed workflow exceeds the {MaxCompressedBytes / 1024} KiB share-code limit.");
+
+        return Prefix + ToBase64Url(compressed);
+    }
+
+    /// <summary>
+    /// Decodes either an `AF1:` share code or raw workflow JSON with strict size and bomb guards.
+    /// Never throws on malformed or hostile inputs.
+    /// </summary>
+    public static bool TryDecodeInput(
+        string? rawInput,
+        out WorkflowGraph? workflow,
+        out string format,
+        out string? error)
+    {
+        workflow = null;
+        format = "json";
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(rawInput))
+        {
+            error = "Import input is empty. Paste an AF1: share code or workflow JSON.";
+            return false;
+        }
+
+        var trimmed = rawInput.Trim();
+        if (trimmed.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            format = "shareCode";
+            return TryDecodeShareCode(trimmed, out workflow, out error);
+        }
+
+        if (trimmed.Length > MaxDecompressedBytes || Encoding.UTF8.GetByteCount(trimmed) > MaxDecompressedBytes)
+        {
+            error = $"Workflow JSON exceeds the {MaxDecompressedBytes / 1024} KiB safety limit.";
+            return false;
+        }
+
+        try
+        {
+            var parsed = WorkflowJson.Deserialize<WorkflowGraph>(trimmed);
+            if (!TryValidateDecodedGraph(parsed, "JSON", out var normalized, out error))
+                return false;
+
+            workflow = normalized;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Invalid workflow JSON: {ex.Message}";
+            return false;
+        }
+    }
+
+    public static bool TryDecodeShareCode(
+        string? code,
+        out WorkflowGraph? workflow,
+        out string? error)
+    {
+        workflow = null;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            error = "Share code is empty.";
+            return false;
+        }
+
+        var trimmed = code.Trim();
+        if (!trimmed.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            error = $"Share code must start with '{Prefix}'.";
+            return false;
+        }
+
+        var payload = trimmed[Prefix.Length..];
+        if (payload.Length < 4)
+        {
+            error = "Share code payload is truncated or invalid.";
+            return false;
+        }
+
+        // Fast upper-bound byte estimate before allocating base64 buffer (3 bytes per 4 chars).
+        var maxEstimatedBytes = (((long)payload.Length + 3L) / 4L) * 3L;
+        if (maxEstimatedBytes > MaxCompressedBytes + 3L)
+        {
+            error = $"Share code exceeds the {MaxCompressedBytes / 1024} KiB compressed safety limit.";
+            return false;
+        }
+
+        if (!TryFromBase64Url(payload, out var compressed))
+        {
+            error = "Share code contains invalid Base64URL characters.";
+            return false;
+        }
+
+        if (compressed.Length == 0 || compressed.Length > MaxCompressedBytes)
+        {
+            error = $"Share code exceeds the {MaxCompressedBytes / 1024} KiB compressed safety limit.";
+            return false;
+        }
+
+        // Mandatory incremental decompression read with hard 1 MiB output cap (never unbounded CopyTo).
+        byte[] decompressed;
+        try
+        {
+            using var inputMs = new MemoryStream(compressed, writable: false);
+            using var deflate = new DeflateStream(inputMs, CompressionMode.Decompress);
+            using var outputMs = new MemoryStream();
+            var chunk = new byte[8192];
+            var total = 0;
+
+            while (true)
+            {
+                var read = deflate.Read(chunk, 0, chunk.Length);
+                if (read <= 0)
+                    break;
+
+                total += read;
+                if (total > MaxDecompressedBytes)
+                {
+                    error = $"Decompressed share code exceeds the {MaxDecompressedBytes / 1024} KiB safety limit.";
+                    return false;
+                }
+
+                outputMs.Write(chunk, 0, read);
+            }
+
+            decompressed = outputMs.ToArray();
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or IOException)
+        {
+            error = $"Share code deflate stream is corrupt or truncated: {ex.Message}";
+            return false;
+        }
+
+        try
+        {
+            var json = StrictUtf8.GetString(decompressed);
+            var parsed = WorkflowJson.Deserialize<WorkflowGraph>(json);
+            if (!TryValidateDecodedGraph(parsed, "Share code", out var normalized, out error))
+                return false;
+
+            workflow = normalized;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Share code payload is not valid workflow JSON: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Strictly read-only preflight inspection of a decoded workflow against the live registry
+    /// and repository. Writes nothing to disk.
+    /// </summary>
+    public static WorkflowImportPreflight AnalyzePreflight(
+        WorkflowGraph workflow,
+        string format,
+        INodeRegistry? registry,
+        IWorkflowResolver? resolver,
+        IReadOnlySet<string>? existingWorkflowIds,
+        IReadOnlyDictionary<uint, string>? itemNames = null)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+
+        var safeNodes = (workflow.Nodes ?? [])
+            .Where(static n => n is not null)
+            .Select(static n => n with
+            {
+                Id = n.Id ?? string.Empty,
+                Type = n.Type ?? string.Empty,
+                Config = n.Config ?? new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+                Resilience = n.Resilience ?? new NodeResilienceConfig(),
+                Position = n.Position ?? new NodePosition(0, 0)
+            })
+            .ToList();
+
+        var safeEdges = (workflow.Edges ?? [])
+            .Where(static e => e is not null)
+            .Select(static e => e with
+            {
+                Id = e.Id ?? string.Empty,
+                FromNode = e.FromNode ?? string.Empty,
+                FromPort = e.FromPort ?? string.Empty,
+                ToNode = e.ToNode ?? string.Empty,
+                ToPort = e.ToPort ?? string.Empty
+            })
+            .ToList();
+
+        var safeVariables = new Dictionary<string, WorkflowVariable>(StringComparer.Ordinal);
+        if (workflow.Variables is not null)
+        {
+            foreach (var (k, v) in workflow.Variables)
+            {
+                if (k is null || v is null)
+                    continue;
+                safeVariables[k] = v with
+                {
+                    Type = v.Type ?? "string",
+                    Label = v.Label ?? string.Empty
+                };
+            }
+        }
+
+        var safePacks = (workflow.RequiredPacks ?? [])
+            .Where(static p => !string.IsNullOrWhiteSpace(p))
+            .Select(static p => p.Trim())
+            .ToList();
+
+        var normalizedWorkflow = workflow with
+        {
+            Id = workflow.Id ?? string.Empty,
+            Name = workflow.Name ?? string.Empty,
+            Description = workflow.Description ?? string.Empty,
+            Nodes = safeNodes,
+            Edges = safeEdges,
+            Variables = safeVariables,
+            RequiredPacks = safePacks
+        };
+
+        var rawId = string.IsNullOrWhiteSpace(normalizedWorkflow.Id)
+            ? WorkflowGraphEditor.SlugifyId(string.IsNullOrWhiteSpace(normalizedWorkflow.Name) ? "imported-workflow" : normalizedWorkflow.Name)
+            : normalizedWorkflow.Id.Trim();
+        var suggestedId = WorkflowGraph.IsValidId(rawId)
+            ? rawId
+            : WorkflowGraphEditor.SlugifyId(rawId);
+        var idConflict = existingWorkflowIds is not null && existingWorkflowIds.Contains(suggestedId);
+
+        var requiredPacks = safePacks
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var ghostNodeTypes = new List<string>();
+        var ghostSeen = new HashSet<string>(StringComparer.Ordinal);
+        var npcIds = new List<uint>();
+        var npcSeen = new HashSet<uint>();
+        var subWfIds = new List<string>();
+        var subWfSeen = new HashSet<string>(StringComparer.Ordinal);
+        var missingSubWfIds = new List<string>();
+        var missingSubWfSeen = new HashSet<string>(StringComparer.Ordinal);
+
+        var loadedPacks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (registry is not null)
+        {
+            if (registry is Nodes.BuiltInNodeRegistry builtInRegistry)
+            {
+                foreach (var providerId in builtInRegistry.GetProviderIds())
+                    loadedPacks.Add(providerId);
+            }
+
+            foreach (var def in registry.GetDefinitions())
+            {
+                var firstDot = def.TypeId.IndexOf('.');
+                if (firstDot > 0)
+                {
+                    var ns = def.TypeId[..firstDot];
+                    loadedPacks.Add(ns);
+                    if (string.Equals(ns, "core", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(ns, "game", StringComparison.OrdinalIgnoreCase))
+                    {
+                        loadedPacks.Add(Nodes.BuiltInNodeRegistry.BuiltInProviderId);
+                    }
+
+                    var secondDot = def.TypeId.IndexOf('.', firstDot + 1);
+                    if (secondDot > firstDot + 1)
+                        loadedPacks.Add(def.TypeId[..secondDot]);
+                }
+            }
+        }
+
+        foreach (var node in safeNodes)
+        {
+            var config = node.Config;
+            if (registry is not null && !string.IsNullOrWhiteSpace(node.Type) && !registry.TryGet(node.Type, out _))
+            {
+                if (ghostSeen.Add(node.Type))
+                    ghostNodeTypes.Add(node.Type);
+            }
+
+            if (string.Equals(node.Type, "game.interactNpc", StringComparison.Ordinal) &&
+                config.TryGetValue("dataId", out var dataIdVal) &&
+                TryResolvePositiveUint(dataIdVal, safeVariables, out var npcId) &&
+                npcSeen.Add(npcId))
+            {
+                npcIds.Add(npcId);
+            }
+
+            if (string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal) &&
+                config.TryGetValue("workflowId", out var subVal) &&
+                TryResolveSubWorkflowId(subVal, safeVariables, out var target) &&
+                subWfSeen.Add(target))
+            {
+                subWfIds.Add(target);
+                if (resolver is not null && resolver.Get(target) is null && missingSubWfSeen.Add(target))
+                    missingSubWfIds.Add(target);
+            }
+        }
+
+        var missingPacks = new List<string>();
+        foreach (var pack in requiredPacks)
+        {
+            if (registry is not null &&
+                !loadedPacks.Contains(pack) &&
+                !string.Equals(pack, Nodes.BuiltInNodeRegistry.BuiltInProviderId, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(pack, "core", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(pack, "game", StringComparison.OrdinalIgnoreCase))
+            {
+                missingPacks.Add(pack);
+            }
+        }
+
+        var itemIds = WorkflowItemExtractor.ExtractItemIds(normalizedWorkflow, registry);
+        var itemRefs = new List<WorkflowPreflightItemRef>(itemIds.Count);
+        foreach (var id in itemIds)
+        {
+            string? resolvedName = null;
+            if (itemNames is not null && itemNames.TryGetValue(id, out var n) && !string.IsNullOrWhiteSpace(n))
+                resolvedName = n;
+            itemRefs.Add(new WorkflowPreflightItemRef(id, resolvedName));
+        }
+
+        var exposedVars = safeVariables
+            .Where(static kv => kv.Value.Exposed)
+            .Select(static kv => new WorkflowPreflightVariable(kv.Key, kv.Value.Type, kv.Value.Label, kv.Value.Default))
+            .ToList();
+
+        var issues = registry is not null
+            ? WorkflowValidator.ValidateForRun(normalizedWorkflow, registry, resolver)
+            : WorkflowValidator.ValidateForSave(normalizedWorkflow, null, resolver);
+        var canRun = !issues.Any(static i => i.Severity == ValidationSeverity.Error);
+
+        return new WorkflowImportPreflight(
+            Format: format,
+            Name: string.IsNullOrWhiteSpace(normalizedWorkflow.Name) ? suggestedId : normalizedWorkflow.Name.Trim(),
+            SuggestedId: suggestedId,
+            Description: normalizedWorkflow.Description ?? string.Empty,
+            IdConflict: idConflict,
+            NodeCount: safeNodes.Count,
+            EdgeCount: safeEdges.Count,
+            RequiredPacks: requiredPacks,
+            MissingPacks: missingPacks,
+            GhostNodeTypes: ghostNodeTypes,
+            ReferencedNpcIds: npcIds,
+            ReferencedItemIds: itemIds,
+            ReferencedItems: itemRefs,
+            ReferencedSubWorkflowIds: subWfIds,
+            MissingSubWorkflowIds: missingSubWfIds,
+            ExposedVariables: exposedVars,
+            ValidationIssues: issues,
+            CanRun: canRun);
+    }
+
+    private static bool TryValidateDecodedGraph(
+        WorkflowGraph? parsed,
+        string sourceLabel,
+        out WorkflowGraph? normalized,
+        out string? error)
+    {
+        normalized = null;
+        error = null;
+
+        if (parsed is null)
+        {
+            error = $"{sourceLabel} did not deserialize into a workflow object.";
+            return false;
+        }
+
+        if (parsed.SchemaVersion != WorkflowGraph.CurrentSchemaVersion)
+        {
+            error = $"Unsupported workflow schemaVersion '{parsed.SchemaVersion}' (expected {WorkflowGraph.CurrentSchemaVersion}).";
+            return false;
+        }
+
+        if (parsed.Nodes is null || parsed.Edges is null || parsed.Variables is null)
+        {
+            error = $"{sourceLabel} is missing required workflow collections (nodes, edges, or variables).";
+            return false;
+        }
+
+        if (parsed.Variables.Values.Any(static v => v is null || v.Type is null || v.Label is null))
+        {
+            error = $"{sourceLabel} contains null or malformed variable entries.";
+            return false;
+        }
+
+        if (parsed.Nodes.Any(static n =>
+                n is null ||
+                n.Id is null ||
+                n.Type is null ||
+                n.Config is null ||
+                n.Resilience is null ||
+                n.Position is null))
+        {
+            error = $"{sourceLabel} contains null or malformed node entries.";
+            return false;
+        }
+
+        if (parsed.Edges.Any(static e =>
+                e is null ||
+                e.Id is null ||
+                e.FromNode is null ||
+                e.FromPort is null ||
+                e.ToNode is null ||
+                e.ToPort is null))
+        {
+            error = $"{sourceLabel} contains null or malformed edge entries.";
+            return false;
+        }
+
+        normalized = parsed.RequiredPacks is null
+            ? parsed with { RequiredPacks = [Nodes.BuiltInNodeRegistry.BuiltInProviderId] }
+            : parsed;
+        return true;
+    }
+
+    private static bool TryResolvePositiveUint(
+        WorkflowValue raw,
+        IReadOnlyDictionary<string, WorkflowVariable> variables,
+        out uint id,
+        int depth = 0)
+    {
+        id = 0;
+        if (depth >= 4)
+            return false;
+
+        switch (raw.Kind)
+        {
+            case WorkflowValueKind.Int when raw.IntValue > 0 && raw.IntValue <= uint.MaxValue:
+                id = (uint)raw.IntValue;
+                return true;
+            case WorkflowValueKind.Double when raw.DoubleValue > 0 && raw.DoubleValue <= uint.MaxValue && Math.Floor(raw.DoubleValue) == raw.DoubleValue:
+                id = (uint)raw.DoubleValue;
+                return true;
+            case WorkflowValueKind.String when !string.IsNullOrWhiteSpace(raw.StringValue):
+                var s = raw.StringValue.Trim();
+                if (uint.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+                {
+                    id = parsed;
+                    return true;
+                }
+                if (TryExtractSimpleVarKey(s, out var varKey) &&
+                    variables.TryGetValue(varKey, out var vDef) &&
+                    vDef is not null)
+                {
+                    return TryResolvePositiveUint(vDef.Default, variables, out id, depth + 1);
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryResolveSubWorkflowId(
+        WorkflowValue raw,
+        IReadOnlyDictionary<string, WorkflowVariable> variables,
+        out string targetId,
+        int depth = 0)
+    {
+        targetId = string.Empty;
+        if (depth >= 4 || raw.Kind != WorkflowValueKind.String || string.IsNullOrWhiteSpace(raw.StringValue))
+            return false;
+
+        var s = raw.StringValue.Trim();
+        if (!s.Contains("{{", StringComparison.Ordinal))
+        {
+            targetId = s;
+            return true;
+        }
+
+        if (TryExtractSimpleVarKey(s, out var varKey) &&
+            variables.TryGetValue(varKey, out var vDef) &&
+            vDef is not null)
+        {
+            return TryResolveSubWorkflowId(vDef.Default, variables, out targetId, depth + 1);
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractSimpleVarKey(string text, out string varKey)
+    {
+        varKey = string.Empty;
+        if (!text.StartsWith("{{", StringComparison.Ordinal) || !text.EndsWith("}}", StringComparison.Ordinal))
+            return false;
+
+        var inner = text[2..^2].Trim();
+        if (!inner.StartsWith("vars.", StringComparison.Ordinal))
+            return false;
+
+        var key = inner["vars.".Length..].Trim();
+        if (key.Length == 0 || key.Contains("{{", StringComparison.Ordinal) || key.Contains(' '))
+            return false;
+
+        varKey = key;
+        return true;
+    }
+
+    private static bool IsValidBase64UrlPayload(ReadOnlySpan<char> payload)
+    {
+        for (var i = 0; i < payload.Length; i++)
+        {
+            var ch = payload[i];
+            var ok = (ch >= 'A' && ch <= 'Z') ||
+                     (ch >= 'a' && ch <= 'z') ||
+                     (ch >= '0' && ch <= '9') ||
+                     ch is '-' or '_';
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+
+    private static string ToBase64Url(byte[] bytes)
+        => Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    private static bool TryFromBase64Url(string input, out byte[] bytes)
+    {
+        bytes = [];
+        if (string.IsNullOrEmpty(input) || !IsValidBase64UrlPayload(input.AsSpan()))
+            return false;
+
+        var padded = input.Replace('-', '+').Replace('_', '/');
+        var mod = padded.Length % 4;
+        if (mod == 1)
+            return false;
+        if (mod == 2) padded += "==";
+        else if (mod == 3) padded += "=";
+
+        try
+        {
+            bytes = Convert.FromBase64String(padded);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+}
