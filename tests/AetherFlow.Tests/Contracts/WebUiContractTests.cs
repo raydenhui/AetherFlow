@@ -182,6 +182,7 @@ public sealed class WebUiContractTests
             "template.list",
             "template.instantiate",
             "workflow.validate",
+            "workflow.extractSubWorkflow",
             "workflow.listBackups",
             "workflow.restoreBackup",
             "run.start",
@@ -837,5 +838,48 @@ public sealed class WebUiContractTests
 
         Assert.Contains(".debug-callstack-bar", css, StringComparison.Ordinal);
         Assert.Contains(".exec-trace-row.is-nested", css, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SubWorkflowExtractionUi_WiresSelectionBarModalAndSingleStepUndo()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+        var md = File.ReadAllText(RepoPaths.PathFromRoot("docs", "web-editor.md"));
+
+        foreach (var id in new[]
+        {
+            "btn-sel-extract",
+            "extract-subwf-backdrop",
+            "ext-sub-name",
+            "ext-sub-id",
+            "ext-sub-preview",
+            "ext-sub-confirm"
+        })
+        {
+            Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("export function canOfferExtractSubWorkflow(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("replaceWorkflowGraph(", storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "workflow.extractSubWorkflow",
+            "openExtractSubWorkflowModal(",
+            "canOfferExtractSubWorkflow(",
+            "store.replaceWorkflowGraph(",
+            "Extract Sub-workflow"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotMatch(@"\b(?:window\.)?(?:prompt|confirm)\s*\(", appJs);
+        Assert.Contains(".extract-subwf-dialog", css, StringComparison.Ordinal);
+        Assert.Contains("workflow.extractSubWorkflow", md, StringComparison.Ordinal);
+        Assert.Contains("replaceWorkflowGraph", md, StringComparison.Ordinal);
     }
 }

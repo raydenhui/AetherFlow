@@ -205,6 +205,143 @@ public sealed class ExpressionEvaluator
         }
     }
 
+    /// <summary>
+    /// Extracts all workflow variable names referenced by an expression (including <c>vars.foo</c>,
+    /// <c>$vars.foo</c>, <c>vars["foo"]</c>, and bare variable fallbacks, while ignoring explicit
+    /// workflow roots, reserved Game State namespaces, and function call names).
+    /// </summary>
+    public static IReadOnlySet<string> ExtractReferencedVariables(string? expression)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        ExtractReferencedVariables(expression, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Extracts all workflow variable names referenced inside <c>{{ ... }}</c> template blocks.
+    /// </summary>
+    public static IReadOnlySet<string> ExtractReferencedVariablesFromTemplate(string? template)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        ExtractReferencedVariablesFromTemplate(template, result);
+        return result;
+    }
+
+    internal static void ExtractReferencedVariables(string? expression, HashSet<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return;
+
+        try
+        {
+            var ast = new Parser(expression).Parse();
+            WalkForVariables(ast, target);
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft expressions during static analysis.
+        }
+    }
+
+    internal static void ExtractReferencedVariablesFromTemplate(string? template, HashSet<string> target)
+    {
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
+            return;
+
+        try
+        {
+            var segments = ScanTemplate(template);
+            foreach (var seg in segments)
+            {
+                if (seg.IsExpression)
+                    ExtractReferencedVariables(seg.Text, target);
+            }
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft templates during static analysis.
+        }
+    }
+
+    private static void WalkForVariables(ExprNode node, HashSet<string> target)
+    {
+        switch (node)
+        {
+            case IdentifierExpr or MemberExpr or IndexExpr:
+                var (root, steps) = UnwindAccessChain(node);
+                for (var i = 0; i < steps.Count; i++)
+                {
+                    if (steps[i].IndexExpr is not null)
+                        WalkForVariables(steps[i].IndexExpr!, target);
+                }
+
+                if (root is IdentifierExpr id)
+                {
+                    if (string.Equals(id.Name, "vars", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(id.Name, "$vars", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (steps.Count >= 1)
+                        {
+                            var key = steps[0].PropertyName;
+                            if (key is null && steps[0].IndexExpr is LiteralExpr { Value.Kind: WorkflowValueKind.String } keyLit)
+                                key = keyLit.Value.StringValue;
+
+                            if (!string.IsNullOrWhiteSpace(key))
+                                target.Add(key.Trim());
+                        }
+                    }
+                    else if (!ExpressionCatalog.IsExplicitWorkflowRoot(id.Name) &&
+                             !ExpressionCatalog.IsReservedNamespace(id.Name))
+                    {
+                        target.Add(id.Name);
+                    }
+                }
+                else
+                {
+                    WalkForVariables(root, target);
+                }
+                break;
+
+            case InvokeExpr invoke:
+                for (var i = 0; i < invoke.Args.Count; i++)
+                    WalkForVariables(invoke.Args[i], target);
+
+                // Do not treat callee function/namespace names as bare variables, but still walk
+                // any dynamic index expressions or nested calls inside the target chain.
+                if (invoke.Target is MemberExpr or IndexExpr)
+                {
+                    var (callRoot, callSteps) = UnwindAccessChain(invoke.Target);
+                    for (var i = 0; i < callSteps.Count; i++)
+                    {
+                        if (callSteps[i].IndexExpr is not null)
+                            WalkForVariables(callSteps[i].IndexExpr!, target);
+                    }
+                    if (callRoot is not IdentifierExpr)
+                        WalkForVariables(callRoot, target);
+                }
+                else if (invoke.Target is not IdentifierExpr)
+                {
+                    WalkForVariables(invoke.Target, target);
+                }
+                break;
+
+            case UnaryExpr unary:
+                WalkForVariables(unary.Operand, target);
+                break;
+
+            case BinaryExpr binary:
+                WalkForVariables(binary.Left, target);
+                WalkForVariables(binary.Right, target);
+                break;
+
+            case TernaryExpr ternary:
+                WalkForVariables(ternary.Condition, target);
+                WalkForVariables(ternary.WhenTrue, target);
+                WalkForVariables(ternary.WhenFalse, target);
+                break;
+        }
+    }
+
     private static void WalkForInventoryCalls(
         ExprNode node,
         IReadOnlyDictionary<string, WorkflowVariable>? variables,

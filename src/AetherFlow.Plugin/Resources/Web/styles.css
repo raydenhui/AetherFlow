@@ -5116,6 +5116,41 @@ textarea.input {
   font-weight: 600;
 }
 
+/* Inline Extract Selection to Sub-Workflow Modal */
+.extract-subwf-dialog {
+  width: min(540px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.extract-subwf-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+.extract-subwf-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.extract-subwf-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.extract-subwf-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   .nodes-main,
