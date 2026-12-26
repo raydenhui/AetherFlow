@@ -793,10 +793,10 @@ public sealed class WebUiContractTests
         Assert.Contains("data-i18n-placeholder=", html, StringComparison.Ordinal);
         Assert.Contains("data-i18n-title=", html, StringComparison.Ordinal);
 
-        foreach (var symbol in new[] { "export function formatI18n(", "export function normalizeLanguageSetting(", "export function upsertLocalePattern(" })
+        foreach (var symbol in new[] { "export function formatI18n(", "export function formatNodeLabel(", "export function normalizeLanguageSetting(", "export function upsertLocalePattern(" })
             Assert.Contains(symbol, storeJs, StringComparison.Ordinal);
 
-        foreach (var token in new[] { "applyI18nDom(", "refreshI18nBundle(", "i18n.getBundle", "set-language", "upsertLocalePattern(" })
+        foreach (var token in new[] { "applyI18nDom(", "refreshI18nBundle(", "i18n.getBundle", "set-language", "upsertLocalePattern(", "tNode(" })
             Assert.Contains(token, appJs, StringComparison.Ordinal);
     }
 

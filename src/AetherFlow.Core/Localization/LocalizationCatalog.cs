@@ -163,6 +163,41 @@ public sealed class LocalizationCatalog
     }
 
     /// <summary>
+    /// Resolves a localized display label for a node type (<c>node.&lt;typeId&gt;.name</c>),
+    /// falling back cleanly to the node schema's own English <paramref name="fallbackDisplayName"/>
+    /// when untranslated (for example third-party Tier 1 <c>pack.*</c> or Tier 3 <c>ext.*</c> nodes).
+    /// </summary>
+    public string TranslateNodeLabel(string? lang, string? typeId, string? fallbackDisplayName)
+    {
+        var fallback = !string.IsNullOrWhiteSpace(fallbackDisplayName)
+            ? fallbackDisplayName
+            : (typeId ?? string.Empty);
+
+        if (string.IsNullOrWhiteSpace(typeId))
+            return fallback;
+
+        var key = $"node.{typeId}.name";
+        var resolved = NormalizeResolvedLanguage(lang);
+
+        if (_dictionaries.TryGetValue(resolved, out var localeDict) &&
+            localeDict.TryGetValue(key, out var localized) &&
+            !string.IsNullOrEmpty(localized))
+        {
+            return localized;
+        }
+
+        if (!string.Equals(resolved, DefaultLanguage, StringComparison.Ordinal) &&
+            _dictionaries.TryGetValue(DefaultLanguage, out var enDict) &&
+            enDict.TryGetValue(key, out var enLabel) &&
+            !string.IsNullOrEmpty(enLabel))
+        {
+            return enLabel;
+        }
+
+        return fallback;
+    }
+
+    /// <summary>
     /// Builds a complete dictionary bundle for Web Studio RPC (`i18n.getBundle`),
     /// overlaying the resolved locale onto the English base dictionary.
     /// </summary>

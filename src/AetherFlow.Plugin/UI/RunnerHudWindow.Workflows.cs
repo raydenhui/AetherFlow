@@ -358,7 +358,7 @@ public sealed partial class RunnerHudWindow
 
         UiTheme.DrawCard(IconFont, "wfListToolbarCard", "Workflows Workspace", () =>
         {
-            if (UiTheme.DrawAccentButton("+ New Workflow###wfBtnNew"))
+            if (UiTheme.DrawAccentButton($"{T("wf.newPlus")}###wfBtnNew"))
             {
                 _newWfName = "My Automation Loop";
                 _newWfId = WorkflowGraphEditor.SlugifyId(_newWfName, workflows.Select(static w => w.Id));
@@ -368,7 +368,7 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Templates###wfBtnTpl"))
+            if (ImGui.Button($"{T("tpl.button")}###wfBtnTpl"))
                 _openTemplatesPopup = true;
 
             ImGui.SameLine();
@@ -487,10 +487,10 @@ public sealed partial class RunnerHudWindow
                 }
 
                 ImGui.SameLine();
-                if (ImGui.Button("Share###rowShare"))
+                if (ImGui.Button($"{T("share.shareButton")}###rowShare"))
                     CopyWorkflowShareCodeAsync(wf.Id);
                 if (ImGui.IsItemHovered())
-                    UiTheme.DrawWrappedTooltip("Copy compact AF1 Share Code to clipboard.");
+                    UiTheme.DrawWrappedTooltip(T("share.copyShareCode"));
 
                 ImGui.SameLine();
                 if (ImGui.Button("Export###rowExp"))
@@ -629,7 +629,7 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Copy Share Code (AF1)###edCopyShare"))
+        if (ImGui.Button($"{T("share.copyShareCode")}###edCopyShare"))
         {
             try
             {
@@ -2138,14 +2138,14 @@ public sealed partial class RunnerHudWindow
                 !string.Equals(_editingOriginalId, wf.Id, StringComparison.Ordinal))
             {
                 ImGui.Checkbox(
-                    $"Update references in caller workflows ({report.UsedBy.Count})###metaUpdRefs",
+                    $"{T("subwf.updateReferences")} ({report.UsedBy.Count})###metaUpdRefs",
                     ref _updateCallerRefsOnRename);
             }
 
             ImGui.Spacing();
             UiTheme.DrawStatusPill(
                 report.UsedBy.Count > 0 ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor,
-                $"Used by {report.UsedBy.Count} workflow(s)");
+                $"{T("subwf.usedBy")} ({report.UsedBy.Count})");
             ImGui.SameLine();
             UiTheme.DrawStatusPill(
                 UiTheme.InfoAccentColor,
@@ -2243,7 +2243,7 @@ public sealed partial class RunnerHudWindow
         if (!ImGui.BeginPopup(AddNodePopupId))
             return;
 
-        ImGui.TextColored(UiTheme.SectionColor, "Add Built-In Node");
+        ImGui.TextColored(UiTheme.SectionColor, T("dock.addNode"));
         ImGui.Separator();
 
         var groups = _registry.GetDefinitions()
@@ -2255,7 +2255,8 @@ public sealed partial class RunnerHudWindow
             ImGui.TextColored(UiTheme.SectionColor, group.Key);
             foreach (var def in group)
             {
-                if (ImGui.Selectable($"  {def.DisplayName}  ({def.TypeId})###add_{def.TypeId}"))
+                var localizedName = TNode(def.TypeId, def.DisplayName);
+                if (ImGui.Selectable($"  {localizedName}  ({def.TypeId})###add_{def.TypeId}"))
                 {
                     var settings = _settingsBridge.GetSettings();
                     var (next, added) = WorkflowGraphEditor.AddNode(
@@ -2267,7 +2268,7 @@ public sealed partial class RunnerHudWindow
                     if (added is not null)
                     {
                         _editingSelectedNodeId = added.Id;
-                        SetFeedback($"Added node '{def.DisplayName}'.", isError: false);
+                        SetFeedback($"Added node '{localizedName}'.", isError: false);
                     }
                     ImGui.CloseCurrentPopup();
                 }
@@ -2296,7 +2297,7 @@ public sealed partial class RunnerHudWindow
             : (_addNextSourceNodeId ?? "Node");
         ImGui.TextColored(UiTheme.SectionColor, $"Add & Connect from {srcTitle} ({_addNextSourcePortId ?? "exec.out"})");
         ImGui.SetNextItemWidth(280f);
-        ImGui.InputTextWithHint("###addNextSearch", "Search node to add...", ref _addNextSearchFilter, 64);
+        ImGui.InputTextWithHint("###addNextSearch", T("nodes.searchPlaceholder"), ref _addNextSearchFilter, 64);
         ImGui.Separator();
 
         var q = _addNextSearchFilter.Trim();
@@ -2306,6 +2307,7 @@ public sealed partial class RunnerHudWindow
                 .Where(static d => !string.Equals(d.TypeId, "core.start", StringComparison.Ordinal))
                 .Where(d => q.Length == 0 ||
                             d.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            TNode(d.TypeId, d.DisplayName).Contains(q, StringComparison.OrdinalIgnoreCase) ||
                             d.TypeId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                             d.Category.Contains(q, StringComparison.OrdinalIgnoreCase))
                 .GroupBy(static d => d.Category);
@@ -2317,7 +2319,8 @@ public sealed partial class RunnerHudWindow
                 ImGui.TextColored(UiTheme.SectionColor, group.Key);
                 foreach (var def in group)
                 {
-                    if (ImGui.Selectable($"  {def.DisplayName}  ({def.TypeId})###addNext_{def.TypeId}"))
+                    var localizedName = TNode(def.TypeId, def.DisplayName);
+                    if (ImGui.Selectable($"  {localizedName}  ({def.TypeId})###addNext_{def.TypeId}"))
                     {
                         if (_editingWorkflow is not null && _addNextSourceNodeId is not null && _addNextSourcePortId is not null)
                         {
@@ -2340,7 +2343,7 @@ public sealed partial class RunnerHudWindow
                                 _editingSelectedNodeId = added.Id;
                                 _ghostConfigLoadedNodeId = null;
                                 _ghostConfigError = null;
-                                SetFeedback($"Added and wired '{def.DisplayName}' from {_addNextSourcePortId}.", isError: false);
+                                SetFeedback($"Added and wired '{localizedName}' from {_addNextSourcePortId}.", isError: false);
                             }
                         }
                         ImGui.CloseCurrentPopup();
@@ -2611,7 +2614,7 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.Spacing();
-        if (UiTheme.DrawAccentButton("Inspect & Preflight###impPreflight"))
+        if (UiTheme.DrawAccentButton($"{T("preflight.inspectShort")}###impPreflight"))
             RunImGuiImportPreflight();
 
         if (!string.IsNullOrEmpty(_importPreflightError))
@@ -2633,7 +2636,7 @@ public sealed partial class RunnerHudWindow
             var canConfirm = validTarget && (!hasConflict || _importOverwrite);
             ImGui.Spacing();
             ImGui.BeginDisabled(!canConfirm);
-            if (UiTheme.DrawAccentButton("Confirm Import###impDo"))
+            if (UiTheme.DrawAccentButton($"{T("preflight.confirmImport")}###impDo"))
             {
                 var raw = _importJsonBuffer;
                 var finalId = targetId;
@@ -2660,7 +2663,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SameLine();
         }
 
-        if (ImGui.Button("Cancel###impCancel"))
+        if (ImGui.Button($"{T("common.cancel")}###impCancel"))
         {
             _importPreflight = null;
             _importPreflightError = null;
@@ -2699,7 +2702,7 @@ public sealed partial class RunnerHudWindow
         if (usedBy.Count > 0)
         {
             ImGui.Spacing();
-            ImGui.TextColored(UiTheme.WarningColor, $"Referenced by {usedBy.Count} sub-workflow call(s):");
+            ImGui.TextColored(UiTheme.WarningColor, $"{T("subwf.referencedBy")} ({usedBy.Count}):");
             foreach (var caller in usedBy)
                 ImGui.BulletText($"{caller.WorkflowName} ({caller.WorkflowId}) · node {caller.NodeId}");
             ImGui.TextDisabled("Deleting this workflow will leave those callers broken.");

@@ -799,6 +799,23 @@ export function formatI18n(dict, key, params = null, fallback = null) {
 }
 
 /**
+ * Pure zero-DOM node display name translator.
+ * Resolves `node.<typeId>.name` from the active i18n dictionary, falling back cleanly
+ * to the node schema's English `fallbackDisplayName` (for untranslated Tier 1 `pack.*` or Tier 3 `ext.*` nodes).
+ */
+export function formatNodeLabel(dict, typeId, fallbackDisplayName = '') {
+  const fallback = (typeof fallbackDisplayName === 'string' && fallbackDisplayName.trim().length > 0)
+    ? fallbackDisplayName
+    : (typeId === null || typeId === undefined ? '' : String(typeId));
+  if (!typeId || typeof typeId !== 'string') return fallback;
+  const key = `node.${typeId}.name`;
+  if (dict && typeof dict === 'object' && typeof dict[key] === 'string' && dict[key].trim().length > 0) {
+    return dict[key];
+  }
+  return fallback;
+}
+
+/**
  * Normalize plugin & studio settings received from server or user drafts.
  */
 export function normalizeSettings(raw = {}, base = DEFAULT_STUDIO_SETTINGS) {

@@ -86,7 +86,7 @@
         </div>
         <div class="dash-header-actions">
           <button id="dash-btn-refresh" class="btn btn-ghost" type="button" title="Refresh workflows from plugin" data-i18n="wf.refresh">Refresh</button>
-          <button id="dash-btn-templates" class="btn" type="button" title="Create from curated starter templates">Templates</button>
+          <button id="dash-btn-templates" class="btn" type="button" title="Create from curated starter templates" data-i18n="tpl.button">Templates</button>
           <button id="dash-btn-import" class="btn" type="button" data-i18n="wf.import">Import</button>
           <button id="dash-btn-new" class="btn btn-primary" type="button" data-i18n="wf.newPlus">+ New Workflow</button>
         </div>
@@ -249,10 +249,10 @@
             <button id="act-rename" class="dropdown-item" type="button"><span data-i18n="wf.rename">Rename Workflow</span></button>
             <button id="act-duplicate-wf" class="dropdown-item" type="button"><span data-i18n="wf.duplicate">Duplicate Workflow</span></button>
             <div class="dropdown-sep"></div>
-            <button id="act-import" class="dropdown-item" type="button"><span data-i18n="wf.import">Import (Share Code / JSON)</span></button>
+            <button id="act-import" class="dropdown-item" type="button"><span data-i18n="preflight.importButton">Import (Share Code / JSON)</span></button>
             <button id="act-export" class="dropdown-item" type="button"><span data-i18n="wf.export">Export JSON</span></button>
             <button id="act-copy-json" class="dropdown-item" type="button"><span data-i18n="wf.copyJson">Copy JSON</span></button>
-            <button id="act-copy-share-code" class="dropdown-item" type="button"><span>Copy Share Code (AF1)</span></button>
+            <button id="act-copy-share-code" class="dropdown-item" type="button"><span data-i18n="share.copyShareCode">Copy Share Code (AF1)</span></button>
             <button id="act-backups" class="dropdown-item" type="button"><span data-i18n="wf.backups">Version Backups…</span></button>
             <div class="dropdown-sep"></div>
             <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span data-i18n="wf.delete">Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
@@ -282,13 +282,13 @@
           </button>
           <button id="btn-step" class="btn btn-step" type="button" title="Step Over (runs called sub-workflows at full speed unless a breakpoint hits)">
             <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-            <span data-i18n="run.step">Step Over</span>
+            <span data-i18n="run.stepOver">Step Over</span>
           </button>
           <button id="btn-step-into" class="btn btn-step" type="button" title="Step Into (enters core.subWorkflow and pauses on its first node)">
-            <span>Into</span>
+            <span data-i18n="run.stepIntoShort">Into</span>
           </button>
           <button id="btn-step-out" class="btn btn-step" type="button" disabled title="Step Out (runs current sub-workflow to completion and pauses in caller)">
-            <span>Out</span>
+            <span data-i18n="run.stepOutShort">Out</span>
           </button>
           <button id="btn-stop" class="btn btn-danger-soft" type="button" disabled>
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6"/></svg>
@@ -452,7 +452,7 @@
         <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes" data-i18n="sel.disconnect">Disconnect</button>
         <div id="selection-bar-ext-slot" class="sel-bar-ext-slot">
           <button id="btn-sel-mute" class="btn btn-ghost btn-xs" type="button" title="Mute or unmute selected nodes (D)" data-i18n="sel.mute">Mute</button>
-          <button id="btn-sel-extract" class="btn btn-ghost btn-xs" type="button" title="Extract selected nodes into a reusable sub-workflow">Extract Sub-workflow</button>
+          <button id="btn-sel-extract" class="btn btn-ghost btn-xs" type="button" title="Extract selected nodes into a reusable sub-workflow" data-i18n="subwf.extractButton">Extract Sub-workflow</button>
         </div>
         <div class="dock-divider"></div>
         <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)" data-i18n="sel.delete">Delete</button>
@@ -588,7 +588,7 @@
           <button class="settings-nav-btn active" data-settings-tab="safety" type="button" data-i18n="settings.safety">Safety &amp; Failsafes</button>
           <button class="settings-nav-btn" data-settings-tab="server" type="button" data-i18n="settings.server">Web Bridge</button>
           <button class="settings-nav-btn" data-settings-tab="canvas" type="button" data-i18n="settings.canvas">Canvas &amp; Wires</button>
-          <button class="settings-nav-btn" data-settings-tab="extensions" type="button">Extensions &amp; Packs</button>
+          <button class="settings-nav-btn" data-settings-tab="extensions" type="button" data-i18n="ext.tabTitle">Extensions &amp; Packs</button>
           <button class="settings-nav-btn" data-settings-tab="diagnostics" type="button" data-i18n="settings.diagnostics">Diagnostics</button>
         </div>
         <div id="settings-content" class="settings-content"></div>
@@ -663,15 +663,15 @@
     <div class="dialog-card templates-dialog">
       <div class="dialog-head">
         <div>
-          <h3 id="templates-title" class="dialog-title">Starter Templates Gallery</h3>
-          <div class="field-help" style="margin-top:2px;">Validator-verified blueprints with canonical namespaced expressions and safe FFXIV settle defaults.</div>
+          <h3 id="templates-title" class="dialog-title" data-i18n="tpl.galleryTitle">Starter Templates Gallery</h3>
+          <div class="field-help" style="margin-top:2px;" data-i18n="tpl.gallerySubtitle">Validator-verified blueprints with canonical namespaced expressions and safe FFXIV settle defaults.</div>
         </div>
-        <button id="templates-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+        <button id="templates-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <div class="dialog-body templates-body">
         <div class="templates-toolbar">
           <div id="tpl-cat-pills" class="nodes-cat-pills" role="tablist"></div>
-          <input id="tpl-search" class="input" type="search" placeholder="Filter templates by name, category, or tag..." />
+          <input id="tpl-search" class="input" type="search" placeholder="Filter templates by name, category, or tag..." data-i18n-placeholder="tpl.searchPlaceholder" />
         </div>
         <div id="tpl-grid" class="tpl-grid"></div>
       </div>
@@ -682,43 +682,43 @@
   <div id="import-preflight-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="imp-pf-title">
     <div class="dialog-card preflight-dialog">
       <div class="dialog-head">
-        <h3 id="imp-pf-title" class="dialog-title">Import Workflow</h3>
-        <button id="imp-pf-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+        <h3 id="imp-pf-title" class="dialog-title" data-i18n="preflight.importTitle">Import Workflow</h3>
+        <button id="imp-pf-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <div class="dialog-body preflight-body">
         <div id="imp-step-input" class="preflight-step">
           <div>
-            <label class="field-label" style="display:block;margin-bottom:5px;">Load .json File (optional)</label>
+            <label class="field-label" style="display:block;margin-bottom:5px;" data-i18n="preflight.loadFile">Load .json File (optional)</label>
             <input id="imp-pf-file" class="input" type="file" accept=".json,application/json,.txt" style="padding:4px 8px;" />
           </div>
           <div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
-              <label class="field-label" for="imp-pf-text">Paste Share Code (AF1:...) or Workflow JSON</label>
+              <label class="field-label" for="imp-pf-text" data-i18n="preflight.pasteLabel">Paste Share Code (AF1:...) or Workflow JSON</label>
               <span id="imp-pf-format-badge" class="preflight-chip hidden"></span>
             </div>
             <textarea id="imp-pf-text" class="input mono" rows="7" placeholder="AF1:... or {&quot;schemaVersion&quot;:1,&quot;id&quot;:&quot;...&quot;,&quot;nodes&quot;:[]}"></textarea>
           </div>
           <div id="imp-pf-error" class="dialog-error hidden"></div>
           <div class="dialog-footer">
-            <button id="imp-pf-cancel" class="btn" type="button">Cancel</button>
-            <button id="imp-pf-inspect" class="btn btn-primary" type="button">Inspect &amp; Preflight -&gt;</button>
+            <button id="imp-pf-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
+            <button id="imp-pf-inspect" class="btn btn-primary" type="button" data-i18n="preflight.inspect">Inspect &amp; Preflight -&gt;</button>
           </div>
         </div>
 
         <div id="imp-step-review" class="preflight-step hidden">
           <div id="imp-pf-summary"></div>
           <div class="preflight-id-row">
-            <label class="field-label" for="imp-pf-target-id">Target Workflow ID</label>
+            <label class="field-label" for="imp-pf-target-id" data-i18n="preflight.targetWorkflowId">Target Workflow ID</label>
             <input id="imp-pf-target-id" class="input mono" type="text" />
           </div>
           <label id="imp-pf-overwrite-row" class="switch-row hidden">
-            <span>Overwrite existing workflow with this ID</span>
+            <span data-i18n="preflight.overwriteExisting">Overwrite existing workflow with this ID</span>
             <span class="switch"><input id="imp-pf-overwrite" type="checkbox" /><span class="switch-track"></span></span>
           </label>
           <div id="imp-pf-review-error" class="dialog-error hidden"></div>
           <div class="dialog-footer">
-            <button id="imp-pf-back" class="btn" type="button">&lt;- Back</button>
-            <button id="imp-pf-confirm" class="btn btn-primary" type="button">Confirm Import</button>
+            <button id="imp-pf-back" class="btn" type="button" data-i18n="preflight.back">&lt;- Back</button>
+            <button id="imp-pf-confirm" class="btn btn-primary" type="button" data-i18n="preflight.confirmImport">Confirm Import</button>
           </div>
         </div>
       </div>
@@ -743,25 +743,25 @@
   <div id="extract-subwf-backdrop" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ext-sub-title">
     <div class="dialog extract-subwf-dialog">
       <div class="dialog-header">
-        <span id="ext-sub-title">Extract Selection to Sub-Workflow</span>
-        <button id="ext-sub-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+        <span id="ext-sub-title" data-i18n="subwf.extractTitle">Extract Selection to Sub-Workflow</span>
+        <button id="ext-sub-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <div class="dialog-body">
         <div>
-          <label class="field-label" for="ext-sub-name" style="display:block;margin-bottom:5px;">Sub-Workflow Name</label>
+          <label class="field-label" for="ext-sub-name" style="display:block;margin-bottom:5px;" data-i18n="subwf.extractName">Sub-Workflow Name</label>
           <input id="ext-sub-name" class="input" type="text" placeholder="Reusable Turn-In Step" />
         </div>
         <div>
-          <label class="field-label" for="ext-sub-id" style="display:block;margin-bottom:5px;">Sub-Workflow ID</label>
+          <label class="field-label" for="ext-sub-id" style="display:block;margin-bottom:5px;" data-i18n="subwf.extractId">Sub-Workflow ID</label>
           <input id="ext-sub-id" class="input mono" type="text" placeholder="reusable-turn-in-step" />
         </div>
         <div id="ext-sub-preview" class="extract-subwf-preview"></div>
-        <div class="extract-subwf-note">Creates the new child workflow on disk and replaces the selected nodes on this canvas in 1 undoable step (Ctrl+Z restores the parent canvas; the new child workflow remains saved).</div>
+        <div class="extract-subwf-note" data-i18n="subwf.extractNote">Creates the new child workflow on disk and replaces the selected nodes on this canvas in 1 undoable step (Ctrl+Z restores the parent canvas; the new child workflow remains saved).</div>
         <div id="ext-sub-error" class="dialog-error hidden"></div>
       </div>
       <div class="dialog-footer">
-        <button id="ext-sub-cancel" class="btn" type="button">Cancel</button>
-        <button id="ext-sub-confirm" class="btn btn-primary" type="button">Extract Sub-workflow</button>
+        <button id="ext-sub-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="ext-sub-confirm" class="btn btn-primary" type="button" data-i18n="subwf.extractButton">Extract Sub-workflow</button>
       </div>
     </div>
   </div>

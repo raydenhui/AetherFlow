@@ -9,6 +9,7 @@ import {
   VALID_LANGUAGES,
   escapeRegexPattern,
   formatI18n,
+  formatNodeLabel,
   normalizeLanguageSetting,
   normalizeLocaleKey,
   normalizeSettings,
@@ -107,5 +108,25 @@ test('embedded localization JSON dictionaries have full key parity and work with
       assert.ok(typeof dict[k] === 'string' && dict[k].trim().length > 0, `${lang}.json[${k}] must be non-empty`);
     }
     assert.equal(formatI18n(dict, 'nav.workflows'), dict['nav.workflows']);
+    assert.equal(formatNodeLabel(dict, 'core.subWorkflow', 'Call Sub-Workflow'), dict['node.core.subWorkflow.name']);
+    // Third-party pack.* and ext.* nodes must fall back cleanly to their English schema label.
+    assert.equal(formatNodeLabel(dict, 'pack.vnavmesh.moveTo', 'Pathfind Move To'), 'Pathfind Move To');
+    assert.equal(formatNodeLabel(dict, 'ext.custom.action', 'Custom Addon Action'), 'Custom Addon Action');
+    assert.equal(formatNodeLabel(dict, 'ext.custom.emptyLabel', ''), 'ext.custom.emptyLabel');
   }
+});
+
+test('formatNodeLabel handles null/empty dictionaries and preserves zh-TW vs zh-CN separation', () => {
+  const locDir = path.join(repoRoot, 'src', 'AetherFlow.Core', 'Localization');
+  const tw = JSON.parse(fs.readFileSync(path.join(locDir, 'zh-TW.json'), 'utf8'));
+  const cn = JSON.parse(fs.readFileSync(path.join(locDir, 'zh-CN.json'), 'utf8'));
+  const ja = JSON.parse(fs.readFileSync(path.join(locDir, 'ja.json'), 'utf8'));
+
+  assert.equal(formatNodeLabel(null, 'core.start', 'Start'), 'Start');
+  assert.equal(formatNodeLabel(tw, 'core.return', 'Return'), '提前回傳 (Return)');
+  assert.equal(formatNodeLabel(cn, 'core.return', 'Return'), '提前返回 (Return)');
+  assert.equal(formatNodeLabel(ja, 'core.return', 'Return'), '早期リターン (Return)');
+  assert.notEqual(tw['tpl.button'], cn['tpl.button']);
+  assert.notEqual(tw['ext.reloadPacks'], cn['ext.reloadPacks']);
+  assert.notEqual(tw['subwf.callStack'], cn['subwf.callStack']);
 });
