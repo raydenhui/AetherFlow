@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AetherFlow.Core.Model;
 
 namespace AetherFlow.Core.Runtime;
@@ -31,7 +32,11 @@ public sealed record ExecutionFrameSnapshot(
     string WorkflowId,
     string WorkflowName,
     string? ActiveNodeId,
-    int Depth);
+    int Depth,
+    string? CallingNodeId = null,
+    string? LastEdgeId = null,
+    IReadOnlyDictionary<string, WorkflowValue>? Variables = null,
+    IReadOnlyDictionary<string, NodePinSnapshot>? NodePins = null);
 
 public sealed record RunSummary(
     string RunId,
@@ -78,7 +83,16 @@ public sealed record RunSnapshot(
     DateTimeOffset? FinishedAtUtc = null,
     double ElapsedMs = 0,
     string? ActiveNodeLabel = null,
-    bool IsDryRun = false);
+    bool IsDryRun = false)
+{
+    [JsonIgnore]
+    public ExecutionFrameSnapshot? ActiveFrame
+        => CallStack is { Count: > 0 } ? CallStack[^1] : null;
+
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, WorkflowValue> ActiveVariables
+        => ActiveFrame?.Variables ?? Variables;
+}
 
 public sealed record ExpressionEvalResult(
     bool Ok,

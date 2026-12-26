@@ -160,7 +160,7 @@ public sealed class SubWorkflowTests
 
         var resolver = new InMemoryWorkflowResolver(root, mid, leaf);
         using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), new FakeGameGateway(), workflowResolver: resolver);
-        runner.SetBreakpoints(["l_work"]);
+        runner.SetBreakpoints(["wf-leaf:l_work"]);
 
         IReadOnlyList<ExecutionFrameSnapshot>? observedStack = null;
         var pausedAtLeaf = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
