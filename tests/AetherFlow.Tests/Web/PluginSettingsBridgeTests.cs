@@ -40,6 +40,22 @@ public sealed class PluginSettingsBridgeTests : IDisposable
     }
 
     [Theory]
+    [InlineData("auto", "auto")]
+    [InlineData("en", "en")]
+    [InlineData("zh-TW", "zh-TW")]
+    [InlineData("zh_Hant", "zh-TW")]
+    [InlineData("zh-CN", "zh-CN")]
+    [InlineData("zh_Hans", "zh-CN")]
+    [InlineData("ja", "ja")]
+    [InlineData("ja-JP", "ja")]
+    [InlineData("invalid", "auto")]
+    public void Normalize_EnforcesValidLanguageSettings(string rawLanguage, string expected)
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot { Language = rawLanguage });
+        Assert.Equal(expected, snap.Language);
+    }
+
+    [Theory]
     [InlineData("bezier", "bezier")]
     [InlineData("STEP", "step")]
     [InlineData("straight", "straight")]

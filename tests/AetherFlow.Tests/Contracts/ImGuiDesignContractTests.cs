@@ -255,7 +255,10 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ImGuiWindowFlags.AlwaysAutoResize", src, StringComparison.Ordinal);
         Assert.Contains("UiTheme.DrawStatusDot(", src, StringComparison.Ordinal);
         Assert.Contains("UiTheme.DrawDangerButton(", src, StringComparison.Ordinal);
-        Assert.Contains("Full HUD###miniFullHud", src, StringComparison.Ordinal);
+        Assert.Contains("###miniFullHud", src, StringComparison.Ordinal);
+        Assert.Contains("hud.fullHud", src, StringComparison.Ordinal);
+        Assert.Equal("Full HUD", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "hud.fullHud"));
+        Assert.Contains("using (_cjkFont.Push())", src, StringComparison.Ordinal);
 
         Assert.DoesNotContain("_repository.", src, StringComparison.Ordinal);
         Assert.DoesNotContain("_config.Save(", src, StringComparison.Ordinal);
@@ -296,6 +299,7 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("CaptureInventoryItemsAsync", src, StringComparison.Ordinal);
         Assert.Contains("CaptureOpenMenuAsync", src, StringComparison.Ordinal);
         Assert.Contains("CaptureOpenLevesAsync", src, StringComparison.Ordinal);
+        Assert.Contains("UpsertLocalePattern(", src, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -303,6 +307,7 @@ public sealed class ImGuiDesignContractTests
     {
         var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
         var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
 
         Assert.Contains("WorkflowGraphEditor.SetNodeDisabled", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("Disable (Bypass)", workflowsSrc, StringComparison.Ordinal);
@@ -310,8 +315,13 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("Dry Run From Here###inspDryRunFromHere", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("[MUTED]", workflowsSrc, StringComparison.Ordinal);
 
-        Assert.Contains("Dry Run###runnerDryRun", panelsSrc, StringComparison.Ordinal);
-        Assert.Contains("DRY RUN", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("###runnerDryRun", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("run.dryRun", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("run.dryRunBadge", hudSrc, StringComparison.Ordinal);
+        Assert.Equal("Dry Run", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "run.dryRun"));
+        Assert.Equal("DRY RUN", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "run.dryRunBadge"));
+        Assert.Contains("settingsLangCard", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("settings.cjkFontNote", panelsSrc, StringComparison.Ordinal);
     }
 
     [Fact]
