@@ -520,6 +520,7 @@ public sealed class LocalWebBridge : IDisposable
                 "workflow.validate" => ValidateWorkflow(req.Params),
                 "workflow.getContract" => GetWorkflowContract(req.Params),
                 "workflow.references" => GetWorkflowReferences(req.Params),
+                "workflow.extractSubWorkflow" => ExtractSubWorkflow(req.Params),
                 "workflow.listBackups" => ListWorkflowBackups(req.Params),
                 "workflow.restoreBackup" => RestoreWorkflowBackup(req.Params),
                 "run.start" => StartWorkflow(req.Params),
@@ -665,6 +666,98 @@ public sealed class LocalWebBridge : IDisposable
         var all = _repository.ListAll();
         var index = WorkflowDependencyIndex.Build(all);
         return index.GetReport(id);
+    }
+
+    private object ExtractSubWorkflow(JsonElement? p)
+    {
+        if (p is not { ValueKind: JsonValueKind.Object } obj)
+            throw new ArgumentException("Missing workflow.extractSubWorkflow parameters.");
+
+        WorkflowGraph? wf = null;
+        if (obj.TryGetProperty("workflow", out var wfEl) && wfEl.ValueKind == JsonValueKind.Object)
+            wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
+        else
+            wf = _repository.Get(GetRequiredString(p, "id"));
+
+        if (wf is null)
+            throw new InvalidOperationException("Parent workflow not found.");
+
+        var nodeIds = new List<string>();
+        if (obj.TryGetProperty("nodeIds", out var idsEl) && idsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in idsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    nodeIds.Add(item.GetString()!.Trim());
+            }
+        }
+
+        var preview = GetOptionalBool(p, "preview") ?? false;
+        var existingIds = _repository.ListAll()
+            .Select(static w => w.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var requestedName = GetOptionalString(p, "newName")?.Trim();
+        var requestedId = GetOptionalString(p, "newId")?.Trim();
+
+        if (preview)
+        {
+            var effectiveName = string.IsNullOrEmpty(requestedName) ? $"{wf.Name} (Sub)" : requestedName;
+            var suggestedId = !string.IsNullOrEmpty(requestedId)
+                ? requestedId
+                : WorkflowGraphEditor.SlugifyId($"{wf.Id}-sub", existingIds);
+
+            var previewRes = WorkflowGraphEditor.ExtractToSubWorkflow(
+                wf,
+                nodeIds,
+                suggestedId,
+                effectiveName,
+                _registry,
+                existingIds,
+                _repository);
+
+            return new
+            {
+                ok = previewRes.Success,
+                error = previewRes.Error,
+                suggestedId,
+                childWorkflow = previewRes.ChildWorkflow,
+                parentWorkflow = previewRes.ParentWorkflow,
+                createdCallNodeId = previewRes.CreatedCallNodeId,
+                inferredInputs = previewRes.InferredInputs ?? [],
+                inferredOutputs = previewRes.InferredOutputs ?? [],
+                inferredInOuts = previewRes.InferredInOuts ?? []
+            };
+        }
+
+        var newId = GetRequiredString(p, "newId");
+        var newName = GetRequiredString(p, "newName");
+
+        var result = WorkflowGraphEditor.ExtractToSubWorkflow(
+            wf,
+            nodeIds,
+            newId,
+            newName,
+            _registry,
+            existingIds,
+            _repository);
+
+        if (!result.Success || result.ChildWorkflow is null || result.ParentWorkflow is null)
+            throw new InvalidOperationException(result.Error ?? "Failed to extract selection into a sub-workflow.");
+
+        // Undo & Save Contract: atomically create ONLY the new child workflow on disk.
+        // The parent workflow is returned in memory so the editor applies it as 1 undoable step.
+        var savedChild = _repository.CreateNew(result.ChildWorkflow);
+
+        return new
+        {
+            childWorkflow = savedChild,
+            parentWorkflow = result.ParentWorkflow,
+            createdCallNodeId = result.CreatedCallNodeId,
+            inferredInputs = result.InferredInputs ?? [],
+            inferredOutputs = result.InferredOutputs ?? [],
+            inferredInOuts = result.InferredInOuts ?? []
+        };
     }
 
     private object ImportWorkflow(JsonElement? p)

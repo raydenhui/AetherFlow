@@ -836,6 +836,28 @@ public static partial class WorkflowGraphEditor
         return new WorkflowTransferResult(true, Workflow: parsed, Json: WorkflowJson.Serialize(parsed));
     }
 
+    /// <summary>
+    /// Extracts a selected subgraph from <paramref name="parent"/> into a new reusable child workflow
+    /// with inferred typed input/output/inout contracts and replaces the selection with a single wired
+    /// <c>core.subWorkflow</c> node without mutating the original graph.
+    /// </summary>
+    public static SubWorkflowExtractionResult ExtractToSubWorkflow(
+        WorkflowGraph parent,
+        IEnumerable<string> selectedNodeIds,
+        string newId,
+        string newName,
+        INodeRegistry? registry = null,
+        IEnumerable<string>? existingWorkflowIds = null,
+        IWorkflowResolver? resolver = null)
+        => WorkflowSubWorkflowExtractor.Extract(
+            parent,
+            selectedNodeIds,
+            newId,
+            newName,
+            registry,
+            existingWorkflowIds,
+            resolver);
+
     public static IReadOnlyList<WorkflowGraph> FilterWorkflows(
         IEnumerable<WorkflowGraph> workflows,
         INodeRegistry registry,
