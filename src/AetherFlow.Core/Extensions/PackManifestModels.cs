@@ -144,15 +144,18 @@ public static partial class PackManifestValidator
         if (!string.IsNullOrWhiteSpace(manifest.AccentColor) && !HexColorRegex().IsMatch(manifest.AccentColor.Trim()))
             errors.Add($"Pack accentColor '{manifest.AccentColor}' must be a 6-digit hex color like '#06b6d4'.");
 
-        if (manifest.Nodes.Count == 0 && manifest.StateProviders.Count == 0)
+        var nodes = manifest.Nodes ?? [];
+        var stateProviders = manifest.StateProviders ?? [];
+
+        if (nodes.Count == 0 && stateProviders.Count == 0)
             errors.Add("Pack must declare at least one node or stateProvider.");
 
-        if (manifest.Nodes.Count > PackManifest.MaxNodesPerPack)
-            errors.Add($"Pack declares {manifest.Nodes.Count} nodes (maximum is {PackManifest.MaxNodesPerPack}).");
+        if (nodes.Count > PackManifest.MaxNodesPerPack)
+            errors.Add($"Pack declares {nodes.Count} nodes (maximum is {PackManifest.MaxNodesPerPack}).");
 
         var expectedPrefix = $"pack.{packId}.";
         var seenNodeTypes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in manifest.Nodes)
+        foreach (var node in nodes)
         {
             if (node is null)
             {
@@ -189,8 +192,9 @@ public static partial class PackManifestValidator
             ValidatePorts(node.ExecInputs, $"node '{typeId}' execInputs", errors);
             ValidatePorts(node.ExecOutputs, $"node '{typeId}' execOutputs", errors);
 
+            var parameters = node.Parameters ?? [];
             var seenParams = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var p in node.Parameters)
+            foreach (var p in parameters)
             {
                 if (p is null)
                 {
@@ -213,7 +217,7 @@ public static partial class PackManifestValidator
                 }
             }
 
-            foreach (var p in node.Parameters)
+            foreach (var p in parameters)
             {
                 if (p?.VisibleWhen is null)
                     continue;
@@ -246,10 +250,11 @@ public static partial class PackManifestValidator
             if (!SupportedClrTypes.Contains(node.Ipc.ReturnType ?? string.Empty))
                 errors.Add($"Pack node '{typeId}' has unsupported ipc.returnType '{node.Ipc.ReturnType}'.");
 
-            if (node.Ipc.Args.Count > 8)
-                errors.Add($"Pack node '{typeId}' has {node.Ipc.Args.Count} IPC arguments (maximum is 8).");
+            var ipcArgs = node.Ipc.Args ?? [];
+            if (ipcArgs.Count > 8)
+                errors.Add($"Pack node '{typeId}' has {ipcArgs.Count} IPC arguments (maximum is 8).");
 
-            ValidateArgs(node.Ipc.Args, $"node '{typeId}' ipc.args", errors);
+            ValidateArgs(ipcArgs, $"node '{typeId}' ipc.args", errors);
 
             if (string.Equals(mode, "startAndPoll", StringComparison.OrdinalIgnoreCase))
             {
@@ -266,15 +271,16 @@ public static partial class PackManifestValidator
                     {
                         errors.Add($"Pack node '{typeId}' ipc.poll has invalid returnType '{node.Ipc.Poll.ReturnType}'.");
                     }
-                    if (node.Ipc.Poll.Args.Count > 8)
-                        errors.Add($"Pack node '{typeId}' ipc.poll has {node.Ipc.Poll.Args.Count} IPC arguments (maximum is 8).");
-                    ValidateArgs(node.Ipc.Poll.Args, $"node '{typeId}' ipc.poll.args", errors);
+                    var pollArgs = node.Ipc.Poll.Args ?? [];
+                    if (pollArgs.Count > 8)
+                        errors.Add($"Pack node '{typeId}' ipc.poll has {pollArgs.Count} IPC arguments (maximum is 8).");
+                    ValidateArgs(pollArgs, $"node '{typeId}' ipc.poll.args", errors);
                 }
             }
         }
 
         var seenNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sp in manifest.StateProviders)
+        foreach (var sp in stateProviders)
         {
             if (sp is null)
             {
@@ -288,13 +294,14 @@ public static partial class PackManifestValidator
             else if (!seenNamespaces.Add(ns))
                 errors.Add($"Duplicate stateProvider namespace '{ns}' in pack '{packId}'.");
 
-            if (sp.Fields.Count == 0)
+            var fields = sp.Fields ?? [];
+            if (fields.Count == 0)
                 errors.Add($"State provider '{ns}' must define at least one field.");
-            else if (sp.Fields.Count > ExternalStateStore.MaxFieldsPerNamespace)
-                errors.Add($"State provider '{ns}' defines {sp.Fields.Count} fields (max {ExternalStateStore.MaxFieldsPerNamespace}).");
+            else if (fields.Count > ExternalStateStore.MaxFieldsPerNamespace)
+                errors.Add($"State provider '{ns}' defines {fields.Count} fields (max {ExternalStateStore.MaxFieldsPerNamespace}).");
 
             var seenFieldKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var f in sp.Fields)
+            foreach (var f in fields)
             {
                 if (f is null)
                 {
@@ -321,8 +328,11 @@ public static partial class PackManifestValidator
         return errors;
     }
 
-    private static void ValidatePorts(List<PackPortManifest> ports, string scope, List<string> errors)
+    private static void ValidatePorts(List<PackPortManifest>? ports, string scope, List<string> errors)
     {
+        if (ports is null || ports.Count == 0)
+            return;
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < ports.Count; i++)
         {

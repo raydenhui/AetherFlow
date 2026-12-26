@@ -182,6 +182,59 @@ public sealed class PackManifestAndHandlerTests
     }
 
     [Fact]
+    public void PackManifestValidator_HandlesHostileJsonWithExplicitNullCollectionsWithoutThrowing()
+    {
+        const string hostileAllNull = """
+            {
+              "packSchemaVersion": 1,
+              "packId": "hostile",
+              "name": "Hostile",
+              "nodes": null,
+              "stateProviders": null
+            }
+            """;
+        var parsedAllNull = WorkflowJson.Deserialize<PackManifest>(hostileAllNull)!;
+        var allNullErrors = PackManifestValidator.Validate(parsedAllNull);
+        Assert.Contains(allNullErrors, e => e.Contains("at least one node or stateProvider", StringComparison.Ordinal));
+
+        const string hostileNestedNulls = """
+            {
+              "packSchemaVersion": 1,
+              "packId": "hostile2",
+              "name": "Hostile Nested",
+              "nodes": [
+                {
+                  "typeId": "pack.hostile2.op",
+                  "displayName": "Op",
+                  "execInputs": null,
+                  "execOutputs": null,
+                  "parameters": null,
+                  "ipc": {
+                    "mode": "startAndPoll",
+                    "gate": "H.Run",
+                    "args": null,
+                    "returnType": "bool",
+                    "poll": { "gate": "H.Poll", "args": null, "returnType": "bool", "untilEquals": false }
+                  }
+                }
+              ],
+              "stateProviders": [
+                { "namespace": "hostile2", "label": "Hostile2", "fields": null }
+              ]
+            }
+            """;
+        var parsedNested = WorkflowJson.Deserialize<PackManifest>(hostileNestedNulls)!;
+        var nestedErrors = PackManifestValidator.Validate(parsedNested);
+        Assert.Contains(nestedErrors, e => e.Contains("must define at least one field", StringComparison.Ordinal));
+
+        // BuildDefinition must also handle null port/parameter lists without throwing.
+        var def = DeclarativePackNodeHandler.BuildDefinition(parsedNested, parsedNested.Nodes[0]);
+        Assert.NotEmpty(def.ExecInputs);
+        Assert.NotEmpty(def.ExecOutputs);
+        Assert.Empty(def.Parameters);
+    }
+
+    [Fact]
     public void CoerceClrWireTypes_SeededPropertyTest_CoversAllTenWireTypesAndClampsBounds()
     {
         var rng = new Random(28001);

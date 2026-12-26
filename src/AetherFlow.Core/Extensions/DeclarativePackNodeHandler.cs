@@ -198,11 +198,11 @@ public sealed class DeclarativePackNodeHandler : INodeHandler
     };
 
     private static async Task<IReadOnlyList<IpcTypedArg>> ResolveArgsAsync(
-        List<PackIpcArgManifest> argSpecs,
+        List<PackIpcArgManifest>? argSpecs,
         NodeExecutionContext ctx,
         CancellationToken ct)
     {
-        if (argSpecs.Count == 0)
+        if (argSpecs is null || argSpecs.Count == 0)
             return [];
 
         var result = new IpcTypedArg[argSpecs.Count];
@@ -264,18 +264,21 @@ public sealed class DeclarativePackNodeHandler : INodeHandler
 
     public static NodeDefinition BuildDefinition(PackManifest pack, PackNodeManifest node)
     {
-        var inputs = node.ExecInputs.Count > 0
-            ? node.ExecInputs.Select(static p => new PortDefinition(p.Id.Trim(), string.IsNullOrWhiteSpace(p.Label) ? p.Id.Trim() : p.Label.Trim())).ToArray()
+        var rawInputs = node.ExecInputs ?? [];
+        var inputs = rawInputs.Count > 0
+            ? rawInputs.Select(static p => new PortDefinition(p.Id.Trim(), string.IsNullOrWhiteSpace(p.Label) ? p.Id.Trim() : p.Label.Trim())).ToArray()
             : [new PortDefinition("exec.in", "In")];
 
-        var outputs = node.ExecOutputs.Count > 0
-            ? node.ExecOutputs.Select(static p => new PortDefinition(p.Id.Trim(), string.IsNullOrWhiteSpace(p.Label) ? p.Id.Trim() : p.Label.Trim())).ToArray()
+        var rawOutputs = node.ExecOutputs ?? [];
+        var outputs = rawOutputs.Count > 0
+            ? rawOutputs.Select(static p => new PortDefinition(p.Id.Trim(), string.IsNullOrWhiteSpace(p.Label) ? p.Id.Trim() : p.Label.Trim())).ToArray()
             : [new PortDefinition("exec.out", "Out"), new PortDefinition("exec.error", "OnError")];
 
-        var parameters = new ParameterDefinition[node.Parameters.Count];
-        for (var i = 0; i < node.Parameters.Count; i++)
+        var rawParams = node.Parameters ?? [];
+        var parameters = new ParameterDefinition[rawParams.Count];
+        for (var i = 0; i < rawParams.Count; i++)
         {
-            var p = node.Parameters[i];
+            var p = rawParams[i];
             PackManifestValidator.TryParseFieldType(p.FieldType, out var fieldType);
             IReadOnlyList<ParameterOption>? options = p.Options is { Count: > 0 }
                 ? p.Options.Select(static opt => new ParameterOption(opt, opt)).ToArray()

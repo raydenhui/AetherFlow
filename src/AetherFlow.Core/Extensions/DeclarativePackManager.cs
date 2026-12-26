@@ -135,11 +135,18 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
                 var fileName = Path.GetFileName(filePath);
                 try
                 {
+                    var fileLen = new FileInfo(filePath).Length;
+                    if (fileLen > 1024 * 1024)
+                    {
+                        RecordFaulted(fileName, fileName, $"Pack file exceeds 1 MiB limit ({fileLen} bytes).", nextRecords, sourceFile: fileName);
+                        continue;
+                    }
+
                     var json = File.ReadAllText(filePath);
                     var manifest = WorkflowJson.Deserialize<PackManifest>(json);
                     if (manifest is null)
                     {
-                        RecordFaulted(fileName, fileName, "Empty or null JSON pack manifest.", nextRecords);
+                        RecordFaulted(fileName, fileName, "Empty or null JSON pack manifest.", nextRecords, sourceFile: fileName);
                         continue;
                     }
 
@@ -159,15 +166,19 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
                         continue;
                     }
 
+                    var manifestNodes = manifest.Nodes ?? [];
+                    var manifestStateProviders = manifest.StateProviders ?? [];
+
                     // Register state providers first; rollback on namespace collision.
                     var registeredForPackNs = new List<string>();
                     var pollSpecsForPack = new List<PackStatePollSpec>();
                     string? stateCollisionError = null;
                     var totalStateFields = 0;
 
-                    foreach (var sp in manifest.StateProviders)
+                    foreach (var sp in manifestStateProviders)
                     {
-                        var fieldDescriptors = sp.Fields.Select(static f => new ExternalStateFieldDescriptor(
+                        var spFields = sp.Fields ?? [];
+                        var fieldDescriptors = spFields.Select(static f => new ExternalStateFieldDescriptor(
                             Key: f.Key.Trim(),
                             Label: string.IsNullOrWhiteSpace(f.Label) ? f.Key.Trim() : f.Label.Trim(),
                             ReturnType: f.ReturnType.Trim(),
@@ -195,7 +206,7 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
                             NamespaceId: nsManifest.NamespaceId,
                             RequiredPlugin: manifest.RequiredPlugin,
                             PollIntervalMs: nsManifest.PollIntervalMs,
-                            Fields: sp.Fields.ToArray()));
+                            Fields: spFields.ToArray()));
                     }
 
                     if (stateCollisionError is not null)
@@ -210,10 +221,10 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
                     var providerId = $"pack.{packId}";
                     try
                     {
-                        if (manifest.Nodes.Count > 0)
+                        if (manifestNodes.Count > 0)
                         {
-                            var handlers = new List<INodeHandler>(manifest.Nodes.Count);
-                            foreach (var nodeSpec in manifest.Nodes)
+                            var handlers = new List<INodeHandler>(manifestNodes.Count);
+                            foreach (var nodeSpec in manifestNodes)
                                 handlers.Add(new DeclarativePackNodeHandler(manifest, nodeSpec, _ipc));
 
                             _registry.RegisterProvider(new PackNodeProvider(providerId, handlers));
@@ -236,7 +247,7 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
                         Name: manifest.Name.Trim(),
                         Version: string.IsNullOrWhiteSpace(manifest.Version) ? "1.0.0" : manifest.Version.Trim(),
                         RequiredPlugin: string.IsNullOrWhiteSpace(manifest.RequiredPlugin) ? null : manifest.RequiredPlugin.Trim(),
-                        NodeCount: manifest.Nodes.Count,
+                        NodeCount: manifestNodes.Count,
                         StateFieldCount: totalStateFields,
                         StateNamespaces: registeredForPackNs,
                         SourceFile: fileName,
