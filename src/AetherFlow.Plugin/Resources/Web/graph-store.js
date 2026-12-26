@@ -4369,3 +4369,73 @@ export class GraphStore {
     return true;
   }
 }
+
+/**
+ * Pure normalizer for `extensions.list`, `extensions.reloadPacks`, and `extensions.changed` payloads.
+ */
+export function normalizeExtensionListPayload(raw) {
+  const packsDirectory = raw && typeof raw.packsDirectory === 'string' ? raw.packsDirectory : '';
+  const items = Array.isArray(raw && raw.extensions)
+    ? raw.extensions
+    : (Array.isArray(raw) ? raw : []);
+
+  const extensions = items
+    .filter((ext) => ext && typeof ext === 'object')
+    .map((ext) => {
+      const statusRaw = String(ext.status || 'Faulted').trim();
+      const status = statusRaw === 'Active' || statusRaw === 'PluginMissing' || statusRaw === 'Faulted'
+        ? statusRaw
+        : 'Faulted';
+      const tierRaw = String(ext.tier || 'tier1-pack').trim();
+      const namespaces = Array.isArray(ext.stateNamespaces)
+        ? ext.stateNamespaces.filter((n) => typeof n === 'string' && n.trim() !== '').map((n) => n.trim())
+        : [];
+      return {
+        id: String(ext.id || ext.sourceFile || 'unknown').trim(),
+        name: String(ext.name || ext.id || 'Unnamed Pack').trim(),
+        version: String(ext.version || '1.0.0').trim(),
+        tier: tierRaw,
+        tierLabel: tierRaw === 'tier3-addon' ? 'Tier 3 Addon' : 'Tier 1 Pack',
+        status,
+        requiredPlugin: ext.requiredPlugin ? String(ext.requiredPlugin).trim() : null,
+        nodeCount: Math.max(0, Number.isFinite(Number(ext.nodeCount)) ? Math.trunc(Number(ext.nodeCount)) : 0),
+        stateFieldCount: Math.max(0, Number.isFinite(Number(ext.stateFieldCount)) ? Math.trunc(Number(ext.stateFieldCount)) : 0),
+        stateNamespaces: namespaces,
+        sourceFile: ext.sourceFile ? String(ext.sourceFile).trim() : null,
+        error: ext.error ? String(ext.error).trim() : null
+      };
+    });
+
+  return { packsDirectory, extensions };
+}
+
+/**
+ * Aggregate counts across normalized extension entries for the Settings -> Extensions & Packs summary strip.
+ */
+export function summarizeExtensions(extensions) {
+  const list = Array.isArray(extensions) ? extensions : [];
+  let active = 0;
+  let pluginMissing = 0;
+  let faulted = 0;
+  let totalNodes = 0;
+  let totalStateFields = 0;
+
+  for (const ext of list) {
+    if (!ext) continue;
+    if (ext.status === 'Active') active++;
+    else if (ext.status === 'PluginMissing') pluginMissing++;
+    else faulted++;
+    totalNodes += Math.max(0, Number(ext.nodeCount) || 0);
+    totalStateFields += Math.max(0, Number(ext.stateFieldCount) || 0);
+  }
+
+  return {
+    total: list.length,
+    active,
+    pluginMissing,
+    faulted,
+    totalNodes,
+    totalStateFields
+  };
+}
+

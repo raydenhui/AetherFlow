@@ -48,6 +48,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly IUiBuilder _uiBuilder;
     private readonly Action _toggleMiniHud;
     private readonly Func<bool> _isMiniHudOpen;
+    private readonly AetherFlow.Core.Extensions.IExtensionHost? _extensionHost;
     private readonly FileDialogManager _fileDialog = new();
 
     private readonly ConcurrentQueue<Action> _uiThreadCallbacks = new();
@@ -98,7 +99,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         ITriggerEngine triggerEngine,
         IUiBuilder uiBuilder,
         Action toggleMiniHud,
-        Func<bool> isMiniHudOpen)
+        Func<bool> isMiniHudOpen,
+        AetherFlow.Core.Extensions.IExtensionHost? extensionHost = null)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
         _config = config;
@@ -114,6 +116,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _uiBuilder = uiBuilder;
         _toggleMiniHud = toggleMiniHud;
         _isMiniHudOpen = isMiniHudOpen;
+        _extensionHost = extensionHost;
 
         Size = new Vector2(960f, 680f);
         SizeCondition = ImGuiCond.FirstUseEver;

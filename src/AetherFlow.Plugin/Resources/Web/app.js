@@ -36,12 +36,14 @@ import {
   isShareCode,
   mergeValidationIssues,
   minimapPointToPan,
+  normalizeExtensionListPayload,
   normalizeItemId,
   normalizeSettings,
   normalizeTrigger,
   parseConfigValue,
   resolveCompletionPresetExpression,
   slugifyWorkflowId,
+  summarizeExtensions,
   togglePinnedItemId,
   validateTriggerHotkey
 } from './graph-store.js';
@@ -133,6 +135,9 @@ const state = {
   settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
   settingsDraft: null,
   settingsTab: 'safety',
+  extensions: [],
+  extensionsPacksDirectory: '',
+  extensionsReloading: false,
 
   run: null,
   triggersStatus: null,
@@ -718,6 +723,51 @@ function applyExpressionCatalog(symbols) {
   }
 }
 
+function applyExtensionsPayload(payload) {
+  const normalized = normalizeExtensionListPayload(payload);
+  if (normalized.packsDirectory) state.extensionsPacksDirectory = normalized.packsDirectory;
+  state.extensions = normalized.extensions;
+  if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
+    renderSettingsModal();
+  }
+}
+
+async function refreshExtensions() {
+  if (!state.connected) return;
+  try {
+    const res = await rpc('extensions.list');
+    applyExtensionsPayload(res);
+  } catch {
+    // Keep cached extension list if offline
+  }
+}
+
+async function reloadExtensionPacks() {
+  if (!state.connected) {
+    showToast('Connect to the FFXIV plugin to reload declarative packs.');
+    return;
+  }
+  if (state.extensionsReloading) return;
+  state.extensionsReloading = true;
+  if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
+    renderSettingsModal();
+  }
+  try {
+    const res = await rpc('extensions.reloadPacks');
+    applyExtensionsPayload(res);
+    const summary = summarizeExtensions(state.extensions);
+    const faultNote = summary.faulted > 0 ? ` (${summary.faulted} faulted)` : '';
+    showToast(`Reloaded ${summary.total} extension pack(s)${faultNote}.`);
+  } catch (err) {
+    showToast(`Pack reload failed: ${err.message}`);
+  } finally {
+    state.extensionsReloading = false;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
+      renderSettingsModal();
+    }
+  }
+}
+
 function connect() {
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer);
@@ -732,18 +782,20 @@ function connect() {
     state.reconnectDelayMs = BACKOFF_MIN_MS;
     setBridgeStatus('online');
     try {
-      const [schemas, exprCatalog, settings, logs, history, trigStatus] = await Promise.all([
+      const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload] = await Promise.all([
         rpc('registry.getNodeSchemas'),
         rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
         rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
         rpc('run.logs').catch(() => []),
         rpc('run.history').catch(() => []),
-        rpc('triggers.status').catch(() => null)
+        rpc('triggers.status').catch(() => null),
+        rpc('extensions.list').catch(() => null)
       ]);
       applyNodeSchemas(schemas);
       applyExpressionCatalog(exprCatalog);
       applyServerSettings(settings);
       applyTriggersStatus(trigStatus);
+      if (extPayload) applyExtensionsPayload(extPayload);
 
       state.logs = [];
       if (Array.isArray(logs)) {
@@ -831,6 +883,8 @@ function connect() {
       applyTriggersStatus(msg.payload);
     } else if (msg.event === 'triggers.fired') {
       handleRemoteTriggerFired(msg.payload);
+    } else if (msg.event === 'extensions.changed') {
+      applyExtensionsPayload(msg.payload);
     } else if (msg.event === 'settings.changed') {
       applyServerSettings(msg.payload);
       state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
@@ -6454,12 +6508,12 @@ function insertIntoActiveInput(rawExpr) {
 
 async function openSettingsModal(tab = null) {
   if (state.connected) {
-    try {
-      const live = await rpc('settings.get');
-      applyServerSettings(live);
-    } catch {
-      // Keep cached settings if offline
-    }
+    const [liveSettings, extPayload] = await Promise.all([
+      rpc('settings.get').catch(() => null),
+      rpc('extensions.list').catch(() => null)
+    ]);
+    if (liveSettings) applyServerSettings(liveSettings);
+    if (extPayload) applyExtensionsPayload(extPayload);
   }
   state.settingsDraft = { ...state.settings };
   if (tab) state.settingsTab = tab;
@@ -6616,6 +6670,75 @@ function renderSettingsModal() {
     c.querySelector('#set-snap').addEventListener('change', (e) => { d.snapToGrid = e.target.checked; });
     c.querySelector('#set-autofit').addEventListener('change', (e) => { d.autoFitOnOpen = e.target.checked; });
     c.querySelector('#set-minimap').addEventListener('change', (e) => { d.showMinimap = e.target.checked; });
+  } else if (state.settingsTab === 'extensions') {
+    const extList = Array.isArray(state.extensions) ? state.extensions : [];
+    const summary = summarizeExtensions(extList);
+    const packsDir = state.extensionsPacksDirectory || '<PluginConfigDir>/packs';
+    const reloadLabel = state.extensionsReloading ? 'Reloading…' : 'Reload Packs';
+
+    const cardsHtml = extList.length === 0
+      ? `<div class="empty-note">No <code>*.pack.json</code> packs loaded yet. Copy a sample pack (such as <code>vnavmesh.pack.json</code> or <code>lifestream.pack.json</code>) into your packs folder and click <strong>Reload Packs</strong>.</div>`
+      : extList.map((ext) => {
+          const statusClass = ext.status === 'Active'
+            ? 'is-active'
+            : (ext.status === 'PluginMissing' ? 'is-missing' : 'is-faulted');
+          const nsChips = ext.stateNamespaces.length > 0
+            ? ext.stateNamespaces.map((ns) => `<span class="ext-ns-chip">ext.${escapeHtml(ns)}.*</span>`).join('')
+            : '';
+          const reqNote = ext.requiredPlugin
+            ? `<span>Plugin: <code class="mono">${escapeHtml(ext.requiredPlugin)}</code></span>`
+            : '<span>Plugin: <code class="mono">none</code></span>';
+          const fileNote = ext.sourceFile
+            ? `<span>File: <code class="mono">${escapeHtml(ext.sourceFile)}</code></span>`
+            : '';
+          const errBlock = ext.error
+            ? `<div class="ext-error-box">${escapeHtml(ext.error)}</div>`
+            : '';
+          return `
+            <div class="ext-card">
+              <div class="ext-card-head">
+                <div class="ext-card-title">
+                  <span class="ext-card-name">${escapeHtml(ext.name)}</span>
+                  <span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(ext.id)} v${escapeHtml(ext.version)}</span>
+                  <span class="ext-tier-badge">${escapeHtml(ext.tierLabel)}</span>
+                </div>
+                <span class="ext-status-pill ${statusClass}">${escapeHtml(ext.status)}</span>
+              </div>
+              <div class="ext-meta-row">
+                <span><strong>${ext.nodeCount}</strong> node(s)</span>
+                <span><strong>${ext.stateFieldCount}</strong> state field(s)</span>
+                ${reqNote}
+                ${fileNote}
+                ${nsChips}
+              </div>
+              ${errBlock}
+            </div>
+          `;
+        }).join('');
+
+    c.innerHTML = `
+      <div class="section-label">Declarative JSON / IPC Packs (Tier 1)</div>
+      <div class="field-group">
+        <div class="field-label-row">
+          <label class="field-label">Packs Folder</label>
+          <div class="ext-toolbar">
+            <button id="btn-copy-packsdir" type="button" class="btn btn-xs">Copy Path</button>
+            <button id="btn-reload-packs" type="button" class="btn btn-primary btn-xs" ${state.extensionsReloading || !state.connected ? 'disabled' : ''}>${reloadLabel}</button>
+          </div>
+        </div>
+        <input class="input mono" readonly value="${escapeHtml(packsDir)}" />
+        <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>Reload Packs</strong> to register <code>pack.&lt;id&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state without restarting FFXIV.</div>
+      </div>
+      <div class="ext-summary-strip">
+        <div class="ext-stat-pill"><span class="ext-stat-val">${summary.total}</span><span class="ext-stat-lbl">Loaded</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--success);">${summary.active}</span><span class="ext-stat-lbl">Active</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--warning-text);">${summary.pluginMissing}</span><span class="ext-stat-lbl">Plugin Missing</span></div>
+        <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--danger-text);">${summary.faulted}</span><span class="ext-stat-lbl">Faulted</span></div>
+      </div>
+      <div class="ext-list">${cardsHtml}</div>
+    `;
+    c.querySelector('#btn-copy-packsdir').addEventListener('click', () => copyText(state.extensionsPacksDirectory || ''));
+    c.querySelector('#btn-reload-packs').addEventListener('click', () => reloadExtensionPacks());
   } else {
     const presetValues = [50, 100, 250, 500, 1000];
     const presetChipsHtml = presetValues
@@ -8516,7 +8639,11 @@ els.btnTheme.addEventListener('click', toggleThemeAndSync);
 els.btnThemeDash.addEventListener('click', toggleThemeAndSync);
 els.btnSettings.addEventListener('click', () => openSettingsModal());
 document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => { state.settingsTab = btn.dataset.settingsTab; renderSettingsModal(); });
+  btn.addEventListener('click', () => {
+    state.settingsTab = btn.dataset.settingsTab;
+    renderSettingsModal();
+    if (state.settingsTab === 'extensions') refreshExtensions();
+  });
 });
 const closeSettingsModal = () => els.settingsBackdrop.classList.add('hidden');
 els.btnSettingsClose.addEventListener('click', closeSettingsModal);
