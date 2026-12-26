@@ -1,0 +1,256 @@
+using AetherFlow.Core.Model;
+using AetherFlow.Core.Storage;
+
+namespace AetherFlow.Plugin.UI;
+
+public sealed partial class RunnerHudWindow
+{
+    private const string TemplatesPopupId = "###afTemplatesPopup";
+
+    private bool _openTemplatesPopup;
+    private string _templateSearch = string.Empty;
+    private string _templateCategoryFilter = "All";
+    private IReadOnlyList<WorkflowTemplateSummary>? _cachedTemplateSummaries;
+
+    private string _importTargetId = string.Empty;
+    private WorkflowImportPreflight? _importPreflight;
+    private string? _importPreflightError;
+
+    private void DrawTemplatesPopup()
+    {
+        if (_openTemplatesPopup)
+        {
+            _openTemplatesPopup = false;
+            _templateSearch = string.Empty;
+            _templateCategoryFilter = "All";
+            _cachedTemplateSummaries ??= WorkflowTemplates.GetSummaries();
+            ImGui.OpenPopup(TemplatesPopupId);
+        }
+
+        if (!ImGui.BeginPopup(TemplatesPopupId))
+            return;
+
+        ImGui.TextColored(UiTheme.SectionColor, "Starter Templates Gallery");
+        ImGui.TextDisabled("Validator-verified blueprints with canonical expressions and safe FFXIV settle defaults.");
+        ImGui.Spacing();
+
+        var summaries = _cachedTemplateSummaries ??= WorkflowTemplates.GetSummaries();
+
+        // Category filter strip
+        DrawTemplateCategoryButton("All");
+        var seenCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < summaries.Count; i++)
+        {
+            var cat = summaries[i].Category;
+            if (string.IsNullOrWhiteSpace(cat) || !seenCategories.Add(cat))
+                continue;
+            ImGui.SameLine();
+            DrawTemplateCategoryButton(cat);
+        }
+
+        ImGui.SetNextItemWidth(440f);
+        ImGui.InputTextWithHint("###tplSearch", "Filter templates by name, category, or tag...", ref _templateSearch, 96);
+        ImGui.Separator();
+
+        var q = _templateSearch.Trim();
+
+        if (ImGui.BeginChild("###tplScroll", new Vector2(500f, 320f), false))
+        {
+            var shown = 0;
+            for (var i = 0; i < summaries.Count; i++)
+            {
+                var tpl = summaries[i];
+                if (!string.Equals(_templateCategoryFilter, "All", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(tpl.Category, _templateCategoryFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (q.Length > 0 &&
+                    !tpl.Name.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !tpl.Id.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !tpl.Category.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !tpl.Description.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !tpl.Tags.Any(t => t.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                shown++;
+                ImGui.PushID(tpl.Id);
+                ImGui.TextColored(UiTheme.InfoAccentColor, tpl.Name);
+                ImGui.SameLine();
+                ImGui.TextDisabled($"[{tpl.Category}] • {tpl.NodeCount} nodes, {tpl.EdgeCount} wires");
+                ImGui.TextWrapped(tpl.Description);
+                if (tpl.Tags.Count > 0)
+                    ImGui.TextDisabled("Tags: " + string.Join(", ", tpl.Tags.Select(static t => "#" + t)));
+
+                if (UiTheme.DrawAccentButton("Use Template###tplUse"))
+                {
+                    var templateId = tpl.Id;
+                    WorkflowGraph? created = null;
+                    RunBackgroundIo(() =>
+                    {
+                        created = _repository.InstantiateTemplate(templateId);
+                        return $"Created workflow '{created.Name}' ({created.Id}) from template.";
+                    }, onSuccessUi: () =>
+                    {
+                        if (created is not null)
+                            OpenWorkflowInEditor(created);
+                    });
+                    ImGui.CloseCurrentPopup();
+                }
+
+                ImGui.Separator();
+                ImGui.PopID();
+            }
+
+            if (shown == 0)
+                ImGui.TextDisabled($"No starter templates match \"{q}\".");
+        }
+        ImGui.EndChild();
+
+        if (ImGui.Button("Close###tplClose"))
+            ImGui.CloseCurrentPopup();
+
+        ImGui.EndPopup();
+    }
+
+    private void DrawTemplateCategoryButton(string category)
+    {
+        var active = string.Equals(_templateCategoryFilter, category, StringComparison.OrdinalIgnoreCase);
+        if (active ? UiTheme.DrawAccentButton($"{category}###tplCat_{category}") : ImGui.Button($"{category}###tplCat_{category}"))
+            _templateCategoryFilter = category;
+    }
+
+    private void CopyWorkflowShareCodeAsync(string workflowId)
+    {
+        string? exportedCode = null;
+        RunBackgroundIo(() =>
+        {
+            exportedCode = _repository.ExportShareCode(workflowId);
+            return $"Copied AF1 Share Code for '{workflowId}' ({exportedCode.Length} chars).";
+        }, onSuccessUi: () =>
+        {
+            if (!string.IsNullOrEmpty(exportedCode))
+                ImGui.SetClipboardText(exportedCode);
+        });
+    }
+
+    private void RunImGuiImportPreflight()
+    {
+        _importPreflight = null;
+        _importPreflightError = null;
+
+        if (!WorkflowShareCodec.TryDecodeInput(_importJsonBuffer, out var decoded, out var format, out var error) || decoded is null)
+        {
+            _importPreflightError = error ?? "Failed to decode AF1 share code or workflow JSON.";
+            return;
+        }
+
+        var workflows = Volatile.Read(ref _cachedWorkflows);
+        var existingIds = workflows.Select(static w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var resolver = new SnapshotWorkflowResolver(workflows);
+
+        // Lock-free cache-only item name lookup (zero disk/Lumina I/O on UI thread).
+        Dictionary<uint, string>? itemNames = null;
+        var itemIds = WorkflowItemExtractor.ExtractItemIds(decoded, _registry);
+        if (itemIds.Count > 0)
+        {
+            itemNames = new Dictionary<uint, string>();
+            for (var i = 0; i < itemIds.Count; i++)
+            {
+                var id = itemIds[i];
+                if (_itemMetadataCache.TryGetCachedItemName(id, out var cachedName) && !string.IsNullOrWhiteSpace(cachedName))
+                    itemNames[id] = cachedName;
+            }
+        }
+
+        var preflight = WorkflowShareCodec.AnalyzePreflight(decoded, format, _registry, resolver, existingIds, itemNames);
+
+        _importPreflight = preflight;
+        _importTargetId = preflight.SuggestedId;
+        _importOverwrite = false;
+    }
+
+    private bool DrawImportPreflightSummaryInImGui(WorkflowImportPreflight pf)
+    {
+        ImGui.Separator();
+        ImGui.TextColored(UiTheme.SectionColor, $"Preflight: {pf.Name}");
+        ImGui.SameLine();
+        UiTheme.DrawStatusPill(pf.CanRun ? UiTheme.ActiveGreenColor : UiTheme.ErrorColor, pf.CanRun ? "Run Ready" : "Has Errors");
+        ImGui.TextDisabled($"Format: {(pf.Format == "shareCode" ? "AF1 Share Code" : "Raw JSON")}  •  {pf.NodeCount} nodes, {pf.EdgeCount} wires");
+        if (!string.IsNullOrWhiteSpace(pf.Description))
+            ImGui.TextWrapped(pf.Description);
+
+        if (pf.RequiredPacks.Count > 0)
+            ImGui.TextDisabled($"Required Packs: {string.Join(", ", pf.RequiredPacks)}");
+
+        if (pf.MissingPacks.Count > 0)
+            ImGui.TextColored(UiTheme.ErrorColor, $"Missing Packs: {string.Join(", ", pf.MissingPacks)}");
+
+        if (pf.GhostNodeTypes.Count > 0)
+            ImGui.TextColored(UiTheme.WarningColor, $"Ghost Node Types: {string.Join(", ", pf.GhostNodeTypes)}");
+
+        if (pf.ReferencedNpcIds.Count > 0)
+            ImGui.TextDisabled($"Referenced NPC IDs: {string.Join(", ", pf.ReferencedNpcIds.Select(static id => $"#{id}"))}");
+
+        if (pf.ReferencedItems.Count > 0)
+        {
+            var labels = pf.ReferencedItems.Select(static it =>
+                string.IsNullOrWhiteSpace(it.Name) ? $"Item #{it.ItemId}" : $"{it.Name} (#{it.ItemId})");
+            ImGui.TextDisabled($"Referenced Items: {string.Join(", ", labels)}");
+        }
+
+        if (pf.ReferencedSubWorkflowIds.Count > 0)
+        {
+            ImGui.TextDisabled($"Sub-Workflows: {string.Join(", ", pf.ReferencedSubWorkflowIds)}");
+            if (pf.MissingSubWorkflowIds.Count > 0)
+                ImGui.TextColored(UiTheme.WarningColor, $"Missing Child Workflows: {string.Join(", ", pf.MissingSubWorkflowIds)}");
+        }
+
+        if (pf.ExposedVariables.Count > 0)
+        {
+            var varSummary = string.Join(", ", pf.ExposedVariables.Select(static v =>
+                $"{(string.IsNullOrWhiteSpace(v.Label) ? v.Name : v.Label)}={v.Default.AsString()}"));
+            ImGui.TextDisabled($"Exposed HUD Vars ({pf.ExposedVariables.Count}): {varSummary}");
+        }
+
+        if (pf.ValidationIssues.Count > 0)
+        {
+            var errs = pf.ValidationIssues.Count(static i => i.Severity == ValidationSeverity.Error);
+            var warns = pf.ValidationIssues.Count - errs;
+            ImGui.TextColored(errs > 0 ? UiTheme.ErrorColor : UiTheme.WarningColor,
+                $"Validation: {errs} error(s), {warns} warning(s)");
+
+            var shownIssues = Math.Min(pf.ValidationIssues.Count, 3);
+            for (var i = 0; i < shownIssues; i++)
+            {
+                var iss = pf.ValidationIssues[i];
+                ImGui.TextColored(
+                    iss.Severity == ValidationSeverity.Error ? UiTheme.ErrorColor : UiTheme.WarningColor,
+                    $"  [{iss.Severity}] {iss.Message}");
+            }
+        }
+
+        ImGui.Spacing();
+        ImGui.SetNextItemWidth(280f);
+        ImGui.InputText("Target Workflow ID###impTargetId", ref _importTargetId, 64);
+
+        var trimmedTarget = _importTargetId.Trim();
+        var workflows = Volatile.Read(ref _cachedWorkflows);
+        var hasConflict = trimmedTarget.Length > 0 &&
+            workflows.Any(w => string.Equals(w.Id, trimmedTarget, StringComparison.OrdinalIgnoreCase));
+
+        if (!hasConflict)
+            _importOverwrite = false;
+
+        if (hasConflict)
+        {
+            ImGui.TextColored(UiTheme.WarningColor, $"ID collision: '{trimmedTarget}' already exists. Rename above or enable Overwrite.");
+            ImGui.Checkbox("Overwrite existing workflow with this ID###impOver", ref _importOverwrite);
+        }
+
+        return hasConflict;
+    }
+}
