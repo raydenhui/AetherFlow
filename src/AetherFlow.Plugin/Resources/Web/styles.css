@@ -5038,6 +5038,84 @@ textarea.input {
   color: #f59e0b;
 }
 
+/* Nested Sub-Workflow Call Stack Bar & Depth Trace Rows */
+.debug-callstack-bar {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(760px, calc(100% - 340px));
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-md);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.callstack-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.callstack-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.callstack-crumb:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+.callstack-crumb.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.callstack-crumb.is-active::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #10b981;
+}
+.callstack-sep {
+  color: var(--muted);
+  font-size: 11px;
+}
+.exec-trace-row.is-nested {
+  border-left: 2px solid var(--accent-border);
+  padding-left: 10px;
+}
+.exec-trace-wf-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   .nodes-main,

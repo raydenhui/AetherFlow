@@ -395,4 +395,19 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("DeleteGuarded", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("###metaUpdRefs", workflowsSrc, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindow_ExposesNestedSubWorkflowDebuggingControlsAndScopedBreakpoints()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+
+        Assert.Contains("Step Into###runnerStepInto", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("Step Out###runnerStepOut", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("_runner.StepInto()", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("_runner.StepOut()", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("###csFrame_", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("snap.ActiveVariables", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("HasScopedBreakpoint(", workflowsSrc, StringComparison.Ordinal);
+    }
 }

@@ -526,6 +526,8 @@ public sealed class LocalWebBridge : IDisposable
                 "run.pause" => PauseWorkflow(),
                 "run.resume" => ResumeWorkflow(),
                 "run.step" => StepWorkflow(),
+                "run.stepInto" => StepIntoWorkflow(),
+                "run.stepOut" => StepOutWorkflow(),
                 "run.stop" => StopWorkflow(),
                 "run.logs" => _runner.RecentLogs,
                 "run.history" => _historyStore?.GetSummaries() ?? _runner.RecentRuns,
@@ -836,7 +838,9 @@ public sealed class LocalWebBridge : IDisposable
 
     private object PauseWorkflow() { _runner.Pause(); return new { paused = true }; }
     private object ResumeWorkflow() { _runner.Resume(); return new { resumed = true }; }
-    private object StepWorkflow() { _runner.StepOver(); return new { stepped = true }; }
+    private object StepWorkflow() { _runner.StepOver(); return new { stepped = true, mode = "over" }; }
+    private object StepIntoWorkflow() { _runner.StepInto(); return new { stepped = true, mode = "into" }; }
+    private object StepOutWorkflow() { _runner.StepOut(); return new { stepped = true, mode = "out" }; }
     private object StopWorkflow() { _runner.Stop("Stopped from Web Editor"); return new { stopped = true }; }
     private object ClearLogs() { _runner.ClearLogs(); return new { cleared = true }; }
 
@@ -1035,13 +1039,20 @@ public sealed class LocalWebBridge : IDisposable
     private object SetBreakpoints(JsonElement? p)
     {
         var ids = new List<string>();
-        if (p is { ValueKind: JsonValueKind.Object } obj &&
-            obj.TryGetProperty("nodeIds", out var arr) &&
-            arr.ValueKind == JsonValueKind.Array)
+        if (p is { ValueKind: JsonValueKind.Object } obj)
         {
-            foreach (var item in arr.EnumerateArray())
-                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
-                    ids.Add(s);
+            if (obj.TryGetProperty("nodeIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
+                        ids.Add(s);
+            }
+            else if (obj.TryGetProperty("breakpoints", out var bpArr) && bpArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in bpArr.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
+                        ids.Add(s);
+            }
         }
         _runner.SetBreakpoints(ids);
         return new { breakpoints = _runner.LatestSnapshot.Breakpoints };

@@ -525,6 +525,128 @@ export function formatContractBinding(rawValue, mode = 'expression', varType = '
   return trimmed;
 }
 
+/**
+ * Format a workflow-scoped breakpoint key ("workflowId:nodeId").
+ */
+export function formatScopedBreakpoint(workflowId, nodeId) {
+  const wf = String(workflowId ?? '').trim();
+  const nid = String(nodeId ?? '').trim();
+  if (!nid) return '';
+  return wf ? `${wf}:${nid}` : nid;
+}
+
+/**
+ * Returns true if `breakpoints` (Set or Array) enables a breakpoint on `(workflowId, nodeId)`.
+ * Bare `nodeId` entries match only when `isRootWorkflow` is true (preserving Depth 0 compatibility).
+ */
+export function hasScopedBreakpoint(breakpoints, workflowId, nodeId, isRootWorkflow = false) {
+  if (!breakpoints || !nodeId) return false;
+  const has = (key) => (breakpoints instanceof Set ? breakpoints.has(key) : Array.isArray(breakpoints) && breakpoints.includes(key));
+  const scoped = formatScopedBreakpoint(workflowId, nodeId);
+  if (scoped && has(scoped)) return true;
+  return Boolean(isRootWorkflow) && has(nodeId);
+}
+
+/**
+ * Toggles a workflow-scoped breakpoint in `breakpoints`, returning `{ enabled, breakpoints }`
+ * (normalized sorted array of strings, removing any redundant legacy bare `nodeId` entry).
+ */
+export function toggleScopedBreakpoint(breakpoints, workflowId, nodeId, isRootWorkflow = false) {
+  const next = new Set(breakpoints instanceof Set ? breakpoints : (Array.isArray(breakpoints) ? breakpoints : []));
+  const scoped = formatScopedBreakpoint(workflowId, nodeId);
+  const wasEnabled = hasScopedBreakpoint(next, workflowId, nodeId, isRootWorkflow);
+  if (wasEnabled) {
+    if (scoped) next.delete(scoped);
+    if (isRootWorkflow) next.delete(nodeId);
+  } else {
+    if (scoped) next.add(scoped);
+    if (isRootWorkflow) next.delete(nodeId);
+  }
+  return {
+    enabled: !wasEnabled,
+    breakpoints: Array.from(next).sort()
+  };
+}
+
+/**
+ * Resolve the effective per-frame RunSnapshot view (nodePins, lastEdgeId, activeNodeId, variables)
+ * for `viewedWorkflowId` given `runSnapshot` and an optional user-selected `selectedFrameIndex`.
+ */
+export function resolveDebugFrameState(runSnapshot, viewedWorkflowId, selectedFrameIndex = null) {
+  const empty = {
+    callStack: [],
+    activeFrame: null,
+    activeFrameIndex: -1,
+    frame: null,
+    frameIndex: -1,
+    isLiveFrame: false,
+    isViewingActive: false,
+    nodePins: {},
+    lastEdgeId: null,
+    activeNodeId: null,
+    variables: {}
+  };
+  if (!runSnapshot || typeof runSnapshot !== 'object') return empty;
+
+  const status = String(runSnapshot.status || 'idle').toLowerCase();
+  const isActiveRun = status === 'running' || status === 'paused';
+  const callStack = Array.isArray(runSnapshot.callStack) ? runSnapshot.callStack : [];
+  const activeFrameIndex = callStack.length > 0 ? callStack.length - 1 : -1;
+  const activeFrame = activeFrameIndex >= 0 ? callStack[activeFrameIndex] : null;
+
+  let frame = null;
+  let frameIndex = -1;
+  if (viewedWorkflowId && callStack.length > 0) {
+    if (
+      typeof selectedFrameIndex === 'number' &&
+      Number.isInteger(selectedFrameIndex) &&
+      selectedFrameIndex >= 0 &&
+      selectedFrameIndex < callStack.length &&
+      callStack[selectedFrameIndex] &&
+      callStack[selectedFrameIndex].workflowId === viewedWorkflowId
+    ) {
+      frameIndex = selectedFrameIndex;
+      frame = callStack[selectedFrameIndex];
+    } else {
+      for (let i = callStack.length - 1; i >= 0; i--) {
+        if (callStack[i] && callStack[i].workflowId === viewedWorkflowId) {
+          frameIndex = i;
+          frame = callStack[i];
+          break;
+        }
+      }
+    }
+  }
+
+  const matchesRoot = Boolean(viewedWorkflowId && runSnapshot.workflowId === viewedWorkflowId);
+  const nodePins = (frame && frame.nodePins && typeof frame.nodePins === 'object')
+    ? frame.nodePins
+    : (matchesRoot && runSnapshot.nodePins && typeof runSnapshot.nodePins === 'object' ? runSnapshot.nodePins : {});
+  const lastEdgeId = frame
+    ? (frame.lastEdgeId || null)
+    : (matchesRoot ? (runSnapshot.lastEdgeId || null) : null);
+  const activeNodeId = frame
+    ? (frame.activeNodeId || null)
+    : (matchesRoot ? (runSnapshot.activeNodeId || null) : null);
+  const variables = (frame && frame.variables && typeof frame.variables === 'object')
+    ? frame.variables
+    : (matchesRoot && runSnapshot.variables && typeof runSnapshot.variables === 'object' ? runSnapshot.variables : {});
+
+  return {
+    callStack,
+    activeFrame,
+    activeFrameIndex,
+    frame,
+    frameIndex,
+    isLiveFrame: isActiveRun && Boolean(frame || matchesRoot),
+    isViewingActive: Boolean(frame && frameIndex === activeFrameIndex) || (!frame && matchesRoot && activeFrameIndex <= 0),
+    nodePins,
+    lastEdgeId,
+    activeNodeId,
+    variables
+  };
+}
+
 function normalizeOffset(offset) {
   if (typeof offset === 'number' && Number.isFinite(offset)) {
     return { x: Math.round(offset), y: Math.round(offset) };

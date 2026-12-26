@@ -18,7 +18,8 @@ public sealed record ExecutionStepTrace(
     IReadOnlyDictionary<string, WorkflowValue> Outputs,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    int Depth = 0);
+    int Depth = 0,
+    string? WorkflowId = null);
 
 /// <summary>
 /// Full persisted execution detail record written to <c>history/runs/&lt;runId&gt;.json</c>.
@@ -145,11 +146,23 @@ public static class ExecutionHistorySanitizer
             trace[i] = step with { Outputs = SanitizeDictionary(step.Outputs) };
         }
 
+        var callStack = new ExecutionFrameSnapshot[detail.CallStack.Count];
+        for (var i = 0; i < detail.CallStack.Count; i++)
+        {
+            var frame = detail.CallStack[i];
+            callStack[i] = frame with
+            {
+                Variables = frame.Variables is not null ? SanitizeDictionary(frame.Variables) : null,
+                NodePins = frame.NodePins is not null ? SanitizePins(frame.NodePins) : null
+            };
+        }
+
         return detail with
         {
             Trace = trace,
             NodePins = SanitizePins(detail.NodePins),
-            FinalVariables = SanitizeDictionary(detail.FinalVariables)
+            FinalVariables = SanitizeDictionary(detail.FinalVariables),
+            CallStack = callStack
         };
     }
 }

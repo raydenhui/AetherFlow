@@ -32,11 +32,22 @@ public sealed class WorkflowRunner : IDisposable
     private readonly ConcurrentQueue<RunLogEntry> _logs = new();
     private readonly ConcurrentQueue<RunSummary> _recentRuns = new();
 
+    private enum StepMode
+    {
+        None,
+        Into,
+        Over,
+        Out
+    }
+
     private CancellationTokenSource? _runCts;
     private Task? _runTask;
     private TaskCompletionSource<bool>? _pauseTcs;
     private string? _pauseReason;
-    private bool _stepOnce;
+    private StepMode _stepMode = StepMode.None;
+    private int _stepTargetDepth;
+    private int _currentDepth;
+    private bool _stepArmOnAdvance;
     private string? _stopReason;
     private string? _activeRunId;
     private BoundedHeadTailBuffer<RunLogEntry>? _activeRunLogs;
@@ -138,8 +149,28 @@ public sealed class WorkflowRunner : IDisposable
         try
         {
             var snap = LatestSnapshot;
+            ExecutionFrameSnapshot? matchedFrame = null;
+            if (snap.CallStack is { Count: > 0 } stack)
+            {
+                if (workflow is null)
+                {
+                    matchedFrame = stack[^1];
+                }
+                else
+                {
+                    for (var i = stack.Count - 1; i >= 0; i--)
+                    {
+                        if (string.Equals(stack[i].WorkflowId, workflow.Id, StringComparison.Ordinal))
+                        {
+                            matchedFrame = stack[i];
+                            break;
+                        }
+                    }
+                }
+            }
+
             var isLiveRun = snap.Status is RunStatus.Running or RunStatus.Paused &&
-                            (workflow is null || string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal));
+                            (workflow is null || matchedFrame is not null || string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal));
 
             var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
             if (workflow is not null)
@@ -150,7 +181,8 @@ public sealed class WorkflowRunner : IDisposable
 
             if (isLiveRun)
             {
-                foreach (var (k, v) in snap.Variables)
+                var sourceVars = matchedFrame?.Variables ?? snap.ActiveVariables;
+                foreach (var (k, v) in sourceVars)
                     vars[k] = v;
             }
 
@@ -162,16 +194,18 @@ public sealed class WorkflowRunner : IDisposable
 
             var nodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
             IReadOnlyDictionary<string, WorkflowValue>? lastNodeOutputs = null;
-            if (isLiveRun || (workflow is not null && string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal)))
+            if (isLiveRun || matchedFrame is not null || (workflow is not null && string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal)))
             {
-                foreach (var (nodeId, pin) in snap.NodePins)
+                var sourcePins = matchedFrame?.NodePins ?? snap.NodePins;
+                foreach (var (nodeId, pin) in sourcePins)
                 {
                     if (pin.Outputs is not null)
                         nodeOutputs[nodeId] = pin.Outputs;
                 }
 
-                if (!string.IsNullOrEmpty(snap.ActiveNodeId) &&
-                    nodeOutputs.TryGetValue(snap.ActiveNodeId, out var activeOuts))
+                var activeNodeForFrame = matchedFrame?.ActiveNodeId ?? snap.ActiveNodeId;
+                if (!string.IsNullOrEmpty(activeNodeForFrame) &&
+                    nodeOutputs.TryGetValue(activeNodeForFrame, out var activeOuts))
                 {
                     lastNodeOutputs = activeOuts;
                 }
@@ -319,8 +353,10 @@ public sealed class WorkflowRunner : IDisposable
         {
             _breakpoints.Clear();
             foreach (var id in nodeIds)
+            {
                 if (!string.IsNullOrWhiteSpace(id))
-                    _breakpoints.Add(id);
+                    _breakpoints.Add(id.Trim());
+            }
 
             next = _latestSnapshot with { Breakpoints = GetBreakpointsSnapshotLocked() };
             Volatile.Write(ref _latestSnapshot, next);
@@ -401,7 +437,10 @@ public sealed class WorkflowRunner : IDisposable
                 ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
                 : null;
             _pauseReason = options.StartPaused ? "Paused at Start (Step mode)" : null;
-            _stepOnce = false;
+            _stepMode = StepMode.None;
+            _stepTargetDepth = 0;
+            _currentDepth = 0;
+            _stepArmOnAdvance = false;
             _stopReason = null;
             _activeRunId = runId;
             _activeRunLogs = runLogs;
@@ -427,7 +466,18 @@ public sealed class WorkflowRunner : IDisposable
                 Variables: initVars,
                 NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal),
                 Breakpoints: GetBreakpointsSnapshotLocked(),
-                CallStack: [new ExecutionFrameSnapshot(graph.Id, graph.Name, startNode.Id, 0)],
+                CallStack:
+                [
+                    new ExecutionFrameSnapshot(
+                        WorkflowId: graph.Id,
+                        WorkflowName: graph.Name,
+                        ActiveNodeId: startNode.Id,
+                        Depth: 0,
+                        CallingNodeId: null,
+                        LastEdgeId: null,
+                        Variables: new Dictionary<string, WorkflowValue>(initVars, StringComparer.Ordinal),
+                        NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal))
+                ],
                 StartedAtUtc: startedAtUtc,
                 FinishedAtUtc: null,
                 ElapsedMs: 0,
@@ -487,7 +537,8 @@ public sealed class WorkflowRunner : IDisposable
 
             _pauseTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pauseReason = reason;
-            _stepOnce = false;
+            _stepMode = StepMode.None;
+            _stepArmOnAdvance = false;
 
             next = _latestSnapshot with { Status = RunStatus.Paused, StatusReason = reason };
             Volatile.Write(ref _latestSnapshot, next);
@@ -509,7 +560,8 @@ public sealed class WorkflowRunner : IDisposable
 
         lock (_gate)
         {
-            _stepOnce = false;
+            _stepMode = StepMode.None;
+            _stepArmOnAdvance = false;
             toRelease = _pauseTcs;
             _pauseTcs = null;
             _pauseReason = null;
@@ -527,7 +579,24 @@ public sealed class WorkflowRunner : IDisposable
         toRelease?.TrySetResult(true);
     }
 
-    public void StepOver()
+    /// <summary>
+    /// Steps over the current node at the active call-stack depth (runs called sub-workflows
+    /// at full speed unless a child breakpoint hits).
+    /// </summary>
+    public void StepOver() => RequestStep(StepMode.Over, "Stepping over");
+
+    /// <summary>
+    /// Steps to the very next node at any depth, entering sub-workflows on <c>core.subWorkflow</c>.
+    /// </summary>
+    public void StepInto() => RequestStep(StepMode.Into, "Stepping into");
+
+    /// <summary>
+    /// Runs the remainder of the current sub-workflow frame at full speed and pauses upon
+    /// returning to the caller frame (unless a breakpoint hits first).
+    /// </summary>
+    public void StepOut() => RequestStep(StepMode.Out, "Stepping out");
+
+    private void RequestStep(StepMode mode, string statusReason)
     {
         TaskCompletionSource<bool>? toRelease;
         RunSnapshot? next = null;
@@ -537,14 +606,16 @@ public sealed class WorkflowRunner : IDisposable
             if (_runTask is null || _runTask.IsCompleted) return;
             if (_latestSnapshot.Status is not (RunStatus.Running or RunStatus.Paused)) return;
 
-            _stepOnce = true;
+            _stepMode = mode;
+            _stepTargetDepth = mode == StepMode.Into ? int.MaxValue : _currentDepth;
             toRelease = _pauseTcs;
             _pauseTcs = null;
             _pauseReason = null;
+            _stepArmOnAdvance = toRelease is null;
 
             if (toRelease is not null && _latestSnapshot.Status == RunStatus.Paused)
             {
-                next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = "Stepping" };
+                next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = statusReason };
                 Volatile.Write(ref _latestSnapshot, next);
             }
         }
@@ -567,7 +638,8 @@ public sealed class WorkflowRunner : IDisposable
             cts = _runCts;
             pauseTcs = _pauseTcs;
             _pauseTcs = null;
-            _stepOnce = false;
+            _stepMode = StepMode.None;
+            _stepArmOnAdvance = false;
             if (cts is not null)
                 _stopReason ??= reason;
             activeNodeId = _latestSnapshot.ActiveNodeId;
@@ -607,7 +679,7 @@ public sealed class WorkflowRunner : IDisposable
         var callStack = new Stack<ExecutionFrame>();
         callStack.Push(rootFrame);
 
-        var nodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
+        var nodePins = rootFrame.NodePins;
         var traceBuffer = new BoundedHeadTailBuffer<ExecutionStepTrace>(MaxTraceStepsPerRun);
         var executedNodes = new HashSet<string>(StringComparer.Ordinal);
         var steps = 0;
@@ -685,8 +757,7 @@ public sealed class WorkflowRunner : IDisposable
                     parent.NodeOutputs[callNodeId] = callOutputs;
                     parent.LastNodeOutputs = callOutputs;
                     var callElapsed = Math.Round(_time.GetElapsedTime(finishedFrame.StartedTimestamp).TotalMilliseconds, 1);
-                    if (parent.Depth == 0)
-                        nodePins[callNodeId] = new NodePinSnapshot(callNodeId, "completed", callElapsed, callOutputs);
+                    parent.NodePins[callNodeId] = new NodePinSnapshot(callNodeId, "completed", callElapsed, callOutputs);
 
                     parent.NodesById.TryGetValue(callNodeId, out var callNode);
                     traceBuffer.Add(new ExecutionStepTrace(
@@ -698,10 +769,11 @@ public sealed class WorkflowRunner : IDisposable
                         StartedAtUtc: _time.GetUtcNow(),
                         ElapsedMs: (long)Math.Round(callElapsed),
                         Outputs: ExecutionHistorySanitizer.SanitizeDictionary(callOutputs),
-                        Depth: parent.Depth));
+                        Depth: parent.Depth,
+                        WorkflowId: parent.Graph.Id));
 
                     AdvanceFrameOnPort(parent, callNodeId, "exec.out", ref lastEdgeId);
-                    ArmPauseIfStepOnce();
+                    ArmStepGate();
                     await Task.Yield();
                     continue;
                 }
@@ -718,17 +790,16 @@ public sealed class WorkflowRunner : IDisposable
                 }
 
                 // Honor breakpoint or pause/step gate before executing this node.
-                await WaitIfPausedOrBreakpointAsync(runId, rootGraph, currentNode.Id, lastEdgeId, steps, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun, ct).ConfigureAwait(false);
+                await WaitIfPausedOrBreakpointAsync(runId, rootGraph, frame, currentNode.Id, lastEdgeId, steps, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun, ct).ConfigureAwait(false);
 
-                executedNodes.Add(currentNode.Id);
+                executedNodes.Add($"{frame.Graph.Id}:{currentNode.Id}");
 
                 // Bypass muted/disabled nodes without running their handler or post-action completion waits.
                 if (currentNode.Disabled)
                 {
                     var emptyOutputs = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
                     frame.NodeOutputs[currentNode.Id] = emptyOutputs;
-                    if (frame.Depth == 0)
-                        nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "skipped", 0, emptyOutputs);
+                    frame.NodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "skipped", 0, emptyOutputs);
 
                     traceBuffer.Add(new ExecutionStepTrace(
                         Seq: ++traceSeq,
@@ -739,25 +810,24 @@ public sealed class WorkflowRunner : IDisposable
                         StartedAtUtc: _time.GetUtcNow(),
                         ElapsedMs: 0,
                         Outputs: emptyOutputs,
-                        Depth: frame.Depth));
+                        Depth: frame.Depth,
+                        WorkflowId: frame.Graph.Id));
 
                     LogForRun("INFO", currentNode.Id, $"Skipped muted node '{currentNode.Label ?? currentNode.Type}' ({currentNode.Id}).");
                     PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun);
 
                     var bypassPort = ResolvePrimaryBypassPort(frame, currentNode);
-                    if (AdvanceFrameOnPort(frame, currentNode.Id, bypassPort, ref lastEdgeId))
-                    {
-                        ArmPauseIfStepOnce();
+                    var advanced = AdvanceFrameOnPort(frame, currentNode.Id, bypassPort, ref lastEdgeId);
+                    ArmStepGate();
+                    if (advanced)
                         await Task.Yield();
-                    }
                     continue;
                 }
 
                 if (!_registry.TryGet(currentNode.Type, out var handler))
                 {
                     var msg = $"Missing node handler for type '{currentNode.Type}'.";
-                    if (frame.Depth == 0)
-                        nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "faulted", 0, new Dictionary<string, WorkflowValue>(), "MISSING_NODE", msg);
+                    frame.NodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "faulted", 0, new Dictionary<string, WorkflowValue>(), "MISSING_NODE", msg);
                     traceBuffer.Add(new ExecutionStepTrace(
                         Seq: ++traceSeq,
                         NodeId: currentNode.Id,
@@ -769,12 +839,13 @@ public sealed class WorkflowRunner : IDisposable
                         Outputs: new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
                         ErrorCode: "MISSING_NODE",
                         ErrorMessage: msg,
-                        Depth: frame.Depth));
+                        Depth: frame.Depth,
+                        WorkflowId: frame.Graph.Id));
                     LogForRun("ERROR", currentNode.Id, msg);
 
-                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, "MISSING_NODE", msg, nodePins, ref lastEdgeId, LogForRun))
+                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, "MISSING_NODE", msg, ref lastEdgeId, LogForRun))
                     {
-                        ArmPauseIfStepOnce();
+                        ArmStepGate();
                         await Task.Yield();
                         continue;
                     }
@@ -783,8 +854,7 @@ public sealed class WorkflowRunner : IDisposable
                     return;
                 }
 
-                if (frame.Depth == 0)
-                    nodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "running", 0, new Dictionary<string, WorkflowValue>());
+                frame.NodePins[currentNode.Id] = new NodePinSnapshot(currentNode.Id, "running", 0, new Dictionary<string, WorkflowValue>());
 
                 PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun);
 
@@ -862,7 +932,7 @@ public sealed class WorkflowRunner : IDisposable
                     var pushFault = TryPushSubWorkflowFrame(callStack, currentNode.Id, subCall, nodeStartTs);
                     if (pushFault is null)
                     {
-                        ArmPauseIfStepOnce();
+                        ArmStepGate();
                         await Task.Yield();
                         continue;
                     }
@@ -874,12 +944,9 @@ public sealed class WorkflowRunner : IDisposable
                 {
                     var errCode = result.ErrorCode ?? "FAULT";
                     var errMessage = result.ErrorMessage ?? errCode;
-                    if (frame.Depth == 0)
-                    {
-                        nodePins[currentNode.Id] = new NodePinSnapshot(
-                            currentNode.Id, "faulted", nodeElapsedMs,
-                            outputs, errCode, errMessage);
-                    }
+                    frame.NodePins[currentNode.Id] = new NodePinSnapshot(
+                        currentNode.Id, "faulted", nodeElapsedMs,
+                        outputs, errCode, errMessage);
                     traceBuffer.Add(new ExecutionStepTrace(
                         Seq: ++traceSeq,
                         NodeId: currentNode.Id,
@@ -891,14 +958,15 @@ public sealed class WorkflowRunner : IDisposable
                         Outputs: ExecutionHistorySanitizer.SanitizeDictionary(outputs),
                         ErrorCode: errCode,
                         ErrorMessage: errMessage,
-                        Depth: frame.Depth));
+                        Depth: frame.Depth,
+                        WorkflowId: frame.Graph.Id));
                     LogForRun("ERROR", currentNode.Id, $"[{errCode}] {errMessage}");
 
-                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, nodePins, ref lastEdgeId, LogForRun))
+                    if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, ref lastEdgeId, LogForRun))
                     {
                         if (watchdogTriggered)
                             Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
-                        ArmPauseIfStepOnce();
+                        ArmStepGate();
                         await Task.Yield();
                         continue;
                     }
@@ -907,11 +975,8 @@ public sealed class WorkflowRunner : IDisposable
                     return;
                 }
 
-                if (frame.Depth == 0)
-                {
-                    nodePins[currentNode.Id] = new NodePinSnapshot(
-                        currentNode.Id, "completed", nodeElapsedMs, outputs);
-                }
+                frame.NodePins[currentNode.Id] = new NodePinSnapshot(
+                    currentNode.Id, "completed", nodeElapsedMs, outputs);
 
                 traceBuffer.Add(new ExecutionStepTrace(
                     Seq: ++traceSeq,
@@ -922,13 +987,14 @@ public sealed class WorkflowRunner : IDisposable
                     StartedAtUtc: nodeStartUtc,
                     ElapsedMs: (long)Math.Round(nodeElapsedMs),
                     Outputs: ExecutionHistorySanitizer.SanitizeDictionary(outputs),
-                    Depth: frame.Depth));
+                    Depth: frame.Depth,
+                    WorkflowId: frame.Graph.Id));
 
                 if (result.Kind == NodeOutcomeKind.Return)
                 {
                     frame.ReturnOutputs = outputs;
                     frame.CurrentNode = null;
-                    ArmPauseIfStepOnce();
+                    ArmStepGate();
                     await Task.Yield();
                     continue;
                 }
@@ -938,8 +1004,12 @@ public sealed class WorkflowRunner : IDisposable
                 {
                     if (watchdogTriggered)
                         Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
-                    ArmPauseIfStepOnce();
+                    ArmStepGate();
                     await Task.Yield();
+                }
+                else
+                {
+                    ArmStepGate();
                 }
             }
 
@@ -969,7 +1039,10 @@ public sealed class WorkflowRunner : IDisposable
                     _runCts = null;
                 _pauseTcs = null;
                 _pauseReason = null;
-                _stepOnce = false;
+                _stepMode = StepMode.None;
+                _stepTargetDepth = 0;
+                _currentDepth = 0;
+                _stepArmOnAdvance = false;
                 _stopReason = null;
                 if (string.Equals(_activeRunId, runId, StringComparison.Ordinal))
                 {
@@ -1039,6 +1112,7 @@ public sealed class WorkflowRunner : IDisposable
         if (frame.EdgesBySource.TryGetValue((fromNodeId, port), out var nextEdge) &&
             frame.NodesById.TryGetValue(nextEdge.ToNode, out var nextNode))
         {
+            frame.LastEdgeId = nextEdge.Id;
             if (frame.Depth == 0)
                 lastEdgeId = nextEdge.Id;
             frame.CurrentNode = nextNode;
@@ -1054,7 +1128,6 @@ public sealed class WorkflowRunner : IDisposable
         string faultingNodeId,
         string errorCode,
         string errorMessage,
-        Dictionary<string, NodePinSnapshot> nodePins,
         ref string? lastEdgeId,
         Action<string, string?, string> log)
     {
@@ -1086,20 +1159,20 @@ public sealed class WorkflowRunner : IDisposable
 
         if (catchIndex < 0)
         {
-            // No handler caught the fault: mark the root call node faulted if inside a sub-workflow,
-            // but keep all nested frames on callStack so PublishTerminalSnapshot reports full CallStack context.
-            if (frames.Length > 1)
+            // No handler caught the fault: mark each ancestor frame's calling node faulted,
+            // while keeping all nested frames on callStack so PublishTerminalSnapshot reports full CallStack context.
+            for (var i = 0; i + 1 < frames.Length; i++)
             {
-                var topChildOfRoot = frames[^2];
-                var rootCallNodeId = topChildOfRoot.CallingNodeId;
-                if (!string.IsNullOrEmpty(rootCallNodeId))
+                var child = frames[i];
+                var parent = frames[i + 1];
+                if (!string.IsNullOrEmpty(child.CallingNodeId))
                 {
-                    var elapsed = Math.Round(_time.GetElapsedTime(topChildOfRoot.StartedTimestamp).TotalMilliseconds, 1);
-                    nodePins[rootCallNodeId] = new NodePinSnapshot(
-                        rootCallNodeId, "faulted", elapsed,
+                    var elapsed = Math.Round(_time.GetElapsedTime(child.StartedTimestamp).TotalMilliseconds, 1);
+                    parent.NodePins[child.CallingNodeId] = new NodePinSnapshot(
+                        child.CallingNodeId, "faulted", elapsed,
                         new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
                         {
-                            ["workflowId"] = WorkflowValue.FromString(topChildOfRoot.Graph.Id)
+                            ["workflowId"] = WorkflowValue.FromString(child.Graph.Id)
                         },
                         errorCode, errorMessage);
                 }
@@ -1111,10 +1184,11 @@ public sealed class WorkflowRunner : IDisposable
         for (var p = 0; p < catchIndex; p++)
         {
             var popped = callStack.Pop();
-            if (callStack.Peek().Depth == 0 && !string.IsNullOrEmpty(popped.CallingNodeId))
+            var parent = callStack.Peek();
+            if (!string.IsNullOrEmpty(popped.CallingNodeId))
             {
                 var elapsed = Math.Round(_time.GetElapsedTime(popped.StartedTimestamp).TotalMilliseconds, 1);
-                nodePins[popped.CallingNodeId] = new NodePinSnapshot(
+                parent.NodePins[popped.CallingNodeId] = new NodePinSnapshot(
                     popped.CallingNodeId, "faulted", elapsed,
                     new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
                     {
@@ -1127,8 +1201,9 @@ public sealed class WorkflowRunner : IDisposable
         var catchingFrame = callStack.Peek();
         catchingFrame.Variables["lastErrorCode"] = WorkflowValue.FromString(errorCode);
         catchingFrame.Variables["lastErrorMessage"] = WorkflowValue.FromString(errorMessage);
+        catchingFrame.LastEdgeId = catchEdge!.Id;
         if (catchingFrame.Depth == 0)
-            lastEdgeId = catchEdge!.Id;
+            lastEdgeId = catchEdge.Id;
         catchingFrame.CurrentNode = catchNext!;
         log("WARN", catchNext!.Id, $"Routed fault to OnError handler '{catchNext.Id}'.");
         return true;
@@ -1385,6 +1460,7 @@ public sealed class WorkflowRunner : IDisposable
     private async Task WaitIfPausedOrBreakpointAsync(
         string runId,
         WorkflowGraph rootGraph,
+        ExecutionFrame frame,
         string nodeId,
         string? lastEdgeId,
         int steps,
@@ -1401,16 +1477,36 @@ public sealed class WorkflowRunner : IDisposable
 
         lock (_gate)
         {
-            if (_breakpoints.Contains(nodeId) && !_stepOnce)
+            _currentDepth = frame.Depth;
+
+            if (_pauseTcs is null)
             {
-                _pauseTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                pauseReason = $"Breakpoint hit on '{nodeId}'";
+                if (MatchesBreakpointLocked(frame, nodeId))
+                {
+                    _stepMode = StepMode.None;
+                    _stepArmOnAdvance = false;
+                    _pauseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _pauseReason = $"Breakpoint hit on '{nodeId}'";
+                }
+                else if (_stepArmOnAdvance && ShouldPauseForStepLocked(frame.Depth))
+                {
+                    var stepReason = _stepMode switch
+                    {
+                        StepMode.Into => "Stepped into",
+                        StepMode.Out => "Stepped out",
+                        _ => "Stepped"
+                    };
+                    _stepMode = StepMode.None;
+                    _stepArmOnAdvance = false;
+                    _pauseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _pauseReason = stepReason;
+                }
             }
 
             if (_pauseTcs is not null)
             {
                 waitTask = _pauseTcs.Task;
-                pauseReason ??= _pauseReason;
+                pauseReason = _pauseReason;
             }
         }
 
@@ -1421,16 +1517,31 @@ public sealed class WorkflowRunner : IDisposable
         }
     }
 
-    private void ArmPauseIfStepOnce()
+    private bool MatchesBreakpointLocked(ExecutionFrame frame, string nodeId)
+    {
+        // Workflow-scoped breakpoint: "workflowId:nodeId" matches at any depth.
+        if (_breakpoints.Contains($"{frame.Graph.Id}:{nodeId}"))
+            return true;
+
+        // Unqualified bare "nodeId" matches root frame (Depth == 0) only so child node IDs never collide.
+        return frame.Depth == 0 && _breakpoints.Contains(nodeId);
+    }
+
+    private bool ShouldPauseForStepLocked(int depth)
+        => _stepMode switch
+        {
+            StepMode.Into => true,
+            StepMode.Over => depth <= _stepTargetDepth,
+            StepMode.Out => depth < _stepTargetDepth,
+            _ => false
+        };
+
+    private void ArmStepGate()
     {
         lock (_gate)
         {
-            if (_stepOnce)
-            {
-                _stepOnce = false;
-                _pauseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _pauseReason = "Stepped";
-            }
+            if (_stepMode != StepMode.None)
+                _stepArmOnAdvance = true;
         }
     }
 
@@ -1456,6 +1567,7 @@ public sealed class WorkflowRunner : IDisposable
 
         lock (_gate)
         {
+            _currentDepth = callStack.Count > 0 ? callStack.Peek().Depth : 0;
             snapshot = new RunSnapshot(
                 RunId: runId,
                 WorkflowId: rootGraph.Id,

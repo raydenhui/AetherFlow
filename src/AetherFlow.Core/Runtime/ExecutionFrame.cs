@@ -31,6 +31,7 @@ public sealed class ExecutionFrame
         OutputBindings = outputBindings ?? new Dictionary<string, string>(StringComparer.Ordinal);
         TriggerValue = triggerValue;
         NodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+        NodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
         LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
         LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
     }
@@ -38,11 +39,13 @@ public sealed class ExecutionFrame
     public WorkflowGraph Graph { get; }
     public Dictionary<string, WorkflowValue> Variables { get; }
     public Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs { get; }
+    public Dictionary<string, NodePinSnapshot> NodePins { get; }
     public Dictionary<string, int> LoopCounters { get; }
     public Dictionary<string, object?> LoopState { get; }
     public Dictionary<string, WorkflowNode> NodesById { get; }
     public Dictionary<(string FromNode, string FromPort), WorkflowEdge> EdgesBySource { get; }
     public WorkflowNode? CurrentNode { get; set; }
+    public string? LastEdgeId { get; set; }
     public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs { get; set; }
     public IReadOnlyDictionary<string, WorkflowValue>? ReturnOutputs { get; set; }
     public WorkflowValue? CurrentItem { get; set; }
@@ -54,7 +57,15 @@ public sealed class ExecutionFrame
     public WorkflowValue? TriggerValue { get; }
 
     public ExecutionFrameSnapshot ToSnapshot()
-        => new(Graph.Id, Graph.Name, CurrentNode?.Id, Depth);
+        => new(
+            WorkflowId: Graph.Id,
+            WorkflowName: Graph.Name,
+            ActiveNodeId: CurrentNode?.Id,
+            Depth: Depth,
+            CallingNodeId: CallingNodeId,
+            LastEdgeId: LastEdgeId,
+            Variables: new Dictionary<string, WorkflowValue>(Variables, StringComparer.Ordinal),
+            NodePins: new Dictionary<string, NodePinSnapshot>(NodePins, StringComparer.Ordinal));
 
     public static ExecutionFrame Create(
         WorkflowGraph graph,

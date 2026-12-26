@@ -32,6 +32,7 @@ import {
   getExpressionCompletions,
   getLowSettleHint,
   getNodesInsideFrame,
+  hasScopedBreakpoint,
   hitTestMarquee,
   indexValidationIssuesByNode,
   inferGhostPorts,
@@ -49,10 +50,12 @@ import {
   parseBindingsText,
   parseConfigValue,
   resolveCompletionPresetExpression,
+  resolveDebugFrameState,
   serializeBindingsText,
   slugifyWorkflowId,
   summarizeExtensions,
   togglePinnedItemId,
+  toggleScopedBreakpoint,
   upsertLocalePattern,
   validateTriggerHotkey
 } from './graph-store.js';
@@ -212,6 +215,8 @@ const state = {
   clipboard: null,
   pasteCount: 0,
   breakpoints: new Set(),
+  selectedCallStackIndex: null,
+  lastAutoNavPauseKey: null,
 
   consoleOpen: false,
   consoleTab: 'logs',
@@ -320,7 +325,10 @@ const els = {
   btnPause: $('btn-pause'),
   btnPauseLabel: $('btn-pause-label'),
   btnStep: $('btn-step'),
+  btnStepInto: $('btn-step-into'),
+  btnStepOut: $('btn-step-out'),
   btnStop: $('btn-stop'),
+  debugCallstackBar: $('debug-callstack-bar'),
   runStatusPill: $('run-status-pill'),
   runStatusText: $('run-status-text'),
   runDryPill: $('run-dry-pill'),
@@ -1579,22 +1587,29 @@ function buildExecutionDetailPanel(run, wfExists) {
       for (const step of trace) {
         const pct = Math.max(4, Math.min(100, Math.round(((Number(step.elapsedMs) || 0) / maxElapsed) * 100)));
         const isFault = String(step.status || '').toLowerCase() === 'faulted';
-        const indentPx = Math.min(6, Math.max(0, Number(step.depth) || 0)) * 16;
+        const depth = Math.min(6, Math.max(0, Number(step.depth) || 0));
+        const indentPx = depth * 16;
+        const targetWfId = step.workflowId || run.workflowId;
+        const targetWfExists = knownWfIds.has(targetWfId);
         const stepEl = document.createElement('div');
-        stepEl.className = 'exec-trace-row';
+        stepEl.className = `exec-trace-row${depth > 0 ? ' is-nested' : ''}`;
         if (indentPx > 0) stepEl.style.marginLeft = `${indentPx}px`;
         const hasOutputs = step.outputs && Object.keys(step.outputs).length > 0;
+        const wfBadge = depth > 0 && step.workflowId
+          ? `<span class="exec-trace-wf-pill" title="Sub-workflow depth ${depth}">${escapeHtml(step.workflowId)}</span>`
+          : '';
         stepEl.innerHTML = `
           <div class="exec-trace-top">
             <div class="exec-trace-left">
               <span class="exec-trace-seq">#${step.seq}</span>
               <span class="exec-status-pill is-${isFault ? 'faulted' : 'completed'}">${escapeHtml(step.status)}</span>
+              ${wfBadge}
               <strong>${escapeHtml(step.nodeLabel || step.nodeId)}</strong>
               <span class="exec-wf-id">${escapeHtml(step.nodeId)}${step.nodeType ? ` · ${escapeHtml(step.nodeType)}` : ''}</span>
             </div>
             <div class="exec-row-actions">
               <span class="mono tabular" style="font-size:11px;color:var(--muted);">${escapeHtml(formatDurationMs(step.elapsedMs))}</span>
-              <button type="button" class="btn btn-ghost btn-xs btn-focus-node" ${wfExists ? '' : 'disabled title="Workflow was deleted"'}>Focus Node</button>
+              <button type="button" class="btn btn-ghost btn-xs btn-focus-node" ${targetWfExists ? '' : 'disabled title="Workflow was deleted"'}>Focus Node</button>
             </div>
           </div>
           <div class="exec-trace-bar-track"><div class="exec-trace-bar-fill ${isFault ? 'is-faulted' : ''}" style="width:${pct}%;"></div></div>
@@ -1602,8 +1617,8 @@ function buildExecutionDetailPanel(run, wfExists) {
           ${hasOutputs ? `<details><summary class="mono" style="font-size:11px;color:var(--muted);cursor:pointer;">Outputs (${Object.keys(step.outputs).length})</summary><pre class="exec-pre" style="margin-top:6px;">${escapeHtml(JSON.stringify(step.outputs, null, 2))}</pre></details>` : ''}
         `;
         stepEl.querySelector('.btn-focus-node').addEventListener('click', async () => {
-          if (!wfExists) return;
-          await showView('editor', run.workflowId);
+          if (!targetWfExists) return;
+          await showView('editor', targetWfId);
           if (store.getNode(step.nodeId)) {
             selectNode(step.nodeId, true);
             renderCanvas();
@@ -2681,18 +2696,16 @@ function patchVariablesLiveWatch() {
   if (!els.varList) return;
   const wf = store.workflow;
   const run = state.run;
-  const status = String((run && run.status) || 'idle').toLowerCase();
+  const frameState = resolveDebugFrameState(run, wf && wf.id, state.selectedCallStackIndex);
   const isLive = Boolean(
     wf &&
-    run &&
-    (status === 'running' || status === 'paused') &&
-    run.workflowId === wf.id &&
-    run.variables &&
-    typeof run.variables === 'object'
+    frameState.isLiveFrame &&
+    frameState.variables &&
+    typeof frameState.variables === 'object'
   );
 
   const declaredVars = (wf && wf.variables) || {};
-  const liveVars = isLive ? run.variables : {};
+  const liveVars = isLive ? frameState.variables : {};
 
   // Patch declared variable cards in place without touching focused inputs
   const cards = els.varList.querySelectorAll('.var-card[data-var-key]');
@@ -3941,9 +3954,21 @@ function renderCommandPaletteList() {
   cp.activeIndex = 0;
 }
 
+function hasNodeBreakpoint(nodeId, wfId = null) {
+  const effectiveWfId = wfId || (store.workflow && store.workflow.id) || '';
+  const isRoot = !state.run || !state.run.workflowId || state.run.workflowId === effectiveWfId;
+  return hasScopedBreakpoint(state.breakpoints, effectiveWfId, nodeId, isRoot);
+}
+
 function getEffectivePin(nodeId) {
-  const runPins = (state.run && state.run.nodePins) || {};
-  return runPins[nodeId] || state.testPins[nodeId] || null;
+  const wfId = (store.workflow && store.workflow.id) || '';
+  const frameState = resolveDebugFrameState(state.run, wfId, state.selectedCallStackIndex);
+  const pin = (frameState.nodePins && frameState.nodePins[nodeId]) || null;
+  const st = String((state.run && state.run.status) || '').toLowerCase();
+  if (st === 'paused' && frameState.activeNodeId === nodeId && frameState.isViewingActive) {
+    return pin ? { ...pin, status: 'paused' } : { nodeId, status: 'paused', elapsedMs: 0, outputs: {} };
+  }
+  return pin || state.testPins[nodeId] || null;
 }
 
 function formatPreviewValue(val, param) {
@@ -4106,7 +4131,7 @@ function updateNodeCardInPlace(nodeId) {
     }
 
     let bpEl = metaRight.querySelector('.bp-indicator');
-    const hasBp = state.breakpoints.has(node.id);
+    const hasBp = hasNodeBreakpoint(node.id);
     if (hasBp && !bpEl) {
       bpEl = document.createElement('span');
       bpEl.className = 'bp-indicator';
@@ -4235,7 +4260,7 @@ function renderCanvas() {
         <div class="node-head-top">
           <span class="node-cat-pill" style="color:${escapeHtml(accent)};background:${hexToRgba(accent, 0.14)};border-color:${hexToRgba(accent, 0.34)};">${escapeHtml(catText)}</span>
           <div class="node-meta-right">
-            ${state.breakpoints.has(node.id) ? '<span class="bp-indicator" title="Breakpoint enabled">BP</span>' : ''}
+            ${hasNodeBreakpoint(node.id) ? '<span class="bp-indicator" title="Breakpoint enabled">BP</span>' : ''}
             ${node.disabled ? '<span class="node-muted-pill" title="Muted (bypassed during execution)">MUTED</span>' : ''}
             ${badgeHtml}
           </div>
@@ -5578,7 +5603,7 @@ function openNodeContextMenu(clientX, clientY, nodeId) {
     addCtxItem(menu, 'Run From Here', () => startRun({ startFromNodeId: nodeId }));
     addCtxItem(menu, 'Dry Run From Here', () => startRun({ dryRun: true, startFromNodeId: nodeId }));
     addCtxItem(menu, node.disabled ? 'Unmute Node' : 'Mute Node', () => toggleMuteSelectedNodes([nodeId], !node.disabled), { shortcut: 'D', checked: Boolean(node.disabled), disabled: isStart });
-    addCtxItem(menu, 'Breakpoint', () => toggleBreakpoint(nodeId), { checked: state.breakpoints.has(nodeId) });
+    addCtxItem(menu, 'Breakpoint', () => toggleBreakpoint(nodeId), { checked: hasNodeBreakpoint(nodeId) });
 
     addCtxSep(menu);
     addCtxItem(menu, 'Copy Node', () => copySelectedNodes([nodeId]), { shortcut: 'Ctrl+C', disabled: isStart });
@@ -5754,16 +5779,18 @@ function selectAllNodes() {
 }
 
 async function toggleBreakpoint(nodeId) {
-  if (state.breakpoints.has(nodeId)) state.breakpoints.delete(nodeId);
-  else state.breakpoints.add(nodeId);
+  const wfId = (store.workflow && store.workflow.id) || '';
+  const isRoot = !state.run || !state.run.workflowId || state.run.workflowId === wfId;
+  const toggled = toggleScopedBreakpoint(state.breakpoints, wfId, nodeId, isRoot);
+  state.breakpoints = new Set(toggled.breakpoints);
   updateNodeCardInPlace(nodeId);
   if (getSingleSelectedNodeId() === nodeId) {
     const bpInput = els.inspBody.querySelector('.f-node-bp');
-    if (bpInput) bpInput.checked = state.breakpoints.has(nodeId);
+    if (bpInput) bpInput.checked = toggled.enabled;
   }
   try {
-    await rpc('debug.setBreakpoints', { nodeIds: Array.from(state.breakpoints) });
-    showToast(state.breakpoints.has(nodeId) ? 'Breakpoint enabled' : 'Breakpoint removed');
+    await rpc('debug.setBreakpoints', { nodeIds: toggled.breakpoints });
+    showToast(toggled.enabled ? 'Breakpoint enabled' : 'Breakpoint removed');
   } catch (err) {
     addLocalLog('WARN', `Could not sync breakpoints: ${err.message}`);
   }
@@ -5975,7 +6002,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
     <div class="field-group">
       <div class="field-label-row"><label class="field-label">Node Title</label><span class="mono" style="font-size:10.5px;color:var(--muted);">${escapeHtml(node.type)}</span></div>
       <input class="input f-node-label" value="${escapeHtml(node.label || '')}" placeholder="${escapeHtml(schema ? schema.displayName : node.type)}" />
-      <label class="switch-row" style="margin-top:4px;"><span>Pause on Breakpoint</span><span class="switch"><input type="checkbox" class="f-node-bp" ${state.breakpoints.has(node.id) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+      <label class="switch-row" style="margin-top:4px;"><span>Pause on Breakpoint</span><span class="switch"><input type="checkbox" class="f-node-bp" ${hasNodeBreakpoint(node.id) ? 'checked' : ''} /><span class="switch-track"></span></span></label>
       ${isStart ? '' : `<label class="switch-row" style="margin-top:2px;"><span>Disable (Bypass) <span class="kbd-hint">D</span></span><span class="switch"><input type="checkbox" class="f-node-disabled" ${node.disabled ? 'checked' : ''} /><span class="switch-track"></span></span></label>`}
       <div style="display:flex;gap:6px;margin-top:6px;">
         <button type="button" class="btn btn-ghost btn-xs f-run-from-here" title="Start live execution from this node using cached outputs">Run From Here</button>
@@ -7003,10 +7030,64 @@ async function toggleThemeAndSync() {
 // 11. Live Execution Control & Incremental Run State Updates
 // =============================================================================
 
+function renderDebugCallStackBar(st, frameState) {
+  if (!els.debugCallstackBar) return;
+  const stack = frameState.callStack || [];
+  const showBar = (st === 'running' || st === 'paused' || st === 'faulted') && stack.length > 1;
+  if (!showBar) {
+    els.debugCallstackBar.classList.add('hidden');
+    els.debugCallstackBar.innerHTML = '';
+    return;
+  }
+
+  els.debugCallstackBar.classList.remove('hidden');
+  const viewedWfId = store.workflow ? store.workflow.id : '';
+  const crumbsHtml = stack.map((frame, idx) => {
+    const isTop = idx === stack.length - 1;
+    const isSelected = frameState.frameIndex === idx || (frameState.frameIndex < 0 && frame.workflowId === viewedWfId && isTop);
+    const label = frame.workflowName || frame.workflowId;
+    const nodeSuffix = frame.activeNodeId ? ` · ${frame.activeNodeId}` : '';
+    const sep = idx > 0 ? '<span class="callstack-sep">›</span>' : '';
+    return `${sep}<button type="button" class="callstack-crumb${isTop ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}" data-frame-idx="${idx}" title="Inspect frame [${frame.depth}] ${escapeHtml(label)} (${escapeHtml(frame.workflowId)})">[${frame.depth}] ${escapeHtml(label)}${escapeHtml(nodeSuffix)}</button>`;
+  }).join('');
+
+  els.debugCallstackBar.innerHTML = `<span class="callstack-label">Call Stack</span>${crumbsHtml}`;
+  els.debugCallstackBar.querySelectorAll('.callstack-crumb').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number.parseInt(btn.dataset.frameIdx || '-1', 10);
+      if (idx < 0 || idx >= stack.length) return;
+      const targetFrame = stack[idx];
+      if (!targetFrame || !targetFrame.workflowId) return;
+      const openFrame = async () => {
+        state.selectedCallStackIndex = idx === stack.length - 1 ? null : idx;
+        if (!store.workflow || store.workflow.id !== targetFrame.workflowId) {
+          await loadWorkflowById(targetFrame.workflowId, { silent: true });
+        }
+        applyRunStateIncremental();
+      };
+      if (store.workflow && store.workflow.id !== targetFrame.workflowId && store.isDirty) {
+        openUnsavedChangesModal(targetFrame.workflowId, openFrame);
+        return;
+      }
+      openFrame();
+    });
+  });
+}
+
 function applyRunStateIncremental() {
   const st = String((state.run && state.run.status) || 'idle').toLowerCase();
   const steps = (state.run && state.run.stepsExecuted) || 0;
   const isDryRun = Boolean(state.run && state.run.isDryRun);
+  const wf = store.workflow;
+  const frameState = resolveDebugFrameState(state.run, wf && wf.id, state.selectedCallStackIndex);
+  const stackLen = frameState.callStack.length;
+
+  if (st !== 'running' && st !== 'paused') {
+    state.selectedCallStackIndex = null;
+    state.lastAutoNavPauseKey = null;
+  } else if (state.selectedCallStackIndex !== null && state.selectedCallStackIndex >= stackLen) {
+    state.selectedCallStackIndex = null;
+  }
 
   const runStatusKeyMap = {
     idle: 'run.idle',
@@ -7025,14 +7106,40 @@ function applyRunStateIncremental() {
   if (els.btnDryRun) els.btnDryRun.disabled = st === 'running';
   els.btnPause.disabled = st !== 'running' && st !== 'paused';
   els.btnPauseLabel.textContent = st === 'paused' ? t('run.resume', null, 'Resume') : t('run.pause', null, 'Pause');
+  if (els.btnStepInto) els.btnStepInto.disabled = false;
+  if (els.btnStepOut) els.btnStepOut.disabled = (st !== 'running' && st !== 'paused') || stackLen <= 1;
   els.btnStop.disabled = st !== 'running' && st !== 'paused';
   els.consoleStepCount.textContent = `${steps} steps`;
   els.drawerStepCounter.textContent = `${steps} steps`;
 
-  const wf = store.workflow;
+  renderDebugCallStackBar(st, frameState);
+
+  // Auto-navigate to the active paused nested sub-workflow when safe (editor clean & in editor view).
+  if (
+    st === 'paused' &&
+    state.activeView === 'editor' &&
+    state.selectedCallStackIndex === null &&
+    frameState.activeFrame &&
+    frameState.activeFrame.workflowId
+  ) {
+    const pauseKey = `${state.run.runId || ''}:${steps}:${frameState.activeFrame.depth}:${frameState.activeFrame.workflowId}:${frameState.activeFrame.activeNodeId || ''}`;
+    if (
+      state.lastAutoNavPauseKey !== pauseKey &&
+      (!wf || wf.id !== frameState.activeFrame.workflowId) &&
+      !store.isDirty
+    ) {
+      state.lastAutoNavPauseKey = pauseKey;
+      const targetWfId = frameState.activeFrame.workflowId;
+      if (state.workflows.some((w) => w.id === targetWfId)) {
+        loadWorkflowById(targetWfId, { silent: true }).catch(() => {});
+        return;
+      }
+    }
+  }
+
   if (!wf) return;
 
-  const activeEdgeId = state.run && state.run.lastEdgeId;
+  const activeEdgeId = frameState.lastEdgeId;
   for (const node of wf.nodes) {
     const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
     if (!card) continue;
@@ -7043,7 +7150,7 @@ function applyRunStateIncremental() {
     const metaRight = card.querySelector('.node-meta-right');
     if (metaRight) {
       let bpEl = metaRight.querySelector('.bp-indicator');
-      const hasBp = state.breakpoints.has(node.id);
+      const hasBp = hasNodeBreakpoint(node.id);
       if (hasBp && !bpEl) {
         bpEl = document.createElement('span');
         bpEl.className = 'bp-indicator';
@@ -7120,7 +7227,7 @@ function applyRunStateIncremental() {
     }
     const bpCheckbox = els.inspBody.querySelector('.f-node-bp');
     if (bpCheckbox && document.activeElement !== bpCheckbox) {
-      bpCheckbox.checked = state.breakpoints.has(singleId);
+      bpCheckbox.checked = hasNodeBreakpoint(singleId);
     }
     if (!els.studioBackdrop.classList.contains('hidden')) renderStudioOutput(singleId);
   }
@@ -8832,7 +8939,35 @@ $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDe
 // Run Controls
 els.btnRun.addEventListener('click', () => startRun({ singleStep: false, dryRun: false }));
 if (els.btnDryRun) els.btnDryRun.addEventListener('click', () => startRun({ singleStep: false, dryRun: true }));
-els.btnStep.addEventListener('click', () => startRun({ singleStep: true, dryRun: false }));
+els.btnStep.addEventListener('click', () => {
+  state.selectedCallStackIndex = null;
+  startRun({ singleStep: true, dryRun: false });
+});
+if (els.btnStepInto) {
+  els.btnStepInto.addEventListener('click', async () => {
+    state.selectedCallStackIndex = null;
+    const st = String((state.run && state.run.status) || 'idle').toLowerCase();
+    if (st === 'paused' || st === 'running') {
+      try {
+        await rpc('run.stepInto');
+      } catch (err) {
+        showToast(`Step Into failed: ${err.message}`);
+      }
+      return;
+    }
+    startRun({ singleStep: true, dryRun: false });
+  });
+}
+if (els.btnStepOut) {
+  els.btnStepOut.addEventListener('click', async () => {
+    state.selectedCallStackIndex = null;
+    try {
+      await rpc('run.stepOut');
+    } catch (err) {
+      showToast(`Step Out failed: ${err.message}`);
+    }
+  });
+}
 els.btnPause.addEventListener('click', async () => {
   const st = String((state.run && state.run.status) || 'idle').toLowerCase();
   try {
