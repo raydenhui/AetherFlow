@@ -48,7 +48,7 @@ jobs:
       - name: Verify minimum .NET test floor
         shell: pwsh
         env:
-          MINIMUM_VALIDATION_TESTS: "723"
+          MINIMUM_VALIDATION_TESTS: "725"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'

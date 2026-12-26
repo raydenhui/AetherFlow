@@ -66,12 +66,70 @@ public sealed class LocalizationTests
             html,
             @"data-i18n(?:-(?:placeholder|title))?=""([^""]+)""");
 
-        Assert.True(attrMatches.Count >= 80, $"Expected broad index.html data-i18n coverage, found {attrMatches.Count}.");
+        Assert.True(attrMatches.Count >= 105, $"Expected broad index.html data-i18n coverage, found {attrMatches.Count}.");
         foreach (System.Text.RegularExpressions.Match m in attrMatches)
         {
             var key = m.Groups[1].Value;
             Assert.True(en.ContainsKey(key), $"index.html references unknown i18n key '{key}'.");
         }
+    }
+
+    [Fact]
+    public void TranslateNodeLabel_LocalizesAllBuiltInNodesAndFallsBackCleanlyForThirdPartyPackAndAddonNodes()
+    {
+        var catalog = LocalizationCatalog.Default;
+        var registry = new BuiltInNodeRegistry();
+
+        // Every built-in node must have an exact English catalog label and non-empty zh-TW / zh-CN / ja labels.
+        foreach (var def in registry.GetDefinitions())
+        {
+            Assert.Equal(def.DisplayName, catalog.TranslateNodeLabel("en", def.TypeId, def.DisplayName));
+            foreach (var lang in new[] { "zh-TW", "zh-CN", "ja" })
+            {
+                var translated = catalog.TranslateNodeLabel(lang, def.TypeId, def.DisplayName);
+                Assert.False(string.IsNullOrWhiteSpace(translated));
+                Assert.DoesNotContain($"node.{def.TypeId}.name", translated, StringComparison.Ordinal);
+            }
+        }
+
+        // Third-party Tier 1 pack.* and Tier 3 ext.* nodes MUST fall back cleanly to their English schema DisplayName.
+        foreach (var lang in LocalizationCatalog.SupportedLanguages)
+        {
+            Assert.Equal("Pathfind Move To", catalog.TranslateNodeLabel(lang, "pack.vnavmesh.moveTo", "Pathfind Move To"));
+            Assert.Equal("Lifestream Teleport", catalog.TranslateNodeLabel(lang, "pack.lifestream.teleport", "Lifestream Teleport"));
+            Assert.Equal("Custom Addon Action", catalog.TranslateNodeLabel(lang, "ext.myaddon.customAction", "Custom Addon Action"));
+            Assert.Equal("pack.mystery.unnamed", catalog.TranslateNodeLabel(lang, "pack.mystery.unnamed", string.Empty));
+        }
+    }
+
+    [Fact]
+    public void EmbeddedDictionaries_CoverTemplatesExtensionsAndSubWorkflowsWithDistinctZhTwAndZhCn()
+    {
+        var catalog = LocalizationCatalog.Default;
+        var requiredKeys = new[]
+        {
+            "tpl.button", "tpl.galleryTitle", "share.copyShareCode", "preflight.importTitle", "preflight.confirmImport",
+            "ext.tabTitle", "ext.reloadPacks", "ext.tier1Pack", "ext.tier3Addon", "ext.pluginMissing",
+            "run.stepInto", "run.stepOut", "subwf.callStack", "subwf.extractButton", "subwf.extractTitle", "subwf.usedBy"
+        };
+
+        foreach (var lang in LocalizationCatalog.SupportedLanguages)
+        {
+            var dict = catalog.GetRawDictionary(lang);
+            foreach (var key in requiredKeys)
+                Assert.True(dict.ContainsKey(key) && !string.IsNullOrWhiteSpace(dict[key]), $"Missing '{key}' in '{lang}'.");
+        }
+
+        // Strict Traditional Chinese (zh-TW) vs Simplified Chinese (zh-CN) terminology separation
+        Assert.Equal("工作流程", catalog.T("zh-TW", "nav.workflows"));
+        Assert.Equal("工作流", catalog.T("zh-CN", "nav.workflows"));
+        Assert.Equal("範本", catalog.T("zh-TW", "tpl.button"));
+        Assert.Equal("模板", catalog.T("zh-CN", "tpl.button"));
+        Assert.Equal("重新載入套件", catalog.T("zh-TW", "ext.reloadPacks"));
+        Assert.Equal("重载节点包", catalog.T("zh-CN", "ext.reloadPacks"));
+        Assert.Equal("呼叫堆疊", catalog.T("zh-TW", "subwf.callStack"));
+        Assert.Equal("调用栈", catalog.T("zh-CN", "subwf.callStack"));
+        Assert.Equal("コールスタック", catalog.T("ja", "subwf.callStack"));
     }
 
     [Fact]

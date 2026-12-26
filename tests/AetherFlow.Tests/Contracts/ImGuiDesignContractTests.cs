@@ -362,10 +362,18 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("WorkflowShareCodec.AnalyzePreflight(", sharingSrc, StringComparison.Ordinal);
         Assert.Contains("TryGetCachedItemName(", sharingSrc, StringComparison.Ordinal);
 
-        Assert.Contains("Templates###wfBtnTpl", workflowsSrc, StringComparison.Ordinal);
-        Assert.Contains("Share###rowShare", workflowsSrc, StringComparison.Ordinal);
-        Assert.Contains("Copy Share Code (AF1)###edCopyShare", workflowsSrc, StringComparison.Ordinal);
-        Assert.Contains("Inspect & Preflight###impPreflight", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("###wfBtnTpl", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("tpl.button", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Templates", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "tpl.button"));
+        Assert.Contains("###rowShare", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("share.shareButton", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Share", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "share.shareButton"));
+        Assert.Contains("###edCopyShare", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("share.copyShareCode", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Copy Share Code (AF1)", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "share.copyShareCode"));
+        Assert.Contains("###impPreflight", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("preflight.inspectShort", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Inspect & Preflight", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "preflight.inspectShort"));
         Assert.Contains("_repository.ImportInput(", workflowsSrc, StringComparison.Ordinal);
     }
 
@@ -375,8 +383,12 @@ public sealed class ImGuiDesignContractTests
         var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
 
         Assert.Contains("settingsExtensionsCard", panelsSrc, StringComparison.Ordinal);
-        Assert.Contains("Reload Packs###setReloadPacks", panelsSrc, StringComparison.Ordinal);
-        Assert.Contains("Copy Packs Folder###setCopyPacksDir", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("###setReloadPacks", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("ext.reloadPacks", panelsSrc, StringComparison.Ordinal);
+        Assert.Equal("Reload Packs", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "ext.reloadPacks"));
+        Assert.Contains("###setCopyPacksDir", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("ext.copyPacksFolder", panelsSrc, StringComparison.Ordinal);
+        Assert.Equal("Copy Packs Folder", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "ext.copyPacksFolder"));
         Assert.Contains("_extensionHost.ListExtensions()", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("host.ReloadPacks()", panelsSrc, StringComparison.Ordinal);
     }
@@ -389,8 +401,10 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ParameterFieldType.WorkflowPicker", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("GetCachedDependencyIndex", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("##wfPickSearch", workflowsSrc, StringComparison.Ordinal);
-        Assert.Contains("Used by ", workflowsSrc, StringComparison.Ordinal);
-        Assert.Contains("Referenced by ", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("subwf.usedBy", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Used by", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "subwf.usedBy"));
+        Assert.Contains("subwf.referencedBy", workflowsSrc, StringComparison.Ordinal);
+        Assert.Equal("Referenced by", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "subwf.referencedBy"));
         Assert.Contains("SaveAndRenameWithReferences", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("DeleteGuarded", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("###metaUpdRefs", workflowsSrc, StringComparison.Ordinal);
@@ -402,8 +416,12 @@ public sealed class ImGuiDesignContractTests
         var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
         var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
 
-        Assert.Contains("Step Into###runnerStepInto", panelsSrc, StringComparison.Ordinal);
-        Assert.Contains("Step Out###runnerStepOut", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("###runnerStepInto", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("run.stepInto", panelsSrc, StringComparison.Ordinal);
+        Assert.Equal("Step Into", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "run.stepInto"));
+        Assert.Contains("###runnerStepOut", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("run.stepOut", panelsSrc, StringComparison.Ordinal);
+        Assert.Equal("Step Out", AetherFlow.Core.Localization.LocalizationCatalog.Default.T("en", "run.stepOut"));
         Assert.Contains("_runner.StepInto()", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("_runner.StepOut()", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("###csFrame_", panelsSrc, StringComparison.Ordinal);
