@@ -737,4 +737,46 @@ public sealed class WebUiContractTests
             Assert.Contains(selector, css, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void SubWorkflowContractsUi_WiresPickerContractPanelAndGuardedDelete()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+
+        Assert.Contains("id=\"subwf-breadcrumb\"", html, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "workflow.getContract",
+            "workflow.references",
+            "workflowPicker",
+            "wf-picker-search",
+            "wf-contract-mode-btn",
+            "filterWorkflowPickerCandidates",
+            "classifyContractBinding",
+            "formatContractBinding",
+            "openForceDeleteBlockedDialog",
+            "updateReferences",
+            "d-vdir",
+            "d-vreq"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        foreach (var token in new[]
+        {
+            "VALID_VAR_DIRECTIONS",
+            "parseBindingsText",
+            "serializeBindingsText",
+            "filterWorkflowPickerCandidates",
+            "classifyContractBinding",
+            "formatContractBinding"
+        })
+        {
+            Assert.Contains(token, storeJs, StringComparison.Ordinal);
+        }
+    }
 }
