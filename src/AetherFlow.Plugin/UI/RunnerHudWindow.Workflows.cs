@@ -68,6 +68,12 @@ public sealed partial class RunnerHudWindow
     private readonly Dictionary<string, (int Errors, int Warnings, string Tooltip)> _cachedNodeValidation = new(StringComparer.Ordinal);
     private int _cachedUnreachableCount;
 
+    // Reference-keyed dependency index cache (zero per-frame allocations and zero disk I/O in Draw)
+    private IReadOnlyList<WorkflowGraph>? _cachedDepIndexSource;
+    private WorkflowDependencyIndex _cachedDepIndex = WorkflowDependencyIndex.Build([]);
+    private string _wfPickerSearch = string.Empty;
+    private bool _updateCallerRefsOnRename = true;
+
     // 1-click "+ Add Next / + Branch" popup state
     private string? _addNextSourceNodeId;
     private string? _addNextSourcePortId;
@@ -1611,6 +1617,68 @@ public sealed partial class RunnerHudWindow
                 if (UiTheme.DrawAccentButton("Capture Open Addons###pickAddons"))
                     CaptureOpenAddonsIntoNodeAsync(node.Id, p.Key);
             }
+            else if (p.FieldType == ParameterFieldType.WorkflowPicker)
+            {
+                var depIndex = GetCachedDependencyIndex(out var cachedList);
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(180f);
+                var preview = string.IsNullOrWhiteSpace(str) ? "(Pick workflow...)" : str;
+                if (ImGui.BeginCombo("###pickWf", preview))
+                {
+                    ImGui.SetNextItemWidth(-1f);
+                    ImGui.InputTextWithHint("##wfPickSearch", "Filter workflows...", ref _wfPickerSearch, 64);
+                    ImGui.Separator();
+
+                    var filter = _wfPickerSearch.Trim();
+                    var anyMatch = false;
+                    foreach (var cand in cachedList)
+                    {
+                        if (string.Equals(cand.Id, wf.Id, StringComparison.Ordinal))
+                            continue;
+                        if (depIndex.WouldCreateCycle(wf.Id, cand.Id))
+                            continue;
+                        if (filter.Length > 0 &&
+                            !cand.Id.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                            !cand.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        anyMatch = true;
+                        var isSel = string.Equals(cand.Id, str, StringComparison.Ordinal);
+                        if (ImGui.Selectable($"{cand.Name} ({cand.Id})###wfOpt_{cand.Id}", isSel))
+                        {
+                            SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
+                                _editingWorkflow!, node.Id, p.Key, WorkflowValue.FromString(cand.Id)));
+                        }
+                    }
+
+                    if (!anyMatch)
+                        ImGui.TextDisabled("No eligible sub-workflows.");
+
+                    ImGui.EndCombo();
+                }
+
+                var targetWf = cachedList.FirstOrDefault(w => string.Equals(w.Id, str.Trim(), StringComparison.Ordinal));
+                if (targetWf is not null)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton("Open###openSubWf"))
+                        OpenWorkflowInEditor(targetWf);
+
+                    var targetContract = WorkflowContractInfo.FromGraph(targetWf);
+                    if (targetContract.Inputs.Count > 0 || targetContract.Outputs.Count > 0 || targetContract.HasReturnNode)
+                    {
+                        var inDesc = targetContract.Inputs.Count > 0
+                            ? string.Join(", ", targetContract.Inputs.Select(static v => v.Required ? $"{v.Name}*" : v.Name))
+                            : "none";
+                        var outDesc = targetContract.Outputs.Count > 0
+                            ? string.Join(", ", targetContract.Outputs.Select(static v => v.Name))
+                            : (targetContract.HasReturnNode ? "core.return" : "none");
+                        ImGui.TextDisabled($"Contract — In: {inDesc} | Out: {outDesc}");
+                    }
+                }
+            }
             else
             {
                 DrawLivePickerButtons(node, p);
@@ -1952,10 +2020,35 @@ public sealed partial class RunnerHudWindow
 
                 ImGui.TableNextColumn();
                 var exp = def.Exposed;
-                if (ImGui.Checkbox("###vexp", ref exp))
+                if (ImGui.Checkbox("HUD###vexp", ref exp))
                 {
                     var (next, _) = WorkflowGraphEditor.UpdateVariable(_editingWorkflow!, key, exposed: exp);
                     SetEditingWorkflow(next);
+                }
+                ImGui.SameLine();
+                var dir = WorkflowContractInfo.NormalizeDirection(def.Direction);
+                ImGui.SetNextItemWidth(68f);
+                if (ImGui.BeginCombo("###vdir", dir))
+                {
+                    foreach (var d in new[] { "local", "input", "output", "inout" })
+                    {
+                        if (ImGui.Selectable(d, dir == d))
+                        {
+                            var (next, _) = WorkflowGraphEditor.UpdateVariable(_editingWorkflow!, key, direction: d);
+                            SetEditingWorkflow(next);
+                        }
+                    }
+                    ImGui.EndCombo();
+                }
+                if (dir is "input" or "inout")
+                {
+                    ImGui.SameLine();
+                    var req = def.Required;
+                    if (ImGui.Checkbox("Req###vreq", ref req))
+                    {
+                        var (next, _) = WorkflowGraphEditor.UpdateVariable(_editingWorkflow!, key, required: req);
+                        SetEditingWorkflow(next);
+                    }
                 }
 
                 ImGui.TableNextColumn();
@@ -2001,6 +2094,32 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(-1f);
             if (ImGui.InputTextMultiline("Description###metaDesc", ref desc, 512, new Vector2(-1f, 64f)))
                 SetEditingWorkflow(WorkflowGraphEditor.UpdateMetadata(_editingWorkflow!, newDescription: desc));
+
+            var depIdx = GetCachedDependencyIndex(out _);
+            var lookupId = !string.IsNullOrEmpty(_editingOriginalId) ? _editingOriginalId : wf.Id;
+            var report = depIdx.GetReport(lookupId);
+            var contract = WorkflowContractInfo.FromGraph(wf);
+
+            if (!string.IsNullOrEmpty(_editingOriginalId) &&
+                !string.Equals(_editingOriginalId, wf.Id, StringComparison.Ordinal))
+            {
+                ImGui.Checkbox(
+                    $"Update references in caller workflows ({report.UsedBy.Count})###metaUpdRefs",
+                    ref _updateCallerRefsOnRename);
+            }
+
+            ImGui.Spacing();
+            UiTheme.DrawStatusPill(
+                report.UsedBy.Count > 0 ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor,
+                $"Used by {report.UsedBy.Count} workflow(s)");
+            ImGui.SameLine();
+            UiTheme.DrawStatusPill(
+                UiTheme.InfoAccentColor,
+                $"Contract: {contract.Inputs.Count} in · {contract.Outputs.Count} out{(contract.HasReturnNode ? " · Return" : "")}");
+            if (report.UsedBy.Count > 0)
+            {
+                ImGui.TextDisabled("Callers: " + string.Join(", ", report.UsedBy.Select(static r => $"{r.WorkflowName} ({r.WorkflowId})").Distinct()));
+            }
         }, FontAwesomeIcon.InfoCircle);
 
         ImGui.Spacing();
@@ -2538,19 +2657,36 @@ public sealed partial class RunnerHudWindow
 
         ImGui.TextColored(UiTheme.ErrorColor, $"Delete '{target.Name}' ({target.Id})?");
         ImGui.TextDisabled("This permanently removes the workflow JSON file.");
+
+        var usedBy = GetCachedDependencyIndex(out _)
+            .GetUsedBy(target.Id)
+            .Where(r => !string.Equals(r.WorkflowId, target.Id, StringComparison.Ordinal))
+            .ToList();
+        if (usedBy.Count > 0)
+        {
+            ImGui.Spacing();
+            ImGui.TextColored(UiTheme.WarningColor, $"Referenced by {usedBy.Count} sub-workflow call(s):");
+            foreach (var caller in usedBy)
+                ImGui.BulletText($"{caller.WorkflowName} ({caller.WorkflowId}) · node {caller.NodeId}");
+            ImGui.TextDisabled("Deleting this workflow will leave those callers broken.");
+        }
+
         var ctrlHeld = ImGui.GetIO().KeyCtrl;
         if (!ctrlHeld)
             ImGui.TextColored(UiTheme.WarningColor, "Hold Ctrl to unlock the Delete button.");
         ImGui.Spacing();
 
         ImGui.BeginDisabled(!ctrlHeld);
-        if (UiTheme.DrawDangerButton(ctrlHeld ? "Delete Permanently###delConfirm" : "Hold Ctrl to Delete###delConfirm"))
+        var confirmBtnLabel = ctrlHeld
+            ? (usedBy.Count > 0 ? "Delete Anyway###delConfirm" : "Delete Permanently###delConfirm")
+            : "Hold Ctrl to Delete###delConfirm";
+        if (UiTheme.DrawDangerButton(confirmBtnLabel))
         {
             var id = target.Id;
             var name = target.Name;
             RunBackgroundIo(() =>
             {
-                _repository.Delete(id);
+                _repository.DeleteGuarded(id, force: true);
                 return $"Deleted workflow '{name}'.";
             }, onSuccessUi: () =>
             {
@@ -2618,20 +2754,37 @@ public sealed partial class RunnerHudWindow
         ImGui.EndPopup();
     }
 
+    private WorkflowDependencyIndex GetCachedDependencyIndex(out IReadOnlyList<WorkflowGraph> cachedList)
+    {
+        cachedList = Volatile.Read(ref _cachedWorkflows);
+        if (!ReferenceEquals(cachedList, _cachedDepIndexSource))
+        {
+            _cachedDepIndex = WorkflowDependencyIndex.Build(cachedList);
+            _cachedDepIndexSource = cachedList;
+        }
+
+        return _cachedDepIndex;
+    }
+
     private void SaveEditingWorkflowAsync()
     {
         if (_editingWorkflow is null) return;
         var draft = WorkflowGraphEditor.Clone(_editingWorkflow);
         var origId = _editingOriginalId;
         var savingVersion = _editingVersion;
+        var updateCallerRefs = _updateCallerRefsOnRename;
 
         RunBackgroundIo(() =>
         {
             if (!string.IsNullOrEmpty(origId) && !string.Equals(origId, draft.Id, StringComparison.Ordinal))
-                _repository.SaveAndRename(origId, draft);
-            else
-                _repository.Save(draft);
+            {
+                var res = _repository.SaveAndRenameWithReferences(origId, draft, updateCallerRefs);
+                return res.UpdatedCallerIds.Count > 0
+                    ? $"Saved workflow '{draft.Name}' ({draft.Id}) and updated {res.UpdatedCallerIds.Count} caller(s)."
+                    : $"Saved workflow '{draft.Name}' ({draft.Id}).";
+            }
 
+            _repository.Save(draft);
             return $"Saved workflow '{draft.Name}' ({draft.Id}).";
         }, onSuccessUi: () =>
         {

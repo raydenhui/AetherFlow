@@ -297,9 +297,9 @@ test('100 seeded multi-pack node catalogs satisfy grouping, count, uniqueness, a
   }
 });
 
-test('NODE_GUIDE_META covers all 20 built-in node IDs with concise shortDesc', () => {
+test('NODE_GUIDE_META covers all 21 built-in node IDs with concise shortDesc', () => {
   const keys = Object.keys(NODE_GUIDE_META);
-  assert.equal(keys.length, 20);
+  assert.equal(keys.length, 21);
   assert.ok(NODE_GUIDE_META['game.completeTurnIn']);
   for (const key of keys) {
     const meta = NODE_GUIDE_META[key];

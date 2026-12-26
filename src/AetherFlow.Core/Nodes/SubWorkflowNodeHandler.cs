@@ -22,7 +22,7 @@ public sealed class SubWorkflowNodeHandler : INodeHandler
         ],
         Parameters:
         [
-            new ParameterDefinition("workflowId", "Sub-Workflow ID", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Target workflow ID to invoke."),
+            new ParameterDefinition("workflowId", "Sub-Workflow ID", ParameterFieldType.WorkflowPicker, WorkflowValue.FromString(string.Empty), true, "Target workflow ID to invoke."),
             new ParameterDefinition("inputBindings", "Input Bindings", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional JSON object or comma-separated childVar=expression pairs passed to the sub-workflow."),
             new ParameterDefinition("outputBindings", "Output Bindings", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional JSON object or comma-separated parentVar=childVar pairs copied back on completion.")
         ]);
@@ -92,9 +92,19 @@ public sealed class SubWorkflowNodeHandler : INodeHandler
                 return $"Invalid input binding '{entry}'. Variable name cannot be empty.";
 
             if (valueExpr.Contains("{{", StringComparison.Ordinal))
+            {
                 target[key] = await ctx.Expressions.ResolveValueAsync(WorkflowValue.FromString(valueExpr), exprCtx, ct).ConfigureAwait(false);
+            }
+            else if (valueExpr.StartsWith('{') || valueExpr.StartsWith('['))
+            {
+                if (!WorkflowValue.TryParseJsonStrict(valueExpr, out var jsonVal, out var jsonErr))
+                    return $"Invalid JSON literal in input binding '{key}': {jsonErr}";
+                target[key] = jsonVal;
+            }
             else
+            {
                 target[key] = await ctx.Expressions.EvaluateAsync(valueExpr, exprCtx, ct).ConfigureAwait(false);
+            }
         }
 
         return null;
@@ -230,5 +240,96 @@ public sealed class SubWorkflowNodeHandler : INodeHandler
         var tail = text[start..].Trim();
         if (tail.Length > 0) items.Add(tail);
         return items;
+    }
+
+    internal static bool TryParseInputBindingExpressions(
+        WorkflowValue raw,
+        out Dictionary<string, (string RawExpr, bool IsTemplate, bool IsLiteral)> entries,
+        out string? error)
+    {
+        entries = new Dictionary<string, (string, bool, bool)>(StringComparer.Ordinal);
+        error = null;
+
+        if (raw.Kind == WorkflowValueKind.Null)
+            return true;
+
+        var text = raw.Kind == WorkflowValueKind.Json ? (raw.StringValue ?? string.Empty).Trim() : raw.AsString().Trim();
+        if (string.IsNullOrEmpty(text))
+            return true;
+
+        if (text.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    error = "inputBindings JSON must be an object.";
+                    return false;
+                }
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var s = prop.Value.GetString() ?? string.Empty;
+                        var isTmpl = s.Contains("{{", StringComparison.Ordinal);
+                        entries[prop.Name] = (s, isTmpl, !isTmpl);
+                    }
+                    else
+                    {
+                        entries[prop.Name] = (prop.Value.GetRawText(), false, true);
+                    }
+                }
+                return true;
+            }
+            catch (JsonException ex)
+            {
+                error = $"Invalid JSON in inputBindings: {ex.Message}";
+                return false;
+            }
+        }
+
+        foreach (var entry in SplitBindings(text))
+        {
+            var eq = entry.IndexOf('=');
+            if (eq <= 0)
+            {
+                error = $"Invalid input binding '{entry}'. Expected 'childVar=expression'.";
+                return false;
+            }
+            var key = entry[..eq].Trim();
+            var valueExpr = entry[(eq + 1)..].Trim();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                error = $"Invalid input binding '{entry}'. Variable name cannot be empty.";
+                return false;
+            }
+            var isTmpl = valueExpr.Contains("{{", StringComparison.Ordinal);
+            if (!isTmpl && (valueExpr.StartsWith('{') || valueExpr.StartsWith('[')))
+            {
+                if (!WorkflowValue.TryParseJsonStrict(valueExpr, out _, out var jsonErr))
+                {
+                    error = $"Invalid JSON literal in input binding '{key}': {jsonErr}";
+                    return false;
+                }
+                entries[key] = (valueExpr, false, true);
+            }
+            else
+            {
+                entries[key] = (valueExpr, isTmpl, false);
+            }
+        }
+
+        return true;
+    }
+
+    internal static bool TryParseOutputBindingMap(
+        WorkflowValue raw,
+        out Dictionary<string, string> entries,
+        out string? error)
+    {
+        entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        error = ParseOutputBindings(raw, entries);
+        return error is null;
     }
 }

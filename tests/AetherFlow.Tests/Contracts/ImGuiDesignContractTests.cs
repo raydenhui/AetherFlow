@@ -66,11 +66,14 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_repository.Save(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.CreateNew(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.SaveAndRename(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.SaveAndRenameWithReferences(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Delete(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.DeleteGuarded(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.Rename(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.InstantiateTemplate(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ExportShareCode(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ImportInput(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.RenameWithReferences(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_config.Save(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
@@ -366,5 +369,20 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("Copy Packs Folder###setCopyPacksDir", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("_extensionHost.ListExtensions()", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("host.ReloadPacks()", panelsSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindow_ExposesSubWorkflowPickerUsedByGuardedDeleteAndReferenceRename()
+    {
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+
+        Assert.Contains("ParameterFieldType.WorkflowPicker", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("GetCachedDependencyIndex", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("##wfPickSearch", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Used by ", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("Referenced by ", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("SaveAndRenameWithReferences", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("DeleteGuarded", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("###metaUpdRefs", workflowsSrc, StringComparison.Ordinal);
     }
 }

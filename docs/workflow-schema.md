@@ -49,6 +49,7 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 
 ### Optional Metadata Fields
 - **`WorkflowGraph.updatedAtUtc`:** Optional UTC timestamp stamped automatically on save and rename for dashboard sorting.
+- **`WorkflowVariable` contract fields:** Optional `direction` (`"local"` | `"input"` | `"output"` | `"inout"`, default `"local"`), `required` (`bool`, default `false`), and `description` (`string?`). Existing v1 workflows omit these fields and default to `"local"`. When a sub-workflow finishes (naturally or via `core.return`), `WorkflowRunner` auto-wires all `"output"` and `"inout"` variables plus `core.return` fields onto `nodes.<callNodeId>.*`.
 - **`WorkflowNode.disabled`:** Optional `bool` flag (default `false`, omitted from JSON when `false` for schema v1 compatibility). When `true`, `WorkflowRunner` bypasses the node's handler and completion wait, records a `"skipped"` pin snapshot, and advances along its primary normal output port (`exec.out`, or first non-`exec.error` port).
 - **`WorkflowGraph.annotations`:** Optional array of pure-metadata canvas annotations (`WorkflowAnnotation`: `id`, `kind` = `"note"` | `"frame"`, `title`, `text`, `position`, `width`, `height`, `color` = `"amber"` | `"indigo"` | `"emerald"` | `"rose"` | `"slate"`). Omitted from JSON when null or empty for 100% `schemaVersion: 1` compatibility, and ignored completely by `WorkflowRunner`.
 - **`WorkflowNode.completion`:** Optional `NodeCompletionConfig` block for post-action verification (`enabled`, `preset`, `presetTarget`, `condition`, `pollIntervalMs`, `timeoutMs`, `stableForMs`, `onTimeout`). Omitted from JSON when `null` for full backward compatibility with schema v1 files.
@@ -59,8 +60,8 @@ Workflows are stored as UTF-8 JSON files under `<PluginConfigDir>/workflows/<id>
 - `id` must match `^[a-zA-Z0-9_-]{1,64}$` (enforced by `WorkflowValidator` and `WorkflowRepository` to prevent path traversal).
 - Every workflow must have **exactly one** `core.start` node, and `core.start` cannot be disabled (`START_NODE_DISABLED`).
 - Node IDs, edge IDs, and optional annotation IDs (when `annotations[]` is present) must be non-empty and unique, every edge must connect valid ports on existing nodes, and each `(fromNode, fromPort)` may have at most one outgoing edge.
-- Expression syntax, `{{ ... }}` templates, loop/delay bounds, completion condition syntax/bounds/presets, regex patterns, and static sub-workflow cycles are checked before execution.
-- `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, disabled nodes with multiple normal outgoing branches (`DISABLED_BRANCH_NODE`), completion timeouts that meet or exceed node timeout (`COMPLETION_EXCEEDS_NODE_TIMEOUT`), and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
+- Expression syntax, `{{ ... }}` templates, loop/delay bounds, completion condition syntax/bounds/presets, regex patterns, `core.return` `returnFields` JSON/expression syntax, `core.subWorkflow` `inputBindings`/`outputBindings` syntax, and static sub-workflow cycles are checked before execution. Dynamic `{{ ... }}` `workflowId` values bypass static contract/cycle checks and enforce `MaxCallDepth = 16` at runtime.
+- `ValidateForSave` warns on unknown/Ghost node types, missing sub-workflows, unbound required sub-workflow inputs with empty defaults (`MISSING_REQUIRED_SUBWORKFLOW_INPUT`), undeclared sub-workflow `outputBindings` (`UNDECLARED_SUBWORKFLOW_OUTPUT`), disabled nodes with multiple normal outgoing branches (`DISABLED_BRANCH_NODE`), completion timeouts that meet or exceed node timeout (`COMPLETION_EXCEEDS_NODE_TIMEOUT`), and variables whose names shadow reserved Game State namespaces (`SHADOWS_RESERVED_NAMESPACE`) so graphs stay saveable; `ValidateForRun` treats unknown node types and missing sub-workflows as hard errors.
 - **Variable types:** `"string"`, `"int"`, `"float"`, `"bool"`, and `"json"` (cached `JsonValuePayload` with `1 MiB` size cap and max nesting depth `32`). Variables marked `"exposed": true` appear as quick-tweak fields in the in-game ImGui Runner HUD.
 
 ### Resilience, Post-Action Completion & Error Routing
@@ -120,7 +121,7 @@ Live `GameStateSnapshot.WatchedItems` tracks up to 64 items across player bags (
 - **Normalization & priority:** FFXIV HQ ID offsets (`>= 1_000_000`) normalize to `itemId % 1_000_000`, item `0` is ignored, duplicates are merged, and user-pinned IDs (`Configuration.WatchedItemIds`) take strict priority within the 64-item cap.
 - **Authoritative runtime reads:** Workflow execution still evaluates `itemCount(...)` and `inventory.*(...)` via micro-dispatched `IGameGateway.GetItemCountAsync` so branch conditions always read exact authoritative counts.
 
-## Built-In MVP Node Catalog (20 Nodes)
+## Built-In MVP Node Catalog (21 Nodes)
 
 All MVP nodes are standalone and require no external plugins. Parameters may include optional `visibleWhen` metadata (`{ "paramKey": "...", "values": [...] }`) so both the Web Studio and In-Game ImGui Editor hide irrelevant fields for the active mode. All 8 `game.*` nodes set `supportsCompletionCondition: true`, clamp `settleMs` up to `10000 ms`, and ship safer real-game settle defaults (`400–600 ms`) while honoring explicit `settleMs` values saved in existing v1 workflows.
 
@@ -134,7 +135,8 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | | `core.forEach` | `exec.body`, `exec.done`, `exec.error` | Iterates a snapshotted JSON array item-by-item or in batches (`batchSize` 1–1000), exposing `itemVar`/`indexVar` and `$item`/`$index`. |
 | | `core.delay` | `exec.out` | Off-thread async wait (`durationMs`). |
 | | `core.waitUntil` | `exec.out`, `exec.error` | Polls an expression off-thread every `pollIntervalMs` until true. |
-| | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by ID with isolated variables, optional input/output bindings, and call-depth protection. |
+| | `core.subWorkflow` | `exec.out`, `exec.error` | Invokes another workflow by `WorkflowPicker` ID with isolated variables, auto-wired `output`/`inout`/`core.return` fields onto `nodes.<callNodeId>.*`, optional input/output bindings, and static contract validation (`MISSING_REQUIRED_SUBWORKFLOW_INPUT`, `UNDECLARED_SUBWORKFLOW_OUTPUT`). |
+| | `core.return` | `exec.error` | Terminal early-return node ending the current workflow or sub-workflow frame cleanly and merging evaluated `returnFields` JSON expressions with `output`/`inout` variables onto `nodes.<callNodeId>.*`. |
 | **State & Data** | `core.setVariable` | `exec.out`, `exec.error` | Evaluates an expression and writes `vars.<name>`. |
 | | `core.transform` | `exec.out`, `exec.error` | Reshapes JSON payloads off-thread (`setFields`, `parseJson`, `filterArray`, `mapArray`) and optionally stores into `targetVar`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |

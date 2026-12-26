@@ -5,7 +5,8 @@ namespace AetherFlow.Core.Runtime;
 public enum NodeOutcomeKind
 {
     Next,
-    Fault
+    Fault,
+    Return
 }
 
 public sealed record SubWorkflowCallRequest(
@@ -23,6 +24,9 @@ public readonly record struct NodeResult(
 {
     public static NodeResult Next(string port = "exec.out", IReadOnlyDictionary<string, WorkflowValue>? outputs = null)
         => new(NodeOutcomeKind.Next, ExecOutPort: port, Outputs: outputs);
+
+    public static NodeResult Return(IReadOnlyDictionary<string, WorkflowValue>? outputs = null)
+        => new(NodeOutcomeKind.Return, Outputs: outputs);
 
     public static NodeResult Fault(string code, string message, IReadOnlyDictionary<string, WorkflowValue>? outputs = null)
         => new(NodeOutcomeKind.Fault, Outputs: outputs, ErrorCode: code, ErrorMessage: message);

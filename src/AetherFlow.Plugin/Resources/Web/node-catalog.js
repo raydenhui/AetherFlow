@@ -201,6 +201,19 @@ export const NODE_GUIDE_META = {
       outputBindings: 'doneCount=completed'
     }
   },
+  'core.return': {
+    shortDesc: 'Ends the current workflow or sub-workflow early with outputs.',
+    tip: 'Returned fields merge with output/inout variables onto nodes.<callNodeId>.*.',
+    portNotes: {
+      'exec.in': 'Terminates the current frame cleanly.',
+      'exec.error': 'Taken if returnFields JSON or expression evaluation faults.'
+    },
+    outputs: [
+      { key: '<field>', copyKey: 'result', type: 'any', desc: 'Evaluated fields from returnFields.' }
+    ],
+    errors: ['INVALID_RETURN_CONFIG', 'EXPRESSION_ERROR', 'TIMEOUT'],
+    exampleConfig: { returnFields: '{"done":"true","count":"vars.completed"}' }
+  },
   'core.setVariable': {
     shortDesc: 'Evaluates an expression and writes to vars.<name>.',
     tip: 'Declare defaults in the Variables tab so counters never start null.',
@@ -461,6 +474,7 @@ function formatFieldTypeLabel(fieldType, options) {
     npcpicker: 'NpcPicker',
     itempicker: 'ItemPicker',
     addonpicker: 'AddonPicker',
+    workflowpicker: 'WorkflowPicker',
     select: 'Select'
   };
   return labels[ft] || String(fieldType || 'String');

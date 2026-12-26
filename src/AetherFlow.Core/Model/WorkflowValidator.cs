@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
@@ -913,6 +914,58 @@ public static class WorkflowValidator
             }
         }
 
+        if (string.Equals(node.Type, "core.return", StringComparison.Ordinal) &&
+            node.Config.TryGetValue("returnFields", out var retFieldsVal) &&
+            retFieldsVal.Kind == WorkflowValueKind.String &&
+            retFieldsVal.StringValue is not null)
+        {
+            if (!Nodes.TransformNodeHandler.TryParseFieldsObject(retFieldsVal.StringValue, out var retDoc, out var retErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_RETURN_CONFIG",
+                    $"Node '{node.Id}' parameter 'returnFields' is not a valid JSON object: {retErr}",
+                    NodeId: node.Id));
+            }
+            else
+            {
+                using (retDoc)
+                {
+                    foreach (var prop in retDoc.RootElement.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind != JsonValueKind.String)
+                            continue;
+
+                        var text = prop.Value.GetString() ?? string.Empty;
+                        if (text.Contains("{{", StringComparison.Ordinal))
+                        {
+                            var tmplErr = ExpressionEvaluator.ValidateTemplate(text);
+                            if (tmplErr is not null)
+                            {
+                                issues.Add(new ValidationIssue(
+                                    ValidationSeverity.Error,
+                                    "INVALID_TEMPLATE",
+                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid template syntax: {tmplErr}",
+                                    NodeId: node.Id));
+                            }
+                        }
+                        else
+                        {
+                            var exprErr = ExpressionEvaluator.ValidateSyntax(text);
+                            if (exprErr is not null)
+                            {
+                                issues.Add(new ValidationIssue(
+                                    ValidationSeverity.Error,
+                                    "INVALID_EXPRESSION",
+                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid expression syntax: {exprErr}",
+                                    NodeId: node.Id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (string.Equals(node.Type, "core.delay", StringComparison.Ordinal) &&
             TryGetLiteralInt(node.Config, "durationMs", out var durationMs) &&
             durationMs < 0)
@@ -1069,6 +1122,66 @@ public static class WorkflowValidator
         bool strictRunMode,
         List<ValidationIssue> issues)
     {
+        // Validate inputBindings and outputBindings syntax regardless of whether workflowId is dynamic.
+        Dictionary<string, (string RawExpr, bool IsTemplate, bool IsLiteral)>? parsedInputs = null;
+        if (node.Config.TryGetValue("inputBindings", out var rawInBindings))
+        {
+            if (!Nodes.SubWorkflowNodeHandler.TryParseInputBindingExpressions(rawInBindings, out parsedInputs, out var inErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_INPUT_BINDINGS",
+                    $"Sub-workflow node '{node.Id}' has invalid inputBindings: {inErr}",
+                    NodeId: node.Id));
+            }
+            else
+            {
+                foreach (var (childKey, entry) in parsedInputs)
+                {
+                    if (entry.IsLiteral)
+                        continue;
+
+                    if (entry.IsTemplate)
+                    {
+                        var tmplErr = ExpressionEvaluator.ValidateTemplate(entry.RawExpr);
+                        if (tmplErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TEMPLATE",
+                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid template syntax: {tmplErr}",
+                                NodeId: node.Id));
+                        }
+                    }
+                    else
+                    {
+                        var exprErr = ExpressionEvaluator.ValidateSyntax(entry.RawExpr);
+                        if (exprErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_EXPRESSION",
+                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid expression syntax: {exprErr}",
+                                NodeId: node.Id));
+                        }
+                    }
+                }
+            }
+        }
+
+        Dictionary<string, string>? parsedOutputs = null;
+        if (node.Config.TryGetValue("outputBindings", out var rawOutBindings))
+        {
+            if (!Nodes.SubWorkflowNodeHandler.TryParseOutputBindingMap(rawOutBindings, out parsedOutputs, out var outErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_OUTPUT_BINDINGS",
+                    $"Sub-workflow node '{node.Id}' has invalid outputBindings: {outErr}",
+                    NodeId: node.Id));
+            }
+        }
+
         if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
             wfIdVal.Kind != WorkflowValueKind.String ||
             string.IsNullOrWhiteSpace(wfIdVal.StringValue))
@@ -1121,6 +1234,47 @@ public static class WorkflowValidator
                 NodeId: node.Id,
                 ParamKey: "workflowId"));
             return;
+        }
+
+        // Contract check 1: Required child inputs without binding or non-empty default.
+        var contract = WorkflowContractInfo.FromGraph(targetGraph);
+        foreach (var reqInput in contract.Inputs)
+        {
+            if (!reqInput.Required)
+                continue;
+
+            var hasBinding = parsedInputs is not null && parsedInputs.ContainsKey(reqInput.Name);
+            var hasDefault = reqInput.Default.Kind != WorkflowValueKind.Null &&
+                             !(reqInput.Default.Kind == WorkflowValueKind.String && string.IsNullOrWhiteSpace(reqInput.Default.StringValue));
+
+            if (!hasBinding && !hasDefault)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "MISSING_REQUIRED_SUBWORKFLOW_INPUT",
+                    $"Sub-workflow node '{node.Id}' does not bind required input '{reqInput.Name}' of '{targetGraph.Name}' ({targetId}).",
+                    NodeId: node.Id));
+            }
+        }
+
+        // Contract check 2: Output bindings referencing undeclared child variables/return fields.
+        if (parsedOutputs is { Count: > 0 })
+        {
+            var declaredChildOutputs = new HashSet<string>(targetGraph.Variables.Keys, StringComparer.Ordinal);
+            foreach (var o in contract.Outputs)
+                declaredChildOutputs.Add(o.Name);
+
+            foreach (var (parentVar, childKey) in parsedOutputs)
+            {
+                if (!declaredChildOutputs.Contains(childKey))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Warning,
+                        "UNDECLARED_SUBWORKFLOW_OUTPUT",
+                        $"Sub-workflow node '{node.Id}' binds '{parentVar}' from undeclared child output '{childKey}' on '{targetGraph.Name}' ({targetId}).",
+                        NodeId: node.Id));
+                }
+            }
         }
 
         var stack = new HashSet<string>(StringComparer.Ordinal) { rootGraph.Id };

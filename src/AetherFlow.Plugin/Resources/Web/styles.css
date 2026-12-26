@@ -4937,6 +4937,107 @@ textarea.input {
   word-break: break-word;
 }
 
+/* Sub-Workflow Breadcrumb & Contract Panel */
+.subwf-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  max-width: 280px;
+  overflow: hidden;
+}
+.subwf-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.subwf-crumb-sep {
+  color: var(--muted);
+  font-size: 11px;
+}
+.wf-picker-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wf-picker-search {
+  height: 28px;
+  font-size: 11.5px;
+}
+.wf-contract-panel {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wf-contract-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.wf-contract-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.wf-contract-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.wf-contract-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.wf-contract-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.var-dir-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.var-dir-badge.is-output {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+.var-dir-badge.is-inout {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+}
+
 /* Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   .nodes-main,

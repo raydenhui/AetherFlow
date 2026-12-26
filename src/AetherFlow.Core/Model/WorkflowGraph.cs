@@ -12,6 +12,9 @@ public sealed record WorkflowVariable
     public WorkflowValue Default { get; init; } = WorkflowValue.Null;
     public bool Exposed { get; init; }
     public string Label { get; init; } = string.Empty;
+    public string Direction { get; init; } = "local";
+    public bool Required { get; init; } = false;
+    public string? Description { get; init; }
 }
 
 public sealed record WorkflowNode
