@@ -280,6 +280,9 @@ public sealed class WorkflowRepository : IWorkflowResolver
             }
         }
 
+        if (!overwrite)
+            return CreateNew(normalized);
+
         Save(normalized);
         return Get(normalized.Id) ?? normalized;
     }
@@ -290,8 +293,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         var created = WorkflowTemplates.TryCreate(templateId, idOverride: id, nameOverride: name, existingIds: existingIds)
             ?? throw new InvalidOperationException($"Unknown starter template '{templateId}'.");
 
-        Save(created);
-        return Get(created.Id) ?? created;
+        return CreateNew(created);
     }
 
     public string ExportJson(string id)

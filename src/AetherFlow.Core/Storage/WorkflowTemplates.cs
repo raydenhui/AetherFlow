@@ -64,7 +64,11 @@ public static class WorkflowTemplates
             Factory: BuildSubWorkflowCallerTemplate)
     ];
 
-    public static IReadOnlyList<WorkflowTemplateSummary> GetSummaries()
+    private static readonly IReadOnlyList<WorkflowTemplateSummary> CachedSummaries = BuildSummaries();
+
+    public static IReadOnlyList<WorkflowTemplateSummary> GetSummaries() => CachedSummaries;
+
+    private static WorkflowTemplateSummary[] BuildSummaries()
     {
         var summaries = new WorkflowTemplateSummary[Entries.Length];
         for (var i = 0; i < Entries.Length; i++)
@@ -312,7 +316,7 @@ public static class WorkflowTemplates
                 Position = new(1100, 60),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["maxClicks"] = WorkflowValue.FromInt(15),
+                    ["skipIfClosed"] = WorkflowValue.FromBool(true),
                     ["settleMs"] = WorkflowValue.FromInt(400)
                 }
             },
@@ -374,7 +378,7 @@ public static class WorkflowTemplates
                 Position = new(280, 120),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["maxClicks"] = WorkflowValue.FromInt(20),
+                    ["skipIfClosed"] = WorkflowValue.FromBool(true),
                     ["settleMs"] = WorkflowValue.FromInt(400)
                 }
             },
@@ -401,7 +405,7 @@ public static class WorkflowTemplates
                 Position = new(840, 120),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["condition"] = WorkflowValue.FromString("!character.isOccupied && !ui.isAddonReady(\"Talk\")"),
+                    ["condition"] = WorkflowValue.FromString("!character.isOccupied && !ui.addonVisible(\"Talk\")"),
                     ["pollIntervalMs"] = WorkflowValue.FromInt(150)
                 },
                 Resilience = new() { TimeoutMs = 10000 }
