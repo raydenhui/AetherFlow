@@ -52,6 +52,9 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
         => _inner.SearchItemsAsync(query, limit, ct);
 
+    public string? ResolveLuminaSheetRef(string sheetRef)
+        => _inner.ResolveLuminaSheetRef(sheetRef);
+
     public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

@@ -1031,6 +1031,43 @@ public static class WorkflowValidator
                         ParamKey: "textPattern"));
                 }
             }
+
+            if (node.Config.TryGetValue("localePatterns", out var localePatternsVal) &&
+                localePatternsVal.Kind == WorkflowValueKind.String &&
+                !string.IsNullOrWhiteSpace(localePatternsVal.StringValue) &&
+                !localePatternsVal.StringValue.Contains("{{", StringComparison.Ordinal))
+            {
+                foreach (var kv in Nodes.SelectMenuNodeHandler.ParseLocalePatterns(localePatternsVal.StringValue))
+                {
+                    try
+                    {
+                        _ = new Regex(kv.Value, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50));
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        issues.Add(new ValidationIssue(
+                            ValidationSeverity.Error,
+                            "INVALID_LOCALE_PATTERN",
+                            $"Node '{node.Id}' has invalid regex in localePatterns[{kv.Key}]: {ex.Message}",
+                            NodeId: node.Id,
+                            ParamKey: "localePatterns"));
+                    }
+                }
+            }
+
+            if (node.Config.TryGetValue("luminaSheetRef", out var sheetRefVal) &&
+                sheetRefVal.Kind == WorkflowValueKind.String &&
+                !string.IsNullOrWhiteSpace(sheetRefVal.StringValue) &&
+                !sheetRefVal.StringValue.Contains("{{", StringComparison.Ordinal) &&
+                !Nodes.SelectMenuNodeHandler.IsValidLuminaSheetRef(sheetRefVal.StringValue))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_LUMINA_SHEET_REF",
+                    $"Node '{node.Id}' has invalid luminaSheetRef '{sheetRefVal.StringValue}'. Expected 'Sheet:RowId[:Column]' (e.g. 'Addon:1234').",
+                    NodeId: node.Id,
+                    ParamKey: "luminaSheetRef"));
+            }
         }
 
         // Deprecation guidance and mode check for legacy game.leveAction modes moved to dedicated nodes.

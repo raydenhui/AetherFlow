@@ -1,3 +1,4 @@
+using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 
 namespace AetherFlow.Core.Abstractions;
@@ -39,6 +40,7 @@ public sealed record PluginSettingsSnapshot
     public int DefaultNodeTimeoutMs { get; init; } = 10_000;
     public int DefaultMaxRetries { get; init; } = 0;
     public string Theme { get; init; } = "dark";
+    public string Language { get; init; } = LocalizationCatalog.AutoLanguage;
     public string DefaultEdgeStyle { get; init; } = "bezier";
     public bool FloatLoopEdgesAboveNodes { get; init; } = true;
     public bool ShowEdgeArrows { get; init; } = true;
@@ -81,6 +83,7 @@ public sealed record PluginSettingsSnapshot
         var theme = string.Equals(raw.Theme, "light", StringComparison.OrdinalIgnoreCase)
             ? "light"
             : "dark";
+        var language = LocalizationCatalog.NormalizeSetting(raw.Language);
 
         var edgeStyle = raw.DefaultEdgeStyle?.Trim().ToLowerInvariant() switch
         {
@@ -116,6 +119,7 @@ public sealed record PluginSettingsSnapshot
             DefaultNodeTimeoutMs = timeout,
             DefaultMaxRetries = retries,
             Theme = theme,
+            Language = language,
             DefaultEdgeStyle = edgeStyle,
             CanvasWheelMode = wheelMode,
             LogLevel = logLevel,
@@ -148,6 +152,7 @@ public sealed record PluginSettingsUpdate
     public int? DefaultNodeTimeoutMs { get; init; }
     public int? DefaultMaxRetries { get; init; }
     public string? Theme { get; init; }
+    public string? Language { get; init; }
     public string? DefaultEdgeStyle { get; init; }
     public bool? FloatLoopEdgesAboveNodes { get; init; }
     public bool? ShowEdgeArrows { get; init; }
@@ -183,6 +188,7 @@ public sealed record PluginSettingsUpdate
             DefaultNodeTimeoutMs = DefaultNodeTimeoutMs ?? current.DefaultNodeTimeoutMs,
             DefaultMaxRetries = DefaultMaxRetries ?? current.DefaultMaxRetries,
             Theme = Theme ?? current.Theme,
+            Language = Language ?? current.Language,
             DefaultEdgeStyle = DefaultEdgeStyle ?? current.DefaultEdgeStyle,
             FloatLoopEdgesAboveNodes = FloatLoopEdgesAboveNodes ?? current.FloatLoopEdgesAboveNodes,
             ShowEdgeArrows = ShowEdgeArrows ?? current.ShowEdgeArrows,

@@ -33,6 +33,7 @@ public sealed record GameStateSnapshot
     public bool IsBoundByDuty { get; init; }
     public bool IsDutyPopped { get; init; }
     public uint TerritoryType { get; init; }
+    public string ClientLanguage { get; init; } = "en";
     public Vec3 PlayerPosition { get; init; }
     public long Gil { get; init; }
     public int LeveAllowances { get; init; }

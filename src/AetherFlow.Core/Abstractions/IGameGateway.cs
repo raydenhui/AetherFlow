@@ -60,4 +60,10 @@ public interface IGameGateway
     /// Searches the cached item catalog off-thread (zero main-thread cost).
     /// </summary>
     Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// Resolves an optional "Sheet:RowId[:Column]" reference (e.g. "Addon:1234") from the client's
+    /// cached read-only Excel data off-thread (zero main-thread frame cost). Returns null when unavailable.
+    /// </summary>
+    string? ResolveLuminaSheetRef(string sheetRef) => null;
 }
