@@ -452,6 +452,7 @@
         <button id="btn-sel-disconnect" class="btn btn-ghost btn-xs" type="button" title="Disconnect all wires touching selected nodes" data-i18n="sel.disconnect">Disconnect</button>
         <div id="selection-bar-ext-slot" class="sel-bar-ext-slot">
           <button id="btn-sel-mute" class="btn btn-ghost btn-xs" type="button" title="Mute or unmute selected nodes (D)" data-i18n="sel.mute">Mute</button>
+          <button id="btn-sel-extract" class="btn btn-ghost btn-xs" type="button" title="Extract selected nodes into a reusable sub-workflow">Extract Sub-workflow</button>
         </div>
         <div class="dock-divider"></div>
         <button id="btn-sel-delete" class="btn btn-danger-soft btn-xs" type="button" title="Delete selected nodes (Del)" data-i18n="sel.delete">Delete</button>
@@ -735,6 +736,33 @@
         <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs" type="button" data-i18n="common.close">Close</button>
       </div>
       <div id="shortcuts-body" class="shortcuts-body"></div>
+    </div>
+  </div>
+
+  <!-- Inline Extract Selection to Sub-Workflow Modal -->
+  <div id="extract-subwf-backdrop" class="dialog-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ext-sub-title">
+    <div class="dialog extract-subwf-dialog">
+      <div class="dialog-header">
+        <span id="ext-sub-title">Extract Selection to Sub-Workflow</span>
+        <button id="ext-sub-close" class="btn btn-ghost btn-xs" type="button">Close</button>
+      </div>
+      <div class="dialog-body">
+        <div>
+          <label class="field-label" for="ext-sub-name" style="display:block;margin-bottom:5px;">Sub-Workflow Name</label>
+          <input id="ext-sub-name" class="input" type="text" placeholder="Reusable Turn-In Step" />
+        </div>
+        <div>
+          <label class="field-label" for="ext-sub-id" style="display:block;margin-bottom:5px;">Sub-Workflow ID</label>
+          <input id="ext-sub-id" class="input mono" type="text" placeholder="reusable-turn-in-step" />
+        </div>
+        <div id="ext-sub-preview" class="extract-subwf-preview"></div>
+        <div class="extract-subwf-note">Creates the new child workflow on disk and replaces the selected nodes on this canvas in 1 undoable step (Ctrl+Z restores the parent canvas; the new child workflow remains saved).</div>
+        <div id="ext-sub-error" class="dialog-error hidden"></div>
+      </div>
+      <div class="dialog-footer">
+        <button id="ext-sub-cancel" class="btn" type="button">Cancel</button>
+        <button id="ext-sub-confirm" class="btn btn-primary" type="button">Extract Sub-workflow</button>
+      </div>
     </div>
   </div>
 

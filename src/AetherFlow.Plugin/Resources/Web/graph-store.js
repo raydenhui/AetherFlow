@@ -3419,6 +3419,135 @@ export function filterTemplates(templates, { category = 'all', search = '' } = {
   });
 }
 
+export function canOfferExtractSubWorkflow(workflow, selectedIds) {
+  if (!workflow || !Array.isArray(workflow.nodes)) {
+    return { ok: false, reason: 'No workflow loaded.', nodeIds: [] };
+  }
+
+  const rawList = Array.isArray(selectedIds)
+    ? selectedIds
+    : (selectedIds instanceof Set ? Array.from(selectedIds) : []);
+  const nodesById = new Map(workflow.nodes.map((n) => [n.id, n]));
+  const nodeIds = [];
+  const selectedSet = new Set();
+
+  for (const raw of rawList) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (!id || selectedSet.has(id)) continue;
+    const node = nodesById.get(id);
+    if (!node) {
+      return { ok: false, reason: `Node "${id}" was not found.`, nodeIds: [] };
+    }
+    if (node.type === 'core.start') {
+      return { ok: false, reason: 'Cannot extract the Start node into a sub-workflow.', nodeIds: [] };
+    }
+    selectedSet.add(id);
+    nodeIds.push(id);
+  }
+
+  if (nodeIds.length === 0) {
+    return { ok: false, reason: 'Select one or more non-start nodes to extract.', nodeIds: [] };
+  }
+
+  const edges = Array.isArray(workflow.edges) ? workflow.edges : [];
+  const incomingTargets = new Set();
+  const internalIncoming = new Set();
+  const normalExitTargets = new Set();
+  const errorExitTargets = new Set();
+
+  for (const e of edges) {
+    const fromIn = selectedSet.has(e.fromNode);
+    const toIn = selectedSet.has(e.toNode);
+    if (fromIn && toIn) {
+      internalIncoming.add(e.toNode);
+    } else if (!fromIn && toIn) {
+      incomingTargets.add(e.toNode);
+    } else if (fromIn && !toIn) {
+      const key = `${e.toNode}::${e.toPort}`;
+      if (e.fromPort === 'exec.error') errorExitTargets.add(key);
+      else normalExitTargets.add(key);
+    }
+  }
+
+  if (incomingTargets.size > 1) {
+    return {
+      ok: false,
+      reason: `Selection has ${incomingTargets.size} entry nodes; select a single-entry subgraph.`,
+      nodeIds
+    };
+  }
+
+  if (incomingTargets.size === 0) {
+    const internalRoots = nodeIds.filter((id) => !internalIncoming.has(id));
+    if (internalRoots.length > 1) {
+      return {
+        ok: false,
+        reason: `Selection has ${internalRoots.length} disconnected entry nodes.`,
+        nodeIds
+      };
+    }
+  }
+
+  if (normalExitTargets.size > 1) {
+    return {
+      ok: false,
+      reason: `Selection exits to ${normalExitTargets.size} targets; select a single-exit subgraph.`,
+      nodeIds
+    };
+  }
+
+  if (errorExitTargets.size > 1) {
+    return {
+      ok: false,
+      reason: `Selection routes OnError to ${errorExitTargets.size} distinct targets.`,
+      nodeIds
+    };
+  }
+
+  return { ok: true, reason: '', nodeIds };
+}
+
+function normalizeLoadedWorkflow(workflow) {
+  const cloned = deepClone(workflow);
+  if (!Number.isInteger(cloned.schemaVersion)) cloned.schemaVersion = 1;
+  if (typeof cloned.description !== 'string') cloned.description = '';
+  if (!Array.isArray(cloned.requiredPacks)) cloned.requiredPacks = ['core.builtin'];
+  if (!cloned.variables || typeof cloned.variables !== 'object' || Array.isArray(cloned.variables)) {
+    cloned.variables = {};
+  }
+  if (!Array.isArray(cloned.nodes)) cloned.nodes = [];
+  if (!Array.isArray(cloned.edges)) cloned.edges = [];
+  cloned.triggersEnabled = Boolean(cloned.triggersEnabled);
+  if (Array.isArray(cloned.triggers) && cloned.triggers.length > 0) {
+    cloned.triggers = cloned.triggers.map((t, idx) => normalizeTrigger(t, idx + 1));
+  } else {
+    delete cloned.triggers;
+  }
+
+  for (const node of cloned.nodes) {
+    if (!node.position || typeof node.position !== 'object') {
+      node.position = { x: 0, y: 0 };
+    }
+    if (!node.config || typeof node.config !== 'object' || Array.isArray(node.config)) {
+      node.config = {};
+    }
+    // Normalize legacy game.closeAddons nodes so UI controls match runtime 'specific' mode.
+    if (node.type === 'game.closeAddons' &&
+        (!Object.prototype.hasOwnProperty.call(node.config, 'mode') || node.config.mode === undefined) &&
+        Object.prototype.hasOwnProperty.call(node.config, 'addonNames')) {
+      node.config.mode = 'specific';
+    }
+    if (!node.resilience || typeof node.resilience !== 'object' || Array.isArray(node.resilience)) {
+      node.resilience = { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };
+    }
+    if (node.completion === null || node.completion === undefined || typeof node.completion !== 'object' || Array.isArray(node.completion)) {
+      delete node.completion;
+    }
+  }
+
+  return cloned;
+}
+
 export class GraphStore {
   constructor(initialOrOptions = {}, maybeOptions = {}) {
     const hasInitialWorkflow =
@@ -3497,50 +3626,32 @@ export class GraphStore {
       return null;
     }
 
-    const cloned = deepClone(workflow);
-    if (!Number.isInteger(cloned.schemaVersion)) cloned.schemaVersion = 1;
-    if (typeof cloned.description !== 'string') cloned.description = '';
-    if (!Array.isArray(cloned.requiredPacks)) cloned.requiredPacks = ['core.builtin'];
-    if (!cloned.variables || typeof cloned.variables !== 'object' || Array.isArray(cloned.variables)) {
-      cloned.variables = {};
-    }
-    if (!Array.isArray(cloned.nodes)) cloned.nodes = [];
-    if (!Array.isArray(cloned.edges)) cloned.edges = [];
-    cloned.triggersEnabled = Boolean(cloned.triggersEnabled);
-    if (Array.isArray(cloned.triggers) && cloned.triggers.length > 0) {
-      cloned.triggers = cloned.triggers.map((t, idx) => normalizeTrigger(t, idx + 1));
-    } else {
-      delete cloned.triggers;
-    }
-
-    for (const node of cloned.nodes) {
-      if (!node.position || typeof node.position !== 'object') {
-        node.position = { x: 0, y: 0 };
-      }
-      if (!node.config || typeof node.config !== 'object' || Array.isArray(node.config)) {
-        node.config = {};
-      }
-      // Normalize legacy game.closeAddons nodes so UI controls match runtime 'specific' mode.
-      if (node.type === 'game.closeAddons' &&
-          (!Object.prototype.hasOwnProperty.call(node.config, 'mode') || node.config.mode === undefined) &&
-          Object.prototype.hasOwnProperty.call(node.config, 'addonNames')) {
-        node.config.mode = 'specific';
-      }
-      if (!node.resilience || typeof node.resilience !== 'object' || Array.isArray(node.resilience)) {
-        node.resilience = { timeoutMs: 10000, maxRetries: 0, retryDelayMs: 500 };
-      }
-      if (node.completion === null || node.completion === undefined || typeof node.completion !== 'object' || Array.isArray(node.completion)) {
-        delete node.completion;
-      }
-    }
-
-    this._workflow = cloned;
+    this._workflow = normalizeLoadedWorkflow(workflow);
     this._undoStack = [];
     this._redoStack = [];
     this._pendingDragBefore = null;
     this._savedSnapshot = serializeWorkflow(this._workflow);
     this._notify();
     return this._workflow;
+  }
+
+  /**
+   * Replaces the active workflow graph (e.g. after Extract Sub-Workflow) as a single atomic
+   * undoable edit while preserving `_savedSnapshot` so `isDirty` reflects unsaved parent changes.
+   */
+  replaceWorkflowGraph(nextWorkflow, recordHistory = true) {
+    if (!this._workflow || !nextWorkflow || typeof nextWorkflow !== 'object') return false;
+    this._flushPendingDrag();
+    const before = serializeWorkflow(this._workflow);
+    const normalized = normalizeLoadedWorkflow(nextWorkflow);
+    if (serializeWorkflow(normalized) === before) return false;
+
+    this._workflow = normalized;
+    if (recordHistory) {
+      this._pushUndo(before);
+    }
+    this._notify();
+    return true;
   }
 
   markSaved() {

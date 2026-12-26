@@ -7,6 +7,7 @@ import {
   KEYBOARD_SHORTCUTS,
   MAX_WATCHED_ITEMS,
   buildCommandPaletteItems,
+  canOfferExtractSubWorkflow,
   classifyContractBinding,
   computeBackEdgeIds,
   computeEdgeGeometry,
@@ -390,6 +391,7 @@ const els = {
   btnSelTidy: $('btn-sel-tidy'),
   btnSelDisconnect: $('btn-sel-disconnect'),
   btnSelMute: $('btn-sel-mute'),
+  btnSelExtract: $('btn-sel-extract'),
   btnSelDelete: $('btn-sel-delete'),
 
   inspectorDrawer: $('inspector-drawer'),
@@ -507,6 +509,14 @@ const els = {
   cmdPaletteBackdrop: $('cmd-palette-backdrop'),
   cmdPaletteInput: $('cmd-palette-input'),
   cmdPaletteList: $('cmd-palette-list'),
+  extractSubwfBackdrop: $('extract-subwf-backdrop'),
+  extSubClose: $('ext-sub-close'),
+  extSubName: $('ext-sub-name'),
+  extSubId: $('ext-sub-id'),
+  extSubPreview: $('ext-sub-preview'),
+  extSubError: $('ext-sub-error'),
+  extSubCancel: $('ext-sub-cancel'),
+  extSubConfirm: $('ext-sub-confirm'),
   toastStack: $('toast-stack')
 };
 
@@ -4834,6 +4844,13 @@ function renderSelectionBar() {
     els.btnSelMute.disabled = muteTarget.eligibleIds.length === 0;
     els.btnSelMute.textContent = muteTarget.nextDisabled ? 'Mute' : 'Unmute';
   }
+  if (els.btnSelExtract) {
+    const extractCheck = canOfferExtractSubWorkflow(wf, state.selectedNodeIds);
+    els.btnSelExtract.disabled = !extractCheck.ok;
+    els.btnSelExtract.title = extractCheck.ok
+      ? 'Extract selected nodes into a reusable sub-workflow'
+      : extractCheck.reason;
+  }
 
   els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
     const mode = btn.dataset.alignMode;
@@ -5552,12 +5569,14 @@ function openMultiSelectionContextMenu(clientX, clientY) {
   const hasExternalEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) !== state.selectedNodeIds.has(e.toNode));
   const hasAnyEdges = wf.edges.some((e) => state.selectedNodeIds.has(e.fromNode) || state.selectedNodeIds.has(e.toNode));
   const muteTarget = computeToggleMuteTarget(wf, state.selectedNodeIds);
+  const extractCheck = canOfferExtractSubWorkflow(wf, state.selectedNodeIds);
 
   showContextMenuAt(clientX, clientY, (menu) => {
     addCtxHeader(menu, `${count} Nodes Selected`);
     addCtxItem(menu, `Copy ${count} Nodes`, () => copySelectedNodes(), { shortcut: 'Ctrl+C', disabled: !hasNonStart });
     addCtxItem(menu, `Duplicate ${count} Nodes`, () => duplicateSelectedNodes(), { shortcut: 'Ctrl+D', disabled: !hasNonStart });
     addCtxItem(menu, `${muteTarget.nextDisabled ? 'Mute' : 'Unmute'} ${muteTarget.eligibleIds.length} Node${muteTarget.eligibleIds.length === 1 ? '' : 's'}`, () => toggleMuteSelectedNodes(state.selectedNodeIds), { shortcut: 'D', disabled: muteTarget.eligibleIds.length === 0 });
+    addCtxItem(menu, 'Extract Sub-workflow…', () => openExtractSubWorkflowModal(extractCheck.nodeIds), { disabled: !extractCheck.ok });
 
     addCtxSep(menu);
     addCtxItem(menu, 'Align Left', () => alignSelectedNodes('left'));
@@ -9178,7 +9197,184 @@ els.selAlignMenu.querySelectorAll('[data-align-mode]').forEach((btn) => {
 els.btnSelTidy.addEventListener('click', () => tidySelectedNodes());
 els.btnSelDisconnect.addEventListener('click', () => disconnectSelectedNodes());
 if (els.btnSelMute) els.btnSelMute.addEventListener('click', () => toggleMuteSelectedNodes());
+if (els.btnSelExtract) {
+  els.btnSelExtract.addEventListener('click', () => {
+    const check = canOfferExtractSubWorkflow(store.workflow, state.selectedNodeIds);
+    if (!check.ok) {
+      showToast(check.reason || 'Select a single-entry, single-exit subgraph to extract.');
+      return;
+    }
+    openExtractSubWorkflowModal(check.nodeIds);
+  });
+}
 els.btnSelDelete.addEventListener('click', () => deleteSelectedNodes());
+
+// Inline Extract Selection to Sub-Workflow Modal
+let extractSubwfState = null;
+
+function closeExtractSubWorkflowModal() {
+  extractSubwfState = null;
+  if (els.extractSubwfBackdrop) els.extractSubwfBackdrop.classList.add('hidden');
+  if (els.extSubError) els.extSubError.classList.add('hidden');
+}
+
+function renderExtractSubWorkflowPreview(previewRes, nodeCount) {
+  if (!els.extSubPreview) return;
+  if (!previewRes || !previewRes.ok) {
+    const msg = (previewRes && previewRes.error) || 'Unable to preview extracted contract.';
+    els.extSubPreview.innerHTML = `<div class="extract-subwf-note" style="color:var(--danger-text);">${escapeHtml(msg)}</div>`;
+    return;
+  }
+
+  const inputs = Array.isArray(previewRes.inferredInputs) ? previewRes.inferredInputs : [];
+  const outputs = Array.isArray(previewRes.inferredOutputs) ? previewRes.inferredOutputs : [];
+  const inouts = Array.isArray(previewRes.inferredInOuts) ? previewRes.inferredInOuts : [];
+
+  const renderChips = (items, badgeClass, emptyText) => {
+    if (items.length === 0) return `<span class="extract-subwf-note">${escapeHtml(emptyText)}</span>`;
+    return items.map((v) => `<span class="var-dir-badge ${badgeClass}">${escapeHtml(v)}</span>`).join('');
+  };
+
+  els.extSubPreview.innerHTML = `
+    <div class="extract-subwf-row">
+      <span class="extract-subwf-label">Selected Nodes:</span>
+      <span class="wf-contract-chip">${nodeCount} node${nodeCount === 1 ? '' : 's'}</span>
+    </div>
+    <div class="extract-subwf-row">
+      <span class="extract-subwf-label">Inferred Inputs:</span>
+      ${renderChips(inputs, '', 'None')}
+    </div>
+    <div class="extract-subwf-row">
+      <span class="extract-subwf-label">Inferred Outputs:</span>
+      ${renderChips(outputs, 'is-output', 'None')}
+    </div>
+    ${inouts.length > 0 ? `
+      <div class="extract-subwf-row">
+        <span class="extract-subwf-label">Inferred In/Out:</span>
+        ${renderChips(inouts, 'is-inout', 'None')}
+      </div>` : ''}
+  `;
+}
+
+async function openExtractSubWorkflowModal(nodeIds) {
+  const wf = store.workflow;
+  if (!wf || !Array.isArray(nodeIds) || nodeIds.length === 0) return;
+
+  closeContextMenu();
+  closeAlignMenu();
+
+  const defaultName = `${wf.name} Sub-Step`;
+  const defaultId = slugifyWorkflowId(`${wf.id}-sub`);
+  extractSubwfState = { nodeIds: [...nodeIds], idTouched: false, previewOk: false };
+
+  els.extSubName.value = defaultName;
+  els.extSubId.value = defaultId;
+  els.extSubError.classList.add('hidden');
+  els.extSubConfirm.disabled = true;
+  els.extSubPreview.innerHTML = '<div class="extract-subwf-note">Analyzing variable flow &amp; boundaries…</div>';
+  els.extractSubwfBackdrop.classList.remove('hidden');
+  els.extSubName.focus();
+  els.extSubName.select();
+
+  try {
+    const preview = await rpc('workflow.extractSubWorkflow', {
+      workflow: wf,
+      nodeIds,
+      newName: defaultName,
+      preview: true
+    });
+    if (!extractSubwfState) return;
+    if (preview && preview.suggestedId && !extractSubwfState.idTouched) {
+      els.extSubId.value = preview.suggestedId;
+    }
+    renderExtractSubWorkflowPreview(preview, nodeIds.length);
+    extractSubwfState.previewOk = Boolean(preview && preview.ok);
+    els.extSubConfirm.disabled = !extractSubwfState.previewOk;
+    if (!extractSubwfState.previewOk && preview && preview.error) {
+      els.extSubError.textContent = preview.error;
+      els.extSubError.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (!extractSubwfState) return;
+    els.extSubError.textContent = (err && err.message) ? err.message : String(err);
+    els.extSubError.classList.remove('hidden');
+    els.extSubConfirm.disabled = true;
+  }
+}
+
+if (els.extSubClose) els.extSubClose.addEventListener('click', closeExtractSubWorkflowModal);
+if (els.extSubCancel) els.extSubCancel.addEventListener('click', closeExtractSubWorkflowModal);
+if (els.extractSubwfBackdrop) {
+  els.extractSubwfBackdrop.addEventListener('mousedown', (e) => {
+    if (e.target === els.extractSubwfBackdrop) closeExtractSubWorkflowModal();
+  });
+}
+if (els.extSubName) {
+  els.extSubName.addEventListener('input', () => {
+    if (extractSubwfState && !extractSubwfState.idTouched) {
+      els.extSubId.value = slugifyWorkflowId(els.extSubName.value);
+    }
+  });
+}
+if (els.extSubId) {
+  els.extSubId.addEventListener('input', () => {
+    if (extractSubwfState) extractSubwfState.idTouched = true;
+  });
+}
+if (els.extSubConfirm) {
+  els.extSubConfirm.addEventListener('click', async () => {
+    if (!extractSubwfState || !store.workflow) return;
+    const newName = els.extSubName.value.trim();
+    const newId = els.extSubId.value.trim();
+    els.extSubError.classList.add('hidden');
+
+    if (!newName) {
+      els.extSubError.textContent = 'Sub-workflow name cannot be empty.';
+      els.extSubError.classList.remove('hidden');
+      return;
+    }
+    if (!SAFE_ID_RE.test(newId)) {
+      els.extSubError.textContent = 'Sub-workflow ID must be 1-64 chars: letters, digits, "-" or "_".';
+      els.extSubError.classList.remove('hidden');
+      return;
+    }
+
+    els.extSubConfirm.disabled = true;
+    els.extSubConfirm.textContent = 'Extracting…';
+    try {
+      const res = await rpc('workflow.extractSubWorkflow', {
+        workflow: store.workflow,
+        nodeIds: extractSubwfState.nodeIds,
+        newId,
+        newName,
+        preview: false
+      });
+
+      if (!res || !res.parentWorkflow || !res.childWorkflow) {
+        throw new Error('Extraction did not return updated parent and child workflows.');
+      }
+
+      // Apply parent replacement as 1 atomic undo step (Ctrl+Z restores the pre-extraction parent).
+      store.replaceWorkflowGraph(res.parentWorkflow, true);
+      closeExtractSubWorkflowModal();
+      setSelectedNodes(res.createdCallNodeId ? [res.createdCallNodeId] : [], { openDrawer: Boolean(res.createdCallNodeId) });
+      renderCanvas();
+      renderVariables();
+      await refreshWorkflowList();
+      if (res.createdCallNodeId) {
+        renderInspector();
+      }
+      scheduleValidate();
+      showToast(`Extracted "${res.childWorkflow.name}" (${res.childWorkflow.id}). Ctrl+Z restores parent (child stays saved).`);
+    } catch (err) {
+      els.extSubError.textContent = (err && err.message) ? err.message : String(err);
+      els.extSubError.classList.remove('hidden');
+    } finally {
+      els.extSubConfirm.disabled = false;
+      els.extSubConfirm.textContent = 'Extract Sub-workflow';
+    }
+  });
+}
 
 // Dialog
 els.dialogClose.addEventListener('click', closeDialog);
@@ -9775,6 +9971,7 @@ function hasOpenModalOrMenu() {
     !els.livePickerBackdrop.classList.contains('hidden') ||
     !els.templatesBackdrop.classList.contains('hidden') ||
     !els.importPreflightBackdrop.classList.contains('hidden') ||
+    !els.extractSubwfBackdrop.classList.contains('hidden') ||
     !els.shortcutsBackdrop.classList.contains('hidden') ||
     !els.exprRefBackdrop.classList.contains('hidden') ||
     !els.nodeDetailBackdrop.classList.contains('hidden') ||
@@ -9831,6 +10028,7 @@ window.addEventListener('keydown', (e) => {
     if (!els.quickNodePicker.classList.contains('hidden')) { closeQuickNodePicker(); return; }
     if (!els.templatesBackdrop.classList.contains('hidden')) { closeTemplatesModal(); return; }
     if (!els.importPreflightBackdrop.classList.contains('hidden')) { closeImportPreflightModal(); return; }
+    if (!els.extractSubwfBackdrop.classList.contains('hidden')) { closeExtractSubWorkflowModal(); return; }
     if (!els.livePickerBackdrop.classList.contains('hidden')) { closeLivePickerModal(); return; }
     if (!els.shortcutsBackdrop.classList.contains('hidden')) { closeShortcutsModal(); return; }
     if (!els.dialogBackdrop.classList.contains('hidden')) { closeDialog(); return; }
@@ -9851,6 +10049,7 @@ window.addEventListener('keydown', (e) => {
     const otherModalOpen = (
       !els.dialogBackdrop.classList.contains('hidden') ||
       !els.livePickerBackdrop.classList.contains('hidden') ||
+      !els.extractSubwfBackdrop.classList.contains('hidden') ||
       !els.shortcutsBackdrop.classList.contains('hidden') ||
       (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
       !els.templatesBackdrop.classList.contains('hidden') ||
@@ -9879,6 +10078,7 @@ window.addEventListener('keydown', (e) => {
     isEditableElement(document.activeElement) ||
     !els.cmdPaletteBackdrop.classList.contains('hidden') ||
     !els.dialogBackdrop.classList.contains('hidden') ||
+    !els.extractSubwfBackdrop.classList.contains('hidden') ||
     !els.livePickerBackdrop.classList.contains('hidden') ||
     (els.triggersBackdrop && !els.triggersBackdrop.classList.contains('hidden')) ||
     !els.templatesBackdrop.classList.contains('hidden') ||
