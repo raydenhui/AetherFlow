@@ -116,8 +116,9 @@ public sealed class TalkAdvanceNodeHandler : INodeHandler
 
 public sealed class SelectMenuNodeHandler : INodeHandler
 {
+    private const int MaxLuminaSheetRefLength = 128;
     private static readonly System.Text.RegularExpressions.Regex LuminaSheetRefRegex =
-        new(@"^[A-Za-z0-9_/]+:\d+(?::[A-Za-z0-9_]+)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"^[A-Za-z0-9_/]+:\d+(?::\d+)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     public string TypeId => "game.selectMenu";
 
@@ -143,14 +144,48 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                 ]),
             new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.MenuPicker, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
             new ParameterDefinition("localePatterns", "Locale Patterns (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional per-locale overrides (newline 'lang=pattern' or JSON map, e.g. en=Tradecraft Leves\\nzh-TW=製作理符\\nja=製作稼業)."),
-            new ParameterDefinition("luminaSheetRef", "Lumina Sheet Ref (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional 'Sheet:RowId[:Column]' (e.g. Addon:1234) resolved to the active client's localized string."),
+            new ParameterDefinition("luminaSheetRef", "Lumina Sheet Ref (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional 'Sheet:RowId[:ColumnIndex]' (e.g. Addon:1234 or CustomSheet:100:2) resolved to the active client's localized string."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
             new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
         ],
         SupportsCompletionCondition: true);
 
+    public static bool TryParseLuminaSheetRef(
+        string? value,
+        out string sheetName,
+        out uint rowId,
+        out int columnIndex)
+    {
+        sheetName = string.Empty;
+        rowId = 0;
+        columnIndex = 0;
+
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > MaxLuminaSheetRefLength || !LuminaSheetRefRegex.IsMatch(trimmed))
+            return false;
+
+        var parts = trimmed.Split(':', StringSplitOptions.None);
+        if (parts.Length is < 2 or > 3 || string.IsNullOrEmpty(parts[0]))
+            return false;
+
+        if (!uint.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out rowId))
+            return false;
+
+        if (parts.Length == 3 &&
+            !int.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out columnIndex))
+        {
+            return false;
+        }
+
+        sheetName = parts[0];
+        return true;
+    }
+
     public static bool IsValidLuminaSheetRef(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && LuminaSheetRefRegex.IsMatch(value.Trim());
+        TryParseLuminaSheetRef(value, out _, out _, out _);
 
     /// <summary>
     /// Parses optional localePatterns from either a JSON object map or newline-delimited "lang=pattern" lines.

@@ -282,18 +282,8 @@ public sealed class ItemMetadataCache
 
     private string? ComputeLuminaSheetRef(string sheetRef)
     {
-        var parts = sheetRef.Split(':', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length is < 2 or > 3 || !uint.TryParse(parts[1], out var rowId))
+        if (!AetherFlow.Core.Nodes.SelectMenuNodeHandler.TryParseLuminaSheetRef(sheetRef, out var sheetName, out var rowId, out var colIndex))
             return null;
-
-        var sheetName = parts[0].Trim();
-        var colIndex = 0;
-        if (parts.Length == 3)
-        {
-            if (!int.TryParse(parts[2], out var parsedCol) || parsedCol < 0)
-                return null;
-            colIndex = parsedCol;
-        }
 
         try
         {

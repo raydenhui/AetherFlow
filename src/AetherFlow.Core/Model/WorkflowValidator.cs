@@ -1064,7 +1064,7 @@ public static class WorkflowValidator
                 issues.Add(new ValidationIssue(
                     ValidationSeverity.Error,
                     "INVALID_LUMINA_SHEET_REF",
-                    $"Node '{node.Id}' has invalid luminaSheetRef '{sheetRefVal.StringValue}'. Expected 'Sheet:RowId[:Column]' (e.g. 'Addon:1234').",
+                    $"Node '{node.Id}' has invalid luminaSheetRef '{sheetRefVal.StringValue}'. Expected 'Sheet:RowId[:ColumnIndex]' (e.g. 'Addon:1234' or 'CustomSheet:100:2').",
                     NodeId: node.Id,
                     ParamKey: "luminaSheetRef"));
             }

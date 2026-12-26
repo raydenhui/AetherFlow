@@ -252,6 +252,31 @@ public sealed class LocalizationTests
         Assert.Equal(1, capturedFallback);
     }
 
+    [Theory]
+    [InlineData("Addon:1234", true, "Addon", 1234u, 0)]
+    [InlineData("Item:36116", true, "Item", 36116u, 0)]
+    [InlineData("Custom/SubSheet:500:2", true, "Custom/SubSheet", 500u, 2)]
+    [InlineData("Addon:1234:Text", false, "", 0u, 0)]
+    [InlineData("Addon::1234", false, "", 0u, 0)]
+    [InlineData("Addon:1234:", false, "", 0u, 0)]
+    [InlineData("Addon:1234:0:1", false, "", 0u, 0)]
+    [InlineData("Addon:-5", false, "", 0u, 0)]
+    [InlineData("Addon:99999999999999", false, "", 0u, 0)]
+    [InlineData("BadRefNoRow", false, "", 0u, 0)]
+    public void SelectMenu_TryParseLuminaSheetRef_EnforcesStrictSheetRowColumnIndexFormat(
+        string raw, bool expectedOk, string expectedSheet, uint expectedRow, int expectedCol)
+    {
+        var ok = SelectMenuNodeHandler.TryParseLuminaSheetRef(raw, out var sheet, out var rowId, out var col);
+        Assert.Equal(expectedOk, ok);
+        Assert.Equal(expectedOk, SelectMenuNodeHandler.IsValidLuminaSheetRef(raw));
+        if (expectedOk)
+        {
+            Assert.Equal(expectedSheet, sheet);
+            Assert.Equal(expectedRow, rowId);
+            Assert.Equal(expectedCol, col);
+        }
+    }
+
     [Fact]
     public void WorkflowValidator_FlagsInvalidLocalePatternRegexAndMalformedLuminaSheetRef()
     {
@@ -269,7 +294,7 @@ public sealed class LocalizationTests
                     Config = new(StringComparer.Ordinal)
                     {
                         ["localePatterns"] = WorkflowValue.FromString("ja=[unclosed"),
-                        ["luminaSheetRef"] = WorkflowValue.FromString("BadRefNoRow")
+                        ["luminaSheetRef"] = WorkflowValue.FromString("Addon:1234:Text")
                     }
                 }
             ],
