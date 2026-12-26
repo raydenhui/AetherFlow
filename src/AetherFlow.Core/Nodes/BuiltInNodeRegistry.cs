@@ -11,6 +11,7 @@ public sealed class BuiltInNodeRegistry : INodeRegistry
 {
     public const string BuiltInProviderId = "core.builtin";
     private const string ReservedCorePrefix = "core.";
+    private const string ReservedGamePrefix = "game.";
 
     private sealed record RegistrySnapshot(
         IReadOnlyDictionary<string, INodeHandler> Handlers,
@@ -147,6 +148,9 @@ public sealed class BuiltInNodeRegistry : INodeRegistry
 
         if (handler.TypeId.StartsWith(ReservedCorePrefix, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Cannot register third-party node handler '{handler.TypeId}' in reserved '{ReservedCorePrefix}*' namespace.");
+
+        if (handler.TypeId.StartsWith(ReservedGamePrefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Cannot register third-party node handler '{handler.TypeId}' in reserved '{ReservedGamePrefix}*' namespace.");
 
         if (!string.Equals(handler.TypeId, handler.Definition.TypeId, StringComparison.Ordinal))
             throw new ArgumentException($"Handler TypeId '{handler.TypeId}' does not match Definition.TypeId '{handler.Definition.TypeId}'.", nameof(handler));
