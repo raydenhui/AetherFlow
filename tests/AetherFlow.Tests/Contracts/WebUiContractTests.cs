@@ -798,4 +798,44 @@ public sealed class WebUiContractTests
         foreach (var token in new[] { "applyI18nDom(", "refreshI18nBundle(", "i18n.getBundle", "set-language", "upsertLocalePattern(" })
             Assert.Contains(token, appJs, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void SubWorkflowNestedDebuggingUi_WiresStepModesCallStackBarAndScopedBreakpoints()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        foreach (var id in new[] { "btn-step-into", "btn-step-out", "debug-callstack-bar" })
+            Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "run.stepInto",
+            "run.stepOut",
+            "renderDebugCallStackBar",
+            "resolveDebugFrameState",
+            "hasScopedBreakpoint",
+            "toggleScopedBreakpoint",
+            "exec-trace-wf-pill"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        foreach (var token in new[]
+        {
+            "export function formatScopedBreakpoint(",
+            "export function hasScopedBreakpoint(",
+            "export function toggleScopedBreakpoint(",
+            "export function resolveDebugFrameState("
+        })
+        {
+            Assert.Contains(token, storeJs, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(".debug-callstack-bar", css, StringComparison.Ordinal);
+        Assert.Contains(".exec-trace-row.is-nested", css, StringComparison.Ordinal);
+    }
 }

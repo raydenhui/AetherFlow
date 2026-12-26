@@ -149,8 +149,28 @@ public sealed class WorkflowRunner : IDisposable
         try
         {
             var snap = LatestSnapshot;
+            ExecutionFrameSnapshot? matchedFrame = null;
+            if (snap.CallStack is { Count: > 0 } stack)
+            {
+                if (workflow is null)
+                {
+                    matchedFrame = stack[^1];
+                }
+                else
+                {
+                    for (var i = stack.Count - 1; i >= 0; i--)
+                    {
+                        if (string.Equals(stack[i].WorkflowId, workflow.Id, StringComparison.Ordinal))
+                        {
+                            matchedFrame = stack[i];
+                            break;
+                        }
+                    }
+                }
+            }
+
             var isLiveRun = snap.Status is RunStatus.Running or RunStatus.Paused &&
-                            (workflow is null || string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal));
+                            (workflow is null || matchedFrame is not null || string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal));
 
             var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
             if (workflow is not null)
@@ -161,7 +181,8 @@ public sealed class WorkflowRunner : IDisposable
 
             if (isLiveRun)
             {
-                foreach (var (k, v) in snap.Variables)
+                var sourceVars = matchedFrame?.Variables ?? snap.ActiveVariables;
+                foreach (var (k, v) in sourceVars)
                     vars[k] = v;
             }
 
@@ -173,16 +194,18 @@ public sealed class WorkflowRunner : IDisposable
 
             var nodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
             IReadOnlyDictionary<string, WorkflowValue>? lastNodeOutputs = null;
-            if (isLiveRun || (workflow is not null && string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal)))
+            if (isLiveRun || matchedFrame is not null || (workflow is not null && string.Equals(snap.WorkflowId, workflow.Id, StringComparison.Ordinal)))
             {
-                foreach (var (nodeId, pin) in snap.NodePins)
+                var sourcePins = matchedFrame?.NodePins ?? snap.NodePins;
+                foreach (var (nodeId, pin) in sourcePins)
                 {
                     if (pin.Outputs is not null)
                         nodeOutputs[nodeId] = pin.Outputs;
                 }
 
-                if (!string.IsNullOrEmpty(snap.ActiveNodeId) &&
-                    nodeOutputs.TryGetValue(snap.ActiveNodeId, out var activeOuts))
+                var activeNodeForFrame = matchedFrame?.ActiveNodeId ?? snap.ActiveNodeId;
+                if (!string.IsNullOrEmpty(activeNodeForFrame) &&
+                    nodeOutputs.TryGetValue(activeNodeForFrame, out var activeOuts))
                 {
                     lastNodeOutputs = activeOuts;
                 }

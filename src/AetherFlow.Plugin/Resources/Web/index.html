@@ -280,9 +280,15 @@
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>
             <span id="btn-pause-label" data-i18n="run.pause">Pause</span>
           </button>
-          <button id="btn-step" class="btn btn-step" type="button">
+          <button id="btn-step" class="btn btn-step" type="button" title="Step Over (runs called sub-workflows at full speed unless a breakpoint hits)">
             <svg class="ico" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-            <span data-i18n="run.step">Step</span>
+            <span data-i18n="run.step">Step Over</span>
+          </button>
+          <button id="btn-step-into" class="btn btn-step" type="button" title="Step Into (enters core.subWorkflow and pauses on its first node)">
+            <span>Into</span>
+          </button>
+          <button id="btn-step-out" class="btn btn-step" type="button" disabled title="Step Out (runs current sub-workflow to completion and pauses in caller)">
+            <span>Out</span>
           </button>
           <button id="btn-stop" class="btn btn-danger-soft" type="button" disabled>
             <svg class="ico-fill" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6"/></svg>
@@ -329,6 +335,9 @@
         <button id="btn-dock-open-vars" class="btn btn-ghost btn-sm" type="button" data-i18n="dock.variables">Variables</button>
         <button id="btn-dock-open-game" class="btn btn-ghost btn-sm" type="button" data-i18n="dock.gameState">Game State</button>
       </div>
+
+      <!-- Floating Nested Sub-Workflow Call Stack Bar (visible while debugging multi-frame runs) -->
+      <div id="debug-callstack-bar" class="debug-callstack-bar hidden" role="region" aria-label="Active sub-workflow call stack"></div>
 
       <!-- Floating Left Dock: Nodes / Variables / Game State -->
       <aside id="left-dock" class="floating-dock collapsed">

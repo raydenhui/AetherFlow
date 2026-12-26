@@ -7,6 +7,8 @@ namespace AetherFlow.Plugin.UI;
 
 public sealed partial class RunnerHudWindow
 {
+    private int? _selectedTelemetryFrameDepth;
+
     private void DrawRunnerSection()
     {
         var snap = _runner.LatestSnapshot;
@@ -98,6 +100,13 @@ public sealed partial class RunnerHudWindow
                     if (UiTheme.DrawSuccessButton($"{T("run.resume")}###runnerResume")) _runner.Resume();
                     ImGui.SameLine();
                     if (UiTheme.DrawAccentButton($"{T("run.stepOver")}###runnerStep")) _runner.StepOver();
+                    ImGui.SameLine();
+                    if (UiTheme.DrawAccentButton("Step Into###runnerStepInto")) _runner.StepInto();
+                    ImGui.SameLine();
+                    var canStepOut = (snap.CallStack?.Count ?? 0) > 1;
+                    ImGui.BeginDisabled(!canStepOut);
+                    if (ImGui.Button("Step Out###runnerStepOut")) _runner.StepOut();
+                    ImGui.EndDisabled();
                 }
 
                 ImGui.SameLine();
@@ -222,13 +231,51 @@ public sealed partial class RunnerHudWindow
                 ImGui.TextColored(UiTheme.InfoAccentColor, $"Active Node: {snap.ActiveNodeId}");
             }
 
+            ExecutionFrameSnapshot? inspectedFrame = snap.ActiveFrame;
             if (snap.CallStack is { Count: > 1 } callStack)
             {
-                var chain = string.Join(" -> ", callStack.Select(static f => string.IsNullOrWhiteSpace(f.WorkflowName) ? f.WorkflowId : f.WorkflowName));
-                ImGui.TextWrapped($"Call Stack ({callStack.Count}): {chain}");
+                if (_selectedTelemetryFrameDepth is int selDepth && selDepth >= 0 && selDepth < callStack.Count)
+                    inspectedFrame = callStack[selDepth];
+                else
+                    _selectedTelemetryFrameDepth = null;
+
+                ImGui.Spacing();
+                ImGui.TextDisabled($"Call Stack ({callStack.Count}):");
+                for (var i = 0; i < callStack.Count; i++)
+                {
+                    var frame = callStack[i];
+                    if (i > 0)
+                    {
+                        ImGui.SameLine(0f, 4f);
+                        ImGui.TextDisabled("›");
+                    }
+                    ImGui.SameLine(0f, 4f);
+                    var frameLabel = string.IsNullOrWhiteSpace(frame.WorkflowName) ? frame.WorkflowId : frame.WorkflowName;
+                    var isInspected = inspectedFrame is not null && frame.Depth == inspectedFrame.Depth;
+                    var isTop = i == callStack.Count - 1;
+                    var btnLabel = $"[{frame.Depth}] {frameLabel}{(isTop ? " *" : string.Empty)}###csFrame_{frame.Depth}";
+                    if (isInspected)
+                    {
+                        if (UiTheme.DrawAccentButton(btnLabel))
+                            _selectedTelemetryFrameDepth = isTop ? null : frame.Depth;
+                    }
+                    else
+                    {
+                        if (ImGui.SmallButton(btnLabel))
+                            _selectedTelemetryFrameDepth = isTop ? null : frame.Depth;
+                    }
+                }
+            }
+            else
+            {
+                _selectedTelemetryFrameDepth = null;
             }
 
-            if (TryFindActiveLoopProgress(snap, selected, out var loopLabel, out var loopCurrent, out var loopTotal))
+            var frameWorkflow = inspectedFrame is not null
+                ? workflows.FirstOrDefault(w => string.Equals(w.Id, inspectedFrame.WorkflowId, StringComparison.Ordinal)) ?? selected
+                : selected;
+
+            if (TryFindActiveLoopProgress(snap, inspectedFrame, frameWorkflow, out var loopLabel, out var loopCurrent, out var loopTotal))
             {
                 ImGui.Spacing();
                 if (loopTotal > 0)
@@ -248,7 +295,7 @@ public sealed partial class RunnerHudWindow
 
             if (snap.Status is RunStatus.Running or RunStatus.Paused)
             {
-                DrawLiveVariablesTelemetryTable(snap, selected);
+                DrawLiveVariablesTelemetryTable(snap, inspectedFrame, frameWorkflow);
             }
 
             if (_lastValidationErrors.Count > 0)
@@ -262,6 +309,7 @@ public sealed partial class RunnerHudWindow
 
     private static bool TryFindActiveLoopProgress(
         RunSnapshot snap,
+        ExecutionFrameSnapshot? frame,
         WorkflowGraph? workflow,
         out string label,
         out int current,
@@ -271,15 +319,17 @@ public sealed partial class RunnerHudWindow
         current = 0;
         total = 0;
 
-        if (snap.NodePins.Count == 0)
+        var pins = frame?.NodePins ?? snap.NodePins;
+        if (pins.Count == 0)
             return false;
 
+        var activeNodeId = frame?.ActiveNodeId ?? snap.ActiveNodeId;
         string? bestNodeId = null;
         int bestCurrent = 0;
         int bestTotal = 0;
         var bestScore = -1;
 
-        foreach (var (nodeId, pin) in snap.NodePins)
+        foreach (var (nodeId, pin) in pins)
         {
             if (pin.Outputs is null || pin.Outputs.Count == 0)
                 continue;
@@ -297,7 +347,7 @@ public sealed partial class RunnerHudWindow
                 continue;
 
             var score = 0;
-            if (string.Equals(nodeId, snap.ActiveNodeId, StringComparison.Ordinal))
+            if (string.Equals(nodeId, activeNodeId, StringComparison.Ordinal))
                 score += 100;
             if (string.Equals(pin.Status, "running", StringComparison.OrdinalIgnoreCase))
                 score += 50;
@@ -342,12 +392,15 @@ public sealed partial class RunnerHudWindow
         return false;
     }
 
-    private static void DrawLiveVariablesTelemetryTable(RunSnapshot snap, WorkflowGraph? workflow)
+    private static void DrawLiveVariablesTelemetryTable(RunSnapshot snap, ExecutionFrameSnapshot? frame, WorkflowGraph? workflow)
     {
-        var liveVars = snap.Variables;
+        var liveVars = frame?.Variables ?? snap.ActiveVariables;
+        var frameSuffix = frame is not null && frame.Depth > 0
+            ? $" — {(string.IsNullOrWhiteSpace(frame.WorkflowName) ? frame.WorkflowId : frame.WorkflowName)}"
+            : string.Empty;
         ImGui.Spacing();
         ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.CategoryHeaderBg);
-        var open = ImGui.CollapsingHeader($"Live Variables ({liveVars.Count})###liveVarsHeader", ImGuiTreeNodeFlags.DefaultOpen);
+        var open = ImGui.CollapsingHeader($"Live Variables{frameSuffix} ({liveVars.Count})###liveVarsHeader", ImGuiTreeNodeFlags.DefaultOpen);
         ImGui.PopStyleColor();
         if (!open)
             return;

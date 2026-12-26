@@ -765,7 +765,7 @@ public sealed partial class RunnerHudWindow
             {
                 if (_nodeListFlowMode)
                 {
-                    DrawFlowOrderedNodeList(flowOrder, searchTrimmed, activeRunSnap, bps);
+                    DrawFlowOrderedNodeList(wf.Id, flowOrder, searchTrimmed, activeRunSnap, bps);
                 }
                 else
                 {
@@ -833,7 +833,21 @@ public sealed partial class RunnerHudWindow
         ImGui.EndChild();
     }
 
+    private static bool HasScopedBreakpoint(IReadOnlyList<string> bps, string workflowId, string nodeId, bool isRootWorkflow)
+    {
+        var scoped = $"{workflowId}:{nodeId}";
+        for (var i = 0; i < bps.Count; i++)
+        {
+            if (string.Equals(bps[i], scoped, StringComparison.Ordinal))
+                return true;
+            if (isRootWorkflow && string.Equals(bps[i], nodeId, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
     private void DrawFlowOrderedNodeList(
+        string workflowId,
         IReadOnlyList<FlowOrderedNode> flowOrder,
         string searchQuery,
         RunSnapshot activeRunSnap,
@@ -843,6 +857,8 @@ public sealed partial class RunnerHudWindow
         var drawList = ImGui.GetWindowDrawList();
         var guideColor = ImGui.GetColorU32(UiTheme.TreeGuideLineColor);
         var drewUnreachableDivider = false;
+        var activeWfId = activeRunSnap.ActiveFrame?.WorkflowId ?? activeRunSnap.WorkflowId;
+        var isRootWf = string.Equals(activeRunSnap.WorkflowId, workflowId, StringComparison.Ordinal);
 
         for (var i = 0; i < flowOrder.Count; i++)
         {
@@ -866,8 +882,9 @@ public sealed partial class RunnerHudWindow
                 ? UiTheme.UnreachableMutedColor
                 : UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
             var outCount = _cachedOutEdgeCounts.TryGetValue(node.Id, out var c) ? c : 0;
-            var hasBp = bps.Contains(node.Id);
-            var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
+            var hasBp = HasScopedBreakpoint(bps, workflowId, node.Id, isRootWf);
+            var isActiveNode = string.Equals(activeWfId, workflowId, StringComparison.Ordinal) &&
+                               string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
                                activeRunSnap.Status is RunStatus.Running or RunStatus.Paused;
 
             var visualDepth = Math.Min(row.IndentDepth, WorkflowFlowSorter.MaxVisualIndent);
@@ -978,6 +995,9 @@ public sealed partial class RunnerHudWindow
         RunSnapshot activeRunSnap,
         IReadOnlyList<string> bps)
     {
+        var activeWfId = activeRunSnap.ActiveFrame?.WorkflowId ?? activeRunSnap.WorkflowId;
+        var isRootWf = string.Equals(activeRunSnap.WorkflowId, wf.Id, StringComparison.Ordinal);
+
         for (var i = 0; i < wf.Nodes.Count; i++)
         {
             var node = wf.Nodes[i];
@@ -991,8 +1011,9 @@ public sealed partial class RunnerHudWindow
                 ? UiTheme.UnreachableMutedColor
                 : UiTheme.ParseHexColor(def?.AccentColor, UiTheme.WarningColor);
             var outCount = _cachedOutEdgeCounts.TryGetValue(node.Id, out var c) ? c : 0;
-            var hasBp = bps.Contains(node.Id);
-            var isActiveNode = string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
+            var hasBp = HasScopedBreakpoint(bps, wf.Id, node.Id, isRootWf);
+            var isActiveNode = string.Equals(activeWfId, wf.Id, StringComparison.Ordinal) &&
+                               string.Equals(activeRunSnap.ActiveNodeId, node.Id, StringComparison.Ordinal) &&
                                activeRunSnap.Status is RunStatus.Running or RunStatus.Paused;
 
             ImGui.PushID(node.Id);
@@ -1164,12 +1185,22 @@ public sealed partial class RunnerHudWindow
             }
 
             var bps = activeRun.Breakpoints;
-            var hasBp = bps.Contains(node.Id);
+            var scopedBp = $"{wf.Id}:{node.Id}";
+            var isRootWf = string.Equals(activeRun.WorkflowId, wf.Id, StringComparison.Ordinal);
+            var hasBp = HasScopedBreakpoint(bps, wf.Id, node.Id, isRootWf);
             if (ImGui.Checkbox("Pause on Breakpoint before executing this node###inspBp", ref hasBp))
             {
                 var nextBps = new HashSet<string>(bps, StringComparer.Ordinal);
-                if (hasBp) nextBps.Add(node.Id);
-                else nextBps.Remove(node.Id);
+                if (hasBp)
+                {
+                    nextBps.Add(scopedBp);
+                    nextBps.Remove(node.Id);
+                }
+                else
+                {
+                    nextBps.Remove(scopedBp);
+                    nextBps.Remove(node.Id);
+                }
                 _runner.SetBreakpoints(nextBps);
             }
         }, FontAwesomeIcon.Cube);

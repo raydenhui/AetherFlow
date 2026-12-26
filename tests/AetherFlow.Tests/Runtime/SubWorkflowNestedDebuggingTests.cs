@@ -525,6 +525,37 @@ public sealed class SubWorkflowNestedDebuggingTests : IDisposable
         Assert.Equal(35L, runner.LatestSnapshot.Variables["final"].AsInt());
     }
 
+    [Fact]
+    public async Task EvaluateExpressionAsync_ResolvesLiveChildFrameVariablesAndPinsWhenPaused()
+    {
+        var (root, mid, leaf) = BuildThreeLevelWorkflows();
+        var resolver = new InMemoryWorkflowResolver(root, mid, leaf);
+        using var runner = new WorkflowRunner(_registry, new FakeGameGateway(), workflowResolver: resolver);
+        runner.SetBreakpoints(["wf-leaf:l_step2"]);
+
+        var pLeaf2 = WaitForPauseAsync(runner, "l_step2", 2);
+        var runTask = runner.StartAsync(root);
+        await pLeaf2.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Evaluate against active leaf frame (both with explicit workflow and workflow=null).
+        var evalLeaf = await runner.EvaluateExpressionAsync("vars.leafOut + vars.x", isTemplate: false, workflow: leaf);
+        Assert.True(evalLeaf.Ok);
+        // x=5, leafOut after l_step1 = 15 -> 15 + 5 = 20
+        Assert.Equal(20L, evalLeaf.Value!.Value.AsInt());
+
+        var evalActive = await runner.EvaluateExpressionAsync("vars.leafOut", isTemplate: false, workflow: null);
+        Assert.True(evalActive.Ok);
+        Assert.Equal(15L, evalActive.Value!.Value.AsInt());
+
+        // Evaluate against caller frame (wf-mid) still resolves mid's live variables (seed=4).
+        var evalMid = await runner.EvaluateExpressionAsync("vars.seed * 10", isTemplate: false, workflow: mid);
+        Assert.True(evalMid.Ok);
+        Assert.Equal(40L, evalMid.Value!.Value.AsInt());
+
+        runner.Resume();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static async Task<JsonDocument> SendRpcAsync(ClientWebSocket ws, string id, string method, object? @params = null)
     {
         var req = JsonSerializer.Serialize(new { id, method, @params }, WorkflowJson.Options);
