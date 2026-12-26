@@ -49,6 +49,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GlobalSafetySupervisor _supervisor;
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly LocalWebBridge _webBridge;
+    private readonly IFontHandle? _cjkFont;
     private readonly MiniHudWindow _miniHudWindow;
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
@@ -155,7 +156,18 @@ public sealed class Plugin : IDalamudPlugin
             }
         }
 
-        _miniHudWindow = new MiniHudWindow(_config, _runner, OpenFullHud);
+        // Reuse FFXIV's native Axis game font once on startup for CJK rendering (zero bundled .ttf files, fail-open).
+        try
+        {
+            _cjkFont = PluginInterface.UiBuilder.FontAtlas.NewGameFontHandle(
+                new GameFontStyle(GameFontFamilyAndSize.Axis14));
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "Could not create native Axis CJK font handle; falling back to default Dalamud font.", "Localization");
+        }
+
+        _miniHudWindow = new MiniHudWindow(_config, _runner, _settingsBridge, _gateway, OpenFullHud, _cjkFont);
         _hudWindow = new RunnerHudWindow(
             _config,
             _repository,
@@ -170,7 +182,8 @@ public sealed class Plugin : IDalamudPlugin
             PluginInterface.UiBuilder,
             _miniHudWindow.ToggleManual,
             () => _miniHudWindow.IsOpen,
-            _packManager);
+            _packManager,
+            _cjkFont);
         _windowSystem.AddWindow(_hudWindow);
         _windowSystem.AddWindow(_miniHudWindow);
 
@@ -405,6 +418,8 @@ public sealed class Plugin : IDalamudPlugin
 
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
+        SafeDispose(_miniHudWindow.Dispose);
+        SafeDispose(() => _cjkFont?.Dispose());
         SafeDispose(_webBridge.Dispose);
         SafeDispose(_triggerPump.Dispose);
         SafeDispose(_triggerEngine.Dispose);

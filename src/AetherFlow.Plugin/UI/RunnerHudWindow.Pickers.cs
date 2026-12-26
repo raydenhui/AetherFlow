@@ -242,16 +242,16 @@ public sealed partial class RunnerHudWindow
             return;
 
         var title = _capturedMenuInfo is not null
-            ? $"Capture Menu ({_capturedMenuInfo.AddonName})"
-            : "Capture Menu";
+            ? $"{T("picker.captureMenu")} ({_capturedMenuInfo.AddonName})"
+            : T("picker.captureMenu");
         ImGui.TextColored(UiTheme.SectionColor, title);
         ImGui.SameLine();
-        if (ImGui.SmallButton("Refresh###mpRef"))
+        if (ImGui.SmallButton($"{T("common.refresh")}###mpRef"))
             RefreshCapturedMenuAsync();
 
-        ImGui.Checkbox("Also set Fallback Index###mpSetIdx", ref _menuPickerAlsoSetFallback);
+        ImGui.Checkbox($"{T("picker.alsoSetFallback")}###mpSetIdx", ref _menuPickerAlsoSetFallback);
         ImGui.SetNextItemWidth(340f);
-        ImGui.InputTextWithHint("###mpSearch", "Filter menu options...", ref _pickerSearchQuery, 96);
+        ImGui.InputTextWithHint("###mpSearch", T("picker.searchPlaceholder"), ref _pickerSearchQuery, 96);
         ImGui.Separator();
 
         var q = _pickerSearchQuery.Trim();
@@ -306,14 +306,14 @@ public sealed partial class RunnerHudWindow
         if (!ImGui.BeginPopup(LevePickerPopupId))
             return;
 
-        ImGui.TextColored(UiTheme.SectionColor, "Pick Levequest (Open GuildLeve & Accepted)");
+        ImGui.TextColored(UiTheme.SectionColor, T("picker.pickLeve"));
         ImGui.SameLine();
-        if (ImGui.SmallButton("Refresh###lpRef"))
+        if (ImGui.SmallButton($"{T("common.refresh")}###lpRef"))
             RefreshCapturedLevesAsync();
 
-        ImGui.Checkbox("Also fill Title Substring###lpSetTitle", ref _levePickerAlsoSetTitle);
+        ImGui.Checkbox($"{T("picker.alsoSetTitle")}###lpSetTitle", ref _levePickerAlsoSetTitle);
         ImGui.SetNextItemWidth(340f);
-        ImGui.InputTextWithHint("###lpSearch", "Filter leve title or ID...", ref _pickerSearchQuery, 96);
+        ImGui.InputTextWithHint("###lpSearch", T("picker.searchPlaceholder"), ref _pickerSearchQuery, 96);
         ImGui.Separator();
 
         var q = _pickerSearchQuery.Trim();
@@ -392,6 +392,25 @@ public sealed partial class RunnerHudWindow
             _pickerParamKey,
             WorkflowValue.FromString(escaped));
 
+        // Auto-fill localePatterns[currentLang] so shared workflows remain locale-safe across client languages.
+        var targetNode = next.Nodes.FirstOrDefault(n => string.Equals(n.Id, _pickerNodeId, StringComparison.Ordinal));
+        var existingLocalePatterns = targetNode is not null &&
+            targetNode.Config.TryGetValue("localePatterns", out var existingVal)
+            ? existingVal.AsString()
+            : string.Empty;
+        var activeLang = !string.IsNullOrWhiteSpace(_gateway.LatestSnapshot.ClientLanguage)
+            ? _gateway.LatestSnapshot.ClientLanguage
+            : ResolvedLanguage;
+        var updatedLocalePatterns = AetherFlow.Core.Nodes.SelectMenuNodeHandler.UpsertLocalePattern(
+            existingLocalePatterns,
+            activeLang,
+            escaped);
+        next = WorkflowGraphEditor.UpdateNodeParameter(
+            next,
+            _pickerNodeId,
+            "localePatterns",
+            WorkflowValue.FromString(updatedLocalePatterns));
+
         if (_menuPickerAlsoSetFallback)
         {
             next = WorkflowGraphEditor.UpdateNodeParameter(
@@ -402,7 +421,7 @@ public sealed partial class RunnerHudWindow
         }
 
         SetEditingWorkflow(next);
-        SetFeedback($"Captured menu option [{entry.Index}] '{entry.Text}'.", isError: false);
+        SetFeedback($"Captured menu option [{entry.Index}] '{entry.Text}' ({activeLang}).", isError: false);
     }
 
     private void ApplyPickedLeve(CapturedLeveEntry leve)

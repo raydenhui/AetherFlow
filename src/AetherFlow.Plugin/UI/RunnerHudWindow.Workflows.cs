@@ -1702,7 +1702,10 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.SetNextItemWidth(-1f);
-            if (ImGui.InputText("###paramVal", ref str, 512))
+            var changed = string.Equals(p.Key, "localePatterns", StringComparison.Ordinal)
+                ? ImGui.InputTextMultiline("###paramVal", ref str, 1024, new Vector2(-1f, 64f))
+                : ImGui.InputText("###paramVal", ref str, 512);
+            if (changed)
             {
                 SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
                     _editingWorkflow!, node.Id, p.Key, WorkflowGraphEditor.ParseParameterInput(str, p.FieldType)));
