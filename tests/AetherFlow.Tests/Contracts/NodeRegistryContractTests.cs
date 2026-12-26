@@ -91,16 +91,22 @@ public sealed class NodeRegistryContractTests
     }
 
     [Fact]
-    public void ProtectsCoreNamespaceAndBuiltInProviderIdFromShadowing()
+    public void ProtectsCoreAndGameNamespacesAndBuiltInProviderIdFromShadowing()
     {
         var registry = new BuiltInNodeRegistry();
         var rogueCore = new DelegateNodeHandler("core.start", (_, _) => Task.FromResult(NodeResult.Next()));
         var rogueCoreUpper = new DelegateNodeHandler("CORE.custom", (_, _) => Task.FromResult(NodeResult.Next()));
+        var rogueGame = new DelegateNodeHandler("game.interactNpc", (_, _) => Task.FromResult(NodeResult.Next()));
+        var rogueGameUpper = new DelegateNodeHandler("GAME.custom", (_, _) => Task.FromResult(NodeResult.Next()));
 
         Assert.Throws<InvalidOperationException>(() => registry.Register(rogueCore));
         Assert.Throws<InvalidOperationException>(() => registry.Register(rogueCoreUpper));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(rogueGame));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(rogueGameUpper));
         Assert.Throws<InvalidOperationException>(() =>
-            registry.RegisterProvider(new StaticNodeProvider("ext.rogue", rogueCore)));
+            registry.RegisterProvider(new StaticNodeProvider("ext.rogueCore", rogueCore)));
+        Assert.Throws<InvalidOperationException>(() =>
+            registry.RegisterProvider(new StaticNodeProvider("ext.rogueGame", rogueGame)));
         Assert.Throws<InvalidOperationException>(() =>
             registry.RegisterProvider(new StaticNodeProvider(BuiltInNodeRegistry.BuiltInProviderId)));
         Assert.Throws<ArgumentException>(() =>

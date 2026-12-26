@@ -1,8 +1,11 @@
+using AetherFlow.Core.Expressions;
+using AetherFlow.Core.Extensions;
 using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
 using AetherFlow.Core.Web;
 using AetherFlow.Plugin.Diagnostics;
+using AetherFlow.Plugin.Extensions;
 using AetherFlow.Plugin.Game;
 using AetherFlow.Plugin.UI;
 
@@ -35,7 +38,11 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WorkflowRepository _repository;
     private readonly ItemMetadataCache _itemMetadataCache;
     private readonly ExecutionHistoryStore _historyStore;
+    private readonly ExternalStateStore _externalStateStore;
     private readonly ECommonsGameGateway _gateway;
+    private readonly DalamudDynamicIpcInvoker _ipcInvoker;
+    private readonly DeclarativePackManager _packManager;
+    private readonly ExtensionStatePoller _statePoller;
     private readonly WorkflowRunner _runner;
     private readonly WorkflowTriggerEngine _triggerEngine;
     private readonly TriggerEventPump _triggerPump;
@@ -75,7 +82,19 @@ public sealed class Plugin : IDalamudPlugin
 
         _registry = new BuiltInNodeRegistry();
         _itemMetadataCache = new ItemMetadataCache(DataManager);
-        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, _itemMetadataCache);
+        _externalStateStore = new ExternalStateStore(ExpressionCatalog.Default);
+        _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, _itemMetadataCache, _externalStateStore);
+        _ipcInvoker = new DalamudDynamicIpcInvoker(PluginInterface, _gateway.Dispatcher);
+
+        var packsDir = Path.Combine(configDir, "packs");
+        _packManager = new DeclarativePackManager(
+            packsDir,
+            _registry,
+            _externalStateStore,
+            _ipcInvoker,
+            onWarning: msg => _log.Warning(msg, "Extensions"));
+        _statePoller = new ExtensionStatePoller(_packManager, _externalStateStore, _ipcInvoker, _log);
+
         _runner = new WorkflowRunner(
             _registry,
             _gateway,
@@ -113,7 +132,15 @@ public sealed class Plugin : IDalamudPlugin
             ResolveWebAsset,
             _settingsBridge,
             historyStore: _historyStore,
-            triggerEngine: _triggerEngine);
+            triggerEngine: _triggerEngine,
+            extensionHost: _packManager);
+
+        // Load declarative Tier 1 packs off-thread so plugin startup never blocks the game thread.
+        _ = Task.Run(() =>
+        {
+            try { _packManager.ReloadPacks(); }
+            catch (Exception ex) { _log.Warning(ex, "Initial extension pack scan failed.", "Extensions"); }
+        });
 
         if (_config.AutoStartWebServer)
         {
@@ -142,7 +169,8 @@ public sealed class Plugin : IDalamudPlugin
             _triggerEngine,
             PluginInterface.UiBuilder,
             _miniHudWindow.ToggleManual,
-            () => _miniHudWindow.IsOpen);
+            () => _miniHudWindow.IsOpen,
+            _packManager);
         _windowSystem.AddWindow(_hudWindow);
         _windowSystem.AddWindow(_miniHudWindow);
 
@@ -381,6 +409,8 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_triggerPump.Dispose);
         SafeDispose(_triggerEngine.Dispose);
         SafeDispose(_settingsBridge.Dispose);
+        SafeDispose(_statePoller.Dispose);
+        SafeDispose(_packManager.Dispose);
         SafeDispose(_supervisor.Dispose);
         SafeDispose(_runner.Dispose);
         SafeDispose(_historyStore.Dispose);

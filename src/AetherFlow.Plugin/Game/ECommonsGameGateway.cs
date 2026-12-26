@@ -50,6 +50,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private readonly IGameGui _gameGui;
     private readonly IAddonLifecycle _addonLifecycle;
     private readonly ItemMetadataCache _itemCache;
+    private readonly AetherFlow.Core.Extensions.IExternalStateStore? _externalStateStore;
 
     private readonly MainThreadMicroDispatcher _dispatcher = new();
     private readonly HashSet<string> _visibleAddons = new(StringComparer.OrdinalIgnoreCase);
@@ -78,7 +79,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         ICondition condition,
         IGameGui gameGui,
         IAddonLifecycle addonLifecycle,
-        ItemMetadataCache itemCache)
+        ItemMetadataCache itemCache,
+        AetherFlow.Core.Extensions.IExternalStateStore? externalStateStore = null)
     {
         _clientState = clientState;
         _objectTable = objectTable;
@@ -87,6 +89,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         _gameGui = gameGui;
         _addonLifecycle = addonLifecycle;
         _itemCache = itemCache;
+        _externalStateStore = externalStateStore;
 
         foreach (var name in TrackedAddons)
         {
@@ -96,6 +99,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     }
 
     public GameStateSnapshot LatestSnapshot => Volatile.Read(ref _latestSnapshot);
+
+    public MainThreadMicroDispatcher Dispatcher => _dispatcher;
 
     /// <summary>
     /// Updates the watched item list off-thread (resolving Lumina names off the game thread)
@@ -215,7 +220,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             TargetDistance = targetDist,
             VisibleAddons = addonsCopy,
             ActiveConditions = activeConditions,
-            WatchedItems = watchedItems
+            WatchedItems = watchedItems,
+            ExtensionValues = _externalStateStore?.LatestValueMap
         };
 
         Volatile.Write(ref _latestSnapshot, snap);

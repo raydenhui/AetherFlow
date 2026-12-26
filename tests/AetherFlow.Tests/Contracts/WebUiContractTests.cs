@@ -206,7 +206,9 @@ public sealed class WebUiContractTests
             "expression.eval",
             "settings.get",
             "settings.update",
-            "settings.reset"
+            "settings.reset",
+            "extensions.list",
+            "extensions.reloadPacks"
         ];
 
         foreach (var method in requiredRpcs)
@@ -222,6 +224,7 @@ public sealed class WebUiContractTests
             "registry.changed",
             "expression.catalogChanged",
             "workflow.changed",
+            "extensions.changed",
             "settings.changed"
         ];
 
@@ -696,6 +699,40 @@ public sealed class WebUiContractTests
             ".preflight-dialog",
             ".preflight-chip"
         })
+        {
+            Assert.Contains(selector, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void ExtensionsUi_WiresSettingsTabReloadAndPureHelpers()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+
+        Assert.Contains("data-settings-tab=\"extensions\"", html, StringComparison.Ordinal);
+
+        Assert.Contains("export function normalizeExtensionListPayload(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function summarizeExtensions(", storeJs, StringComparison.Ordinal);
+
+        foreach (var token in new[]
+        {
+            "extensions.list",
+            "extensions.reloadPacks",
+            "extensions.changed",
+            "reloadExtensionPacks",
+            "btn-reload-packs",
+            "btn-copy-packsdir",
+            "normalizeExtensionListPayload",
+            "summarizeExtensions"
+        })
+        {
+            Assert.Contains(token, appJs, StringComparison.Ordinal);
+        }
+
+        foreach (var selector in new[] { ".ext-summary-strip", ".ext-card", ".ext-status-pill.is-active", ".ext-status-pill.is-missing", ".ext-status-pill.is-faulted" })
         {
             Assert.Contains(selector, css, StringComparison.Ordinal);
         }

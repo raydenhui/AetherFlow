@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
+using AetherFlow.Core.Extensions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 using AetherFlow.Core.Storage;
@@ -40,6 +41,7 @@ public sealed class LocalWebBridge : IDisposable
     private readonly ExpressionCatalog _expressionCatalog;
     private readonly IExecutionHistoryStore? _historyStore;
     private readonly ITriggerEngine? _triggerEngine;
+    private readonly IExtensionHost? _extensionHost;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -61,7 +63,8 @@ public sealed class LocalWebBridge : IDisposable
         IPluginSettingsStore? settings = null,
         ExpressionCatalog? expressionCatalog = null,
         IExecutionHistoryStore? historyStore = null,
-        ITriggerEngine? triggerEngine = null)
+        ITriggerEngine? triggerEngine = null,
+        IExtensionHost? extensionHost = null)
     {
         _runner = runner;
         _repository = repository;
@@ -72,6 +75,7 @@ public sealed class LocalWebBridge : IDisposable
         _expressionCatalog = expressionCatalog ?? ExpressionCatalog.Default;
         _historyStore = historyStore;
         _triggerEngine = triggerEngine;
+        _extensionHost = extensionHost;
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -87,6 +91,8 @@ public sealed class LocalWebBridge : IDisposable
             _triggerEngine.StateChanged += OnTriggerStateChanged;
             _triggerEngine.TriggerFired += OnTriggerFired;
         }
+        if (_extensionHost is not null)
+            _extensionHost.ExtensionsChanged += OnExtensionsChanged;
 
         var initialPinned = _settings.GetSettings().WatchedItemIds;
         if (initialPinned.Count > 0)
@@ -545,6 +551,8 @@ public sealed class LocalWebBridge : IDisposable
                 "triggers.status" => GetTriggersStatus(),
                 "triggers.setArmed" => SetTriggersArmed(req.Params),
                 "triggers.setWorkflowEnabled" => SetWorkflowTriggersEnabled(req.Params),
+                "extensions.list" => ListExtensions(),
+                "extensions.reloadPacks" => await ReloadExtensionPacksAsync(ct).ConfigureAwait(false),
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
 
@@ -1186,6 +1194,28 @@ public sealed class LocalWebBridge : IDisposable
             totalCount = args.TotalCount
         }));
 
+    private object ListExtensions() => new
+    {
+        packsDirectory = _extensionHost?.PacksDirectory ?? string.Empty,
+        extensions = _extensionHost?.ListExtensions() ?? []
+    };
+
+    private async Task<object> ReloadExtensionPacksAsync(CancellationToken ct)
+    {
+        if (_extensionHost is null)
+            return new { packsDirectory = string.Empty, extensions = Array.Empty<ExtensionSummary>() };
+
+        var updated = await Task.Run(() => _extensionHost.ReloadPacks(), ct).ConfigureAwait(false);
+        return new
+        {
+            packsDirectory = _extensionHost.PacksDirectory,
+            extensions = updated
+        };
+    }
+
+    private void OnExtensionsChanged()
+        => Broadcast(new ServerPushEvent("extensions.changed", ListExtensions()));
+
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
         SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
@@ -1617,6 +1647,8 @@ public sealed class LocalWebBridge : IDisposable
             _triggerEngine.StateChanged -= OnTriggerStateChanged;
             _triggerEngine.TriggerFired -= OnTriggerFired;
         }
+        if (_extensionHost is not null)
+            _extensionHost.ExtensionsChanged -= OnExtensionsChanged;
         Stop();
     }
 }

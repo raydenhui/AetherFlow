@@ -1373,6 +1373,75 @@ public sealed partial class RunnerHudWindow
             if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 UiTheme.DrawWrappedTooltip("Hold Ctrl to clear stored execution history.");
         }, FontAwesomeIcon.History);
+
+        if (_extensionHost is not null)
+        {
+            ImGui.Spacing();
+            UiTheme.DrawCard(IconFont, "settingsExtensionsCard", "Extensions & Declarative Packs", () =>
+            {
+                var extensions = _extensionHost.ListExtensions();
+                ImGui.TextDisabled($"Packs folder: {_extensionHost.PacksDirectory}");
+
+                if (UiTheme.DrawAccentButton("Reload Packs###setReloadPacks"))
+                {
+                    var host = _extensionHost;
+                    RunBackgroundIo(() =>
+                    {
+                        var reloaded = host.ReloadPacks();
+                        return $"Reloaded {reloaded.Count} extension pack(s).";
+                    });
+                }
+                ImGui.SameLine();
+                if (ImGui.Button("Copy Packs Folder###setCopyPacksDir"))
+                {
+                    ImGui.SetClipboardText(_extensionHost.PacksDirectory);
+                    SetFeedback("Copied packs directory path to clipboard.", isError: false);
+                }
+
+                ImGui.Spacing();
+                if (extensions.Count == 0)
+                {
+                    ImGui.TextDisabled("No *.pack.json files loaded. Drop manifests into the packs folder and click Reload Packs.");
+                }
+                else if (ImGui.BeginTable("###extPacksTable", 4,
+                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+                {
+                    ImGui.TableSetupColumn("Pack", ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 110f);
+                    ImGui.TableSetupColumn("Nodes", ImGuiTableColumnFlags.WidthFixed, 60f);
+                    ImGui.TableSetupColumn("State", ImGuiTableColumnFlags.WidthFixed, 60f);
+                    ImGui.TableHeadersRow();
+
+                    foreach (var ext in extensions)
+                    {
+                        ImGui.TableNextRow();
+                        ImGui.TableNextColumn();
+                        ImGui.TextUnformatted($"{ext.Name} ({ext.Id} v{ext.Version})");
+                        if (!string.IsNullOrWhiteSpace(ext.Error))
+                            ImGui.TextColored(UiTheme.ErrorColor, ext.Error);
+                        else if (!string.IsNullOrWhiteSpace(ext.RequiredPlugin))
+                            ImGui.TextDisabled($"Requires: {ext.RequiredPlugin}");
+
+                        ImGui.TableNextColumn();
+                        var badgeCol = ext.Status switch
+                        {
+                            "Active" => UiTheme.ActiveGreenColor,
+                            "PluginMissing" => UiTheme.WarningColor,
+                            _ => UiTheme.ErrorColor
+                        };
+                        UiTheme.DrawStatusPill(badgeCol, ext.Status);
+
+                        ImGui.TableNextColumn();
+                        ImGui.TextUnformatted(ext.NodeCount.ToString());
+
+                        ImGui.TableNextColumn();
+                        ImGui.TextUnformatted(ext.StateFieldCount.ToString());
+                    }
+
+                    ImGui.EndTable();
+                }
+            }, FontAwesomeIcon.PuzzlePiece);
+        }
     }
 
     private void TryStartSelectedWorkflow(
