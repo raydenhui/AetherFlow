@@ -1,6 +1,8 @@
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Nodes;
+using AetherFlow.Core.Storage;
 
 namespace AetherFlow.Tests;
 
@@ -226,5 +228,122 @@ public sealed class ExpressionEvaluatorEdgeCaseTests
     public void ValidateTemplate_ReportsUnclosedOrInvalidTemplateBlocks(string template)
     {
         Assert.NotNull(ExpressionEvaluator.ValidateTemplate(template));
+    }
+
+    [Theory]
+    [InlineData("+", "1", 200)]
+    [InlineData("-", "1", 200)]
+    [InlineData("*", "1", 200)]
+    [InlineData("&&", "true", 200)]
+    [InlineData("||", "false", 200)]
+    [InlineData("==", "1", 200)]
+    [InlineData("<", "1", 200)]
+    [InlineData("+", "1", 5000)]
+    public async Task RejectsLeftRecursiveBinaryChainsWithoutStackOverflow(string op, string operand, int opCount)
+    {
+        var expr = operand + string.Concat(Enumerable.Repeat($" {op} {operand}", opCount));
+
+        Assert.NotNull(ExpressionEvaluator.ValidateSyntax(expr));
+        Assert.NotNull(ExpressionEvaluator.ValidateTemplate($"{{{{ {expr} }}}}"));
+        await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(expr));
+        Assert.Empty(ExpressionEvaluator.ExtractReferencedVariables(expr));
+
+        var discoveredItems = new List<long>();
+        ExpressionEvaluator.ExtractInventoryItemIds(expr, null, discoveredItems.Add);
+        Assert.Empty(discoveredItems);
+        Assert.False(ExpressionEvaluator.UsesGatewayDispatch(expr));
+    }
+
+    [Fact]
+    public async Task EnforcesMaxExpressionLength_MaxTokenCount_And_MaxAstNodes()
+    {
+        // Exact MaxExpressionLength succeeds; MaxExpressionLength + 1 fails with length error
+        var maxLenString = "'" + new string('a', ExpressionEvaluator.MaxExpressionLength - 2) + "'";
+        Assert.Equal(ExpressionEvaluator.MaxExpressionLength, maxLenString.Length);
+        Assert.Equal(ExpressionEvaluator.MaxExpressionLength - 2, (await EvalAsync(maxLenString)).AsString().Length);
+
+        var overLenString = "'" + new string('a', ExpressionEvaluator.MaxExpressionLength) + "'";
+        var lenEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(overLenString));
+        Assert.Contains("maximum length", lenEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Over MaxTokenCount (2,052 tokens, depth 1, well under MaxExpressionLength) fails with token error
+        var overTokens = "coalesce(" + string.Join(",", Enumerable.Repeat("1", 1025)) + ")";
+        Assert.True(overTokens.Length <= ExpressionEvaluator.MaxExpressionLength);
+        var tokEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(overTokens));
+        Assert.Contains("maximum token count", tokEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Dotted-number member expansion stays under MaxExpressionLength, MaxTokenCount, and MaxParseDepth,
+        // but exceeds MaxAstNodes (18 * 121 = 2,178 > 2,048)
+        var dottedChain = "a." + string.Join(".", Enumerable.Repeat("0", 120));
+        var overAstNodes = "coalesce(" + string.Join(",", Enumerable.Repeat(dottedChain, 18)) + ")";
+        Assert.True(overAstNodes.Length <= ExpressionEvaluator.MaxExpressionLength);
+        var astEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(overAstNodes));
+        Assert.Contains("maximum AST node count", astEx.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AllowsValidComplexExpressionsWithinLimitsAndDoesNotAccumulateSiblingDepth()
+    {
+        // Exact MaxParseDepth (128) chained '+' succeeds; 129 fails with nesting depth error
+        var exactDepth = "1" + string.Concat(Enumerable.Repeat("+1", ExpressionEvaluator.MaxParseDepth));
+        Assert.Equal(ExpressionEvaluator.MaxParseDepth + 1L, (await EvalAsync(exactDepth)).AsInt());
+
+        var overDepth = "1" + string.Concat(Enumerable.Repeat("+1", ExpressionEvaluator.MaxParseDepth + 1));
+        var depthEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(overDepth));
+        Assert.Contains("nesting depth", depthEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Sibling binary chains inside function calls must reset depth after each sibling
+        var chain64 = "1" + string.Concat(Enumerable.Repeat("+1", 64));
+        var siblings = $"min({chain64}, {chain64}) + max({chain64}, {chain64})";
+        Assert.Equal(130L, (await EvalAsync(siblings)).AsInt());
+    }
+
+    [Fact]
+    public void AnalyzePreflight_TurnsOverLimitExpressionIntoValidationErrorWithoutCrashing()
+    {
+        var hostileExpr = "1" + string.Concat(Enumerable.Repeat("+1", 5000));
+        var hostileTemplate = "{{ " + "1" + string.Concat(Enumerable.Repeat("+1", 200)) + " }}";
+        var wf = new WorkflowGraph
+        {
+            Id = "hostile-import",
+            Name = "Hostile Import",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_if",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal) { ["condition"] = WorkflowValue.FromString(hostileExpr) }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_log",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal) { ["message"] = WorkflowValue.FromString(hostileTemplate) }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "n_if", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_if", FromPort = "exec.true", ToNode = "n_log", ToPort = "exec.in" }
+            ]
+        };
+
+        var code = WorkflowShareCodec.Encode(wf);
+        Assert.True(WorkflowShareCodec.TryDecodeInput(code, out var decoded, out var format, out var decodeError));
+        Assert.Null(decodeError);
+        Assert.NotNull(decoded);
+
+        var preflight = WorkflowShareCodec.AnalyzePreflight(
+            decoded!,
+            format,
+            new BuiltInNodeRegistry(),
+            resolver: null,
+            existingWorkflowIds: null);
+
+        Assert.False(preflight.CanRun);
+        Assert.Contains(preflight.ValidationIssues, i => i.NodeId == "n_if" && i.Code == "INVALID_EXPRESSION");
+        Assert.Contains(preflight.ValidationIssues, i => i.NodeId == "n_log" && i.Code == "INVALID_TEMPLATE");
     }
 }

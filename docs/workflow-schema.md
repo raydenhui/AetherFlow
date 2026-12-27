@@ -79,7 +79,7 @@ Nodes where `NodeDefinition.supportsCompletionCondition` is `true` (all 8 `game.
 
 ## Expression Language (`ExpressionEvaluator` & `ExpressionCatalog`)
 
-Expressions run completely off-thread using a pure-C# Pratt parser with shared `ParsePostfix()` chains (`.prop`, `[expr]`, `(args...)`) and bounded cached ASTs (`MaxParseDepth = 128`, `MaxCacheEntries = 2048`).
+Expressions run completely off-thread using a pure-C# Pratt parser with shared `ParsePostfix()` chains (`.prop`, `[expr]`, `(args...)`) and bounded cached ASTs (`MaxExpressionLength = 16384`, `MaxTokenCount = 2048`, `MaxAstNodes = 2048`, `MaxParseDepth = 128`, `MaxCacheEntries = 2048`).
 
 - **Field interpolation:** Any string parameter containing `{{ expr }}` is rendered as a template. If the entire parameter is a single `{{ expr }}` block (for example `"{{ vars.npcDataId }}"`), `ResolveValueAsync` preserves the typed `WorkflowValue` (`int`, `bool`, `double`, `string`, `json`).
 - **3-tier root precedence:**
