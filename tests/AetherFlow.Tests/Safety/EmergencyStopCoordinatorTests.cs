@@ -315,4 +315,272 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         Assert.Equal(SafetyActionKind.Stop, logoutAction.Kind);
         Assert.False(logoutAction.ForceDisarmTriggers);
     }
+
+    [Fact]
+    public void CompleteDisarm_RacingWithManualSetArmedBeforeSettingsWrite_DoesNotClobberManualArm()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var innerStore = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+        WorkflowTriggerEngine? engineRef = null;
+        var hookFired = 0;
+
+        var hookedStore = new HookedPluginSettingsStore(
+            innerStore,
+            onBeforeUpdate: update =>
+            {
+                // Deterministically inject a manual SetArmed(true) right before CompleteDisarm's
+                // TriggersArmed = false write lands (Probe2B adversarial window).
+                if (update.TriggersArmed == false && Interlocked.Exchange(ref hookFired, 1) == 0)
+                    engineRef!.SetArmed(true);
+            });
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore, autoStart: false);
+        engineRef = engine;
+
+        engine.SetArmed(true);
+        var disarmToken = engine.RequestDisarmImmediate();
+        Assert.False(engine.IsArmed);
+
+        engine.CompleteDisarm("Emergency Stop race", disarmToken);
+
+        Assert.Equal(1, Volatile.Read(ref hookFired));
+        Assert.True(engine.IsArmed);
+        Assert.True(engine.GetStatusSnapshot().Armed);
+        Assert.True(hookedStore.GetSettings().TriggersArmed);
+        Assert.NotEmpty(engine.GetActiveHotkeys());
+        Assert.True(engine.HasActiveChatTriggers);
+    }
+
+    [Fact]
+    public async Task Trigger_FollowedByManualRearmUnderNaturalJitter_NeverClobbersManualArm()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+
+        // 400 iterations on stock InMemoryPluginSettingsStore with zero hooks (Probe2A2).
+        for (var i = 0; i < 400; i++)
+        {
+            engine.SetArmed(true);
+            coordinator.Trigger($"Jitter stop {i}");
+
+            // Vary spin before manual re-arm to sweep across Task.Run scheduling / CompleteDisarm windows.
+            Thread.SpinWait((i % 25) * 60);
+            engine.SetArmed(true);
+
+            // Allow background CompleteDisarm work to run and verify it never clobbers the manual re-arm.
+            await Task.Yield();
+            if ((i & 15) == 15)
+                await Task.Delay(1);
+
+            Assert.True(engine.IsArmed, $"Iteration {i}: IsArmed was clobbered to false.");
+            Assert.True(engine.GetStatusSnapshot().Armed, $"Iteration {i}: StatusSnapshot.Armed was clobbered to false.");
+            Assert.True(settings.GetSettings().TriggersArmed, $"Iteration {i}: Settings.TriggersArmed was clobbered to false.");
+            Assert.NotEmpty(engine.GetActiveHotkeys());
+        }
+
+        // Final settle to catch any trailing background CompleteDisarm tasks.
+        await Task.Delay(50);
+        Assert.True(engine.IsArmed);
+        Assert.True(engine.GetStatusSnapshot().Armed);
+        Assert.True(settings.GetSettings().TriggersArmed);
+        Assert.NotEmpty(engine.GetActiveHotkeys());
+        Assert.True(engine.HasActiveChatTriggers);
+    }
+
+    [Fact]
+    public void OnSettingsChanged_StaleSnapshotFromEarlierSubscriberSpanningGmStop_DoesNotRearmEngine()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot
+        {
+            DisarmTriggersOnEmergencyStop = false,
+            WebServerPort = 37812
+        });
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        EmergencyStopCoordinator? coordinatorRef = null;
+        using var disarmSettled = new ManualResetEventSlim(false);
+        var injectedStop = 0;
+
+        // Register an earlier SettingsChanged subscriber (mirroring Plugin.cs subscribing before WorkflowTriggerEngine).
+        // When an unrelated WebServerPort edit fires RaiseChanged with stale TriggersArmed == true, this subscriber
+        // triggers a GM-chat force-disarm and waits for CompleteDisarm to finish before returning.
+        settings.SettingsChanged += snap =>
+        {
+            if (snap.WebServerPort == 39001 && Interlocked.Exchange(ref injectedStop, 1) == 0)
+            {
+                coordinatorRef!.Trigger("Safety Supervisor: GM chat message detected", forceDisarmTriggers: true);
+                Assert.True(disarmSettled.Wait(TimeSpan.FromSeconds(5)), "GM-chat CompleteDisarm did not settle.");
+            }
+        };
+
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+        engine.StateChanged += snap =>
+        {
+            if (!snap.Armed)
+                disarmSettled.Set();
+        };
+
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+        coordinatorRef = coordinator;
+
+        engine.SetArmed(true);
+        Assert.True(engine.IsArmed);
+        Assert.True(settings.GetSettings().TriggersArmed);
+
+        // Trigger unrelated WebServerPort edit whose stale snapshot carries TriggersArmed == true.
+        settings.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39001 });
+
+        Assert.Equal(1, Volatile.Read(ref injectedStop));
+        Assert.False(engine.IsArmed);
+        Assert.False(engine.GetStatusSnapshot().Armed);
+        Assert.False(settings.GetSettings().TriggersArmed);
+        Assert.Empty(engine.GetActiveHotkeys());
+        Assert.False(engine.HasActiveChatTriggers);
+        Assert.Equal(39001, settings.GetSettings().WebServerPort);
+    }
+
+    [Fact]
+    public async Task ConcurrentRequestDisarmCompleteDisarmAndSetArmed_NeverEndsInSplitBrain()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+
+        for (var round = 0; round < 200; round++)
+        {
+            engine.SetArmed((round & 1) == 0);
+            using var gate = new ManualResetEventSlim(false);
+
+            var stopTask = Task.Run(() =>
+            {
+                gate.Wait();
+                var token = engine.RequestDisarmImmediate();
+                Thread.SpinWait((round % 7) * 20);
+                engine.CompleteDisarm($"Concurrent stop {round}", token);
+            });
+
+            var armTask = Task.Run(() =>
+            {
+                gate.Wait();
+                Thread.SpinWait(((round + 3) % 7) * 20);
+                engine.SetArmed(true);
+            });
+
+            var secondStopTask = Task.Run(() =>
+            {
+                gate.Wait();
+                if ((round % 3) == 0)
+                {
+                    var token2 = engine.RequestDisarmImmediate();
+                    engine.CompleteDisarm($"Concurrent stop2 {round}", token2);
+                }
+            });
+
+            gate.Set();
+            await Task.WhenAll(stopTask, armTask, secondStopTask).WaitAsync(TimeSpan.FromSeconds(10));
+
+            var armed = engine.IsArmed;
+            var snap = engine.GetStatusSnapshot();
+            var stored = settings.GetSettings().TriggersArmed;
+            var hasChat = engine.HasActiveChatTriggers;
+            var hasHotkeys = engine.GetActiveHotkeys().Length > 0;
+
+            Assert.Equal(armed, snap.Armed);
+            Assert.Equal(armed, stored);
+            Assert.Equal(armed, hasChat);
+            Assert.Equal(armed, hasHotkeys);
+        }
+    }
+
+    [Fact]
+    public async Task Trigger_WhenAlreadyDisarmed_SuppressesSpuriousDisarmLogAndStateBroadcast()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot
+        {
+            TriggersArmed = false,
+            DisarmTriggersOnEmergencyStop = true
+        });
+
+        var disarmLogs = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var stateEvents = 0;
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(
+            runner,
+            repo,
+            registry,
+            gw,
+            settings: settings,
+            onLog: (_, msg) =>
+            {
+                if (msg.Contains("Workflow triggers DISARMED", StringComparison.Ordinal))
+                    disarmLogs.Add(msg);
+            },
+            autoStart: false);
+
+        engine.StateChanged += _ => Interlocked.Increment(ref stateEvents);
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+
+        Assert.False(engine.IsArmed);
+        Assert.Null(engine.GetStatusSnapshot().DisarmReason);
+
+        var res = coordinator.Trigger("Stopped from Runner HUD");
+        Assert.False(res.DisarmedTriggers);
+
+        await Task.Delay(50);
+
+        Assert.False(engine.IsArmed);
+        Assert.False(settings.GetSettings().TriggersArmed);
+        Assert.Null(engine.GetStatusSnapshot().DisarmReason);
+        Assert.Empty(disarmLogs);
+        Assert.Equal(0, Volatile.Read(ref stateEvents));
+    }
+
+    private sealed class HookedPluginSettingsStore(
+        InMemoryPluginSettingsStore inner,
+        Action<PluginSettingsUpdate>? onBeforeUpdate = null) : IPluginSettingsStore
+    {
+        public event Action<PluginSettingsSnapshot>? SettingsChanged
+        {
+            add => inner.SettingsChanged += value;
+            remove => inner.SettingsChanged -= value;
+        }
+
+        public PluginSettingsSnapshot GetSettings() => inner.GetSettings();
+
+        public PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update)
+        {
+            onBeforeUpdate?.Invoke(update);
+            return inner.UpdateSettings(update);
+        }
+
+        public PluginSettingsSnapshot ResetSettings() => inner.ResetSettings();
+    }
 }

@@ -34,7 +34,11 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private readonly Channel<ChatTriggerEvent> _chatChannel;
     private readonly Channel<HotkeyTriggerEvent> _hotkeyChannel;
 
+    private const long KillSwitchMask = 1L;
+    private const long GenerationStep = 2L;
+
     private readonly object _gate = new();
+    private readonly object _settingsSyncGate = new();
     private readonly Dictionary<string, TriggerRuntimeState> _runtimeStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _lastInvalidWarnAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _lastFiredByWorkflow = new(StringComparer.Ordinal);
@@ -45,8 +49,10 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private TriggerStatusSnapshot _cachedStatus;
 
     private bool _armed;
-    private bool _killSwitchDisarmed;
-    private long _armGeneration;
+    // Bit 0 = KillSwitchMask (1 when lock-free emergency disarm is active);
+    // Bits 1..63 = monotonic generation incremented by GenerationStep (2) via lock-free CAS.
+    private long _armState;
+    private int _settingsSyncOwnerThreadId;
     private string? _disarmReason;
     private bool _hasActiveChatTriggers;
     private bool _wasLoggedIn;
@@ -107,13 +113,15 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     public event Action<TriggerStatusSnapshot>? StateChanged;
     public event Action<TriggerFiredEvent>? TriggerFired;
 
-    public bool IsArmed => Volatile.Read(ref _armed) && !Volatile.Read(ref _killSwitchDisarmed);
+    // Read _armState before _armed so CompleteDisarm's write order (_armed = false, then CAS clear bit 0)
+    // can never momentarily flash IsArmed == true.
+    public bool IsArmed => !IsKillSwitchActive(Volatile.Read(ref _armState)) && Volatile.Read(ref _armed);
 
-    public bool HasActiveChatTriggers => Volatile.Read(ref _hasActiveChatTriggers);
+    public bool HasActiveChatTriggers => IsArmed && Volatile.Read(ref _hasActiveChatTriggers);
 
     public TriggerStatusSnapshot GetStatusSnapshot() => Volatile.Read(ref _cachedStatus);
 
-    public ActiveHotkeyBinding[] GetActiveHotkeys() => Volatile.Read(ref _activeHotkeys);
+    public ActiveHotkeyBinding[] GetActiveHotkeys() => IsArmed ? Volatile.Read(ref _activeHotkeys) : [];
 
     public void EnqueueChatEvent(ChatTriggerEvent evt)
     {
@@ -133,42 +141,37 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         TriggerStatusSnapshot status;
         bool changed;
+        long postArmState;
 
         lock (_gate)
         {
-            var wasKillSwitched = Volatile.Read(ref _killSwitchDisarmed);
-            Interlocked.Increment(ref _armGeneration);
+            var wasKillSwitched = IsKillSwitchActive(Volatile.Read(ref _armState));
             changed = _armed != armed || wasKillSwitched || (!armed && !string.Equals(_disarmReason, reason, StringComparison.Ordinal));
-            Volatile.Write(ref _armed, armed);
-            Volatile.Write(ref _killSwitchDisarmed, false);
-            _disarmReason = armed ? null : reason;
 
             if (armed)
             {
+                _disarmReason = null;
                 _needsReseed = true;
+                // Populate bindings before publishing _armed = true and clearing bit 0 so lock-free readers
+                // observe populated chat/hotkey caches the instant IsArmed becomes true.
+                status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: true);
+                Volatile.Write(ref _armed, true);
+                postArmState = AdvanceArmStateClearKillSwitchLocked();
             }
             else
             {
+                Volatile.Write(ref _armed, false);
+                postArmState = AdvanceArmStateClearKillSwitchLocked();
+                _disarmReason = reason;
                 _queue.Clear();
                 DrainPendingChannelsLocked();
-            }
-
-            status = RebuildActiveBindingsAndStatusLocked();
-        }
-
-        if (_settings is not null && _settings.GetSettings().TriggersArmed != armed)
-        {
-            try
-            {
-                _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = armed });
-            }
-            catch
-            {
-                // Settings update best-effort; arming state stays authoritative.
+                status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: false);
             }
         }
 
-        if (changed)
+        SyncArmedSettingToStore();
+
+        if (changed && Volatile.Read(ref _armState) == postArmState)
         {
             Log("INFO", armed
                 ? $"Workflow triggers ARMED ({status.ArmedWorkflowCount} workflow(s), {status.ActiveTriggerCount} trigger(s))."
@@ -183,53 +186,190 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
     public long RequestDisarmImmediate()
     {
-        // Strictly lock-free, allocation-free, zero logs/JSON so it is safe on IFramework.Update and UI Draw.
-        var token = Interlocked.Increment(ref _armGeneration);
-        Volatile.Write(ref _killSwitchDisarmed, true);
-        Volatile.Write(ref _hasActiveChatTriggers, false);
-        Volatile.Write(ref _activeHotkeys, []);
-        return token;
+        // Strictly lock-free, allocation-free, zero logs/JSON, and zero non-atomic writes to _activeHotkeys
+        // or _hasActiveChatTriggers so it is safe on IFramework.Update and UI Draw.
+        while (true)
+        {
+            var current = Volatile.Read(ref _armState);
+            var next = ((current & ~KillSwitchMask) + GenerationStep) | KillSwitchMask;
+            if (Interlocked.CompareExchange(ref _armState, next, current) == current)
+                return next;
+        }
     }
 
     public void CompleteDisarm(string reason, long disarmToken)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _armState) != disarmToken)
             return;
 
+        var clearedToken = disarmToken & ~KillSwitchMask;
+
+        // Persist TriggersArmed = false while bit 0 (KillSwitchMask) is still set so any concurrent
+        // unrelated SettingsChanged callback sees the active kill-switch or the already-updated store.
+        if (_settings is not null)
+        {
+            lock (_settingsSyncGate)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _armState) != disarmToken)
+                    return;
+
+                bool storeArmed;
+                try
+                {
+                    storeArmed = _settings.GetSettings().TriggersArmed;
+                }
+                catch
+                {
+                    storeArmed = false;
+                }
+
+                if (Volatile.Read(ref _armState) != disarmToken)
+                {
+                    SyncArmedSettingToStoreLocked();
+                    return;
+                }
+
+                if (storeArmed)
+                {
+                    var prevOwner = _settingsSyncOwnerThreadId;
+                    Volatile.Write(ref _settingsSyncOwnerThreadId, Environment.CurrentManagedThreadId);
+                    try
+                    {
+                        _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = false });
+                    }
+                    catch
+                    {
+                        // Settings update best-effort; arming state stays authoritative.
+                    }
+                    finally
+                    {
+                        Volatile.Write(ref _settingsSyncOwnerThreadId, prevOwner);
+                    }
+
+                    // If a newer SetArmed(true) raced during UpdateSettings, reconcile the store
+                    // to the newer authoritative engine state and abort without clobbering.
+                    if (Volatile.Read(ref _armState) != disarmToken)
+                    {
+                        SyncArmedSettingToStoreLocked();
+                        return;
+                    }
+                }
+            }
+        }
+
         TriggerStatusSnapshot status;
-        bool changed;
+        bool wasArmed;
 
         lock (_gate)
         {
-            // Abort without clobbering if a newer manual arm/disarm happened after RequestDisarmImmediate.
-            if (Volatile.Read(ref _armGeneration) != disarmToken)
+            // Abort without clobbering if a newer manual arm/disarm or newer stop superseded this token.
+            if (Volatile.Read(ref _armState) != disarmToken)
                 return;
 
-            changed = _armed || !string.Equals(_disarmReason, reason, StringComparison.Ordinal);
+            wasArmed = _armed;
             Volatile.Write(ref _armed, false);
-            Volatile.Write(ref _killSwitchDisarmed, false);
-            _disarmReason = reason;
+
+            // Atomically clear bit 0 only if no newer RequestDisarmImmediate() arrived while holding _gate.
+            if (Interlocked.CompareExchange(ref _armState, clearedToken, disarmToken) != disarmToken)
+            {
+                // A newer RequestDisarmImmediate() is active (bit 0 remains set); restore _armed so
+                // the newer CompleteDisarm accurately sees whether triggers were armed.
+                Volatile.Write(ref _armed, wasArmed);
+                return;
+            }
+
+            if (wasArmed)
+                _disarmReason = reason;
+
             _queue.Clear();
             DrainPendingChannelsLocked();
-            status = RebuildActiveBindingsAndStatusLocked();
+            status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: false);
         }
 
-        if (_settings is not null && _settings.GetSettings().TriggersArmed)
+        // Final authoritative reconciliation in case an external store write landed between steps.
+        SyncArmedSettingToStore();
+
+        if (wasArmed && Volatile.Read(ref _armState) == clearedToken)
         {
+            Log("INFO", $"Workflow triggers DISARMED{(string.IsNullOrWhiteSpace(reason) ? "." : $": {reason}")}");
+            RaiseStateChanged(status);
+        }
+    }
+
+    private static bool IsKillSwitchActive(long armState) => (armState & KillSwitchMask) != 0;
+
+    private long AdvanceArmStateClearKillSwitchLocked()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _armState);
+            var next = (current & ~KillSwitchMask) + GenerationStep;
+            if (Interlocked.CompareExchange(ref _armState, next, current) == current)
+                return next;
+        }
+    }
+
+    private void SyncArmedSettingToStore()
+    {
+        if (_settings is null || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        lock (_settingsSyncGate)
+            SyncArmedSettingToStoreLocked();
+    }
+
+    private void SyncArmedSettingToStoreLocked()
+    {
+        if (_settings is null || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            var armState = Volatile.Read(ref _armState);
+            if (IsKillSwitchActive(armState))
+                return;
+
+            var targetArmed = Volatile.Read(ref _armed);
+            if (Volatile.Read(ref _armState) != armState)
+                continue;
+
+            bool currentSetting;
             try
             {
-                _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = false });
+                currentSetting = _settings.GetSettings().TriggersArmed;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (Volatile.Read(ref _armState) != armState)
+                continue;
+
+            if (currentSetting == targetArmed)
+                return;
+
+            var prevOwner = _settingsSyncOwnerThreadId;
+            Volatile.Write(ref _settingsSyncOwnerThreadId, Environment.CurrentManagedThreadId);
+            try
+            {
+                _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = targetArmed });
             }
             catch
             {
                 // Settings update best-effort; arming state stays authoritative.
+                return;
             }
-        }
+            finally
+            {
+                Volatile.Write(ref _settingsSyncOwnerThreadId, prevOwner);
+            }
 
-        if (changed)
-        {
-            Log("INFO", $"Workflow triggers DISARMED{(string.IsNullOrWhiteSpace(reason) ? "." : $": {reason}")}");
-            RaiseStateChanged(status);
+            if (Volatile.Read(ref _armState) == armState)
+                return;
         }
     }
 
@@ -340,7 +480,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         bool shouldReseed;
         lock (_gate)
         {
-            armed = _armed && !Volatile.Read(ref _killSwitchDisarmed);
+            armed = _armed && !IsKillSwitchActive(Volatile.Read(ref _armState));
             snapshotIndex = _index;
             shouldReseed = _needsReseed;
             if (armed)
@@ -770,7 +910,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         QueuedTriggerFire? next = null;
         lock (_gate)
         {
-            if (!_armed || Volatile.Read(ref _killSwitchDisarmed))
+            if (!_armed || IsKillSwitchActive(Volatile.Read(ref _armState)))
                 return;
 
             if (_queue.Count > 0)
@@ -859,7 +999,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         lock (_gate)
         {
-            if (!_armed || Volatile.Read(ref _killSwitchDisarmed))
+            if (!_armed || IsKillSwitchActive(Volatile.Read(ref _armState)))
                 return false;
 
             if (_queue.Count >= MaxQueuedTriggers)
@@ -971,9 +1111,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         RaiseStateChanged(status);
     }
 
-    private TriggerStatusSnapshot RebuildActiveBindingsAndStatusLocked()
+    private TriggerStatusSnapshot RebuildActiveBindingsAndStatusLocked(bool? effectivelyArmedOverride = null)
     {
-        var effectivelyArmed = _armed && !Volatile.Read(ref _killSwitchDisarmed);
+        var effectivelyArmed = effectivelyArmedOverride ?? (_armed && !IsKillSwitchActive(Volatile.Read(ref _armState)));
         var hotkeys = new List<ActiveHotkeyBinding>();
         var wfStatuses = new List<TriggerWorkflowStatus>(_index.Count);
         var armedWfCount = 0;
@@ -1053,13 +1193,24 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
-        // Ignore stale TriggersArmed snapshots emitted while an immediate Emergency Stop disarm
-        // is still completing off-thread so unrelated settings edits cannot re-arm triggers.
-        if (Volatile.Read(ref _killSwitchDisarmed))
+        // Ignore synchronous self-echoes emitted while SyncArmedSettingToStore is persisting TriggersArmed.
+        if (Volatile.Read(ref _settingsSyncOwnerThreadId) == Environment.CurrentManagedThreadId)
             return;
 
-        if (IsArmed != snapshot.TriggersArmed)
-            SetArmed(snapshot.TriggersArmed);
+        // Ignore stale TriggersArmed snapshots emitted while an immediate Emergency Stop disarm
+        // is still completing off-thread so unrelated settings edits cannot re-arm triggers.
+        if (IsKillSwitchActive(Volatile.Read(ref _armState)))
+            return;
+
+        // Read the authoritative store value rather than the potentially stale event argument
+        // (an earlier SettingsChanged subscriber may have spanned an Emergency Stop + CompleteDisarm).
+        var currentArmed = _settings?.GetSettings().TriggersArmed ?? snapshot.TriggersArmed;
+
+        if (IsKillSwitchActive(Volatile.Read(ref _armState)))
+            return;
+
+        if (IsArmed != currentArmed)
+            SetArmed(currentArmed);
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
@@ -1126,6 +1277,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         if (_settings is not null)
             _settings.SettingsChanged -= OnSettingsChanged;
 
+        Volatile.Write(ref _armed, false);
         Volatile.Write(ref _hasActiveChatTriggers, false);
         Volatile.Write(ref _activeHotkeys, []);
 
