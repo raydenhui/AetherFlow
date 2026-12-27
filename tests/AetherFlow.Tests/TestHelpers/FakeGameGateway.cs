@@ -42,6 +42,7 @@ internal sealed class FakeGameGateway : IGameGateway
     public int LeveCompleteCalls { get; private set; }
     public int CloseAddonsCalls { get; private set; }
     public int AddonReadyPolls { get; private set; }
+    public int GetItemCountCalls { get; private set; }
 
     public List<string> ClosedAddons { get; } = [];
     public (string AddonName, string? Pattern, int? FallbackIndex)? LastSelectMenuArgs { get; private set; }
@@ -57,6 +58,7 @@ internal sealed class FakeGameGateway : IGameGateway
     public Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        GetItemCountCalls++;
         if (hqOnly)
             return Task.FromResult(_items.TryGetValue((itemId, true), out var hq) ? hq : 0);
 

@@ -1271,6 +1271,9 @@ public sealed class WorkflowRunner : IDisposable
             try
             {
                 var result = await handler.ExecuteAsync(ctx, linkedCts.Token).ConfigureAwait(false);
+                if (result.Kind == NodeOutcomeKind.Return)
+                    return result;
+
                 if (result.Kind == NodeOutcomeKind.Next)
                 {
                     if (ctx.Node.Completion is { Enabled: true } comp && result.SubWorkflowCall is null)

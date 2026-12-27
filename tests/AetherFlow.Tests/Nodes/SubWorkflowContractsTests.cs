@@ -925,6 +925,169 @@ public sealed class SubWorkflowContractsTests : IDisposable
         Assert.Null(repo.Get("self-broken"));
     }
 
+    [Fact]
+    public async Task CoreReturn_WithMaxRetriesGreaterThanZero_DoesNotRetryOrEmitWarnLogs()
+    {
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-ret-noretry"));
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        gw.SetItemCount(36116, true, 7);
+
+        var child = new WorkflowGraph
+        {
+            Id = "child-ret-retry",
+            Name = "Child Return Retry",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "ret",
+                    Type = "core.return",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["returnFields"] = WorkflowValue.FromString("""{"items":"inventory.hq(36116)","status":"\"ok\""}""")
+                    },
+                    Resilience = new() { TimeoutMs = 0, MaxRetries = 3, RetryDelayMs = 500 }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "ret", ToPort = "exec.in" }]
+        };
+        repo.Save(child);
+
+        var parent = new WorkflowGraph
+        {
+            Id = "parent-ret-retry",
+            Name = "Parent Return Retry",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "call1",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal) { ["workflowId"] = WorkflowValue.FromString("child-ret-retry") }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "call1", ToPort = "exec.in" }]
+        };
+        repo.Save(parent);
+
+        // 1. Root-level core.return with MaxRetries = 3 completes immediately with 0ms delay and 1 execution
+        using (var rootRunner = new WorkflowRunner(_registry, gw, time: clock))
+        {
+            var startTs = clock.GetTimestamp();
+            await rootRunner.StartAsync(child).WaitAsync(TimeSpan.FromSeconds(5));
+            var elapsed = clock.GetElapsedTime(startTs);
+
+            Assert.Equal(RunStatus.Completed, rootRunner.LatestSnapshot.Status);
+            Assert.Equal(TimeSpan.Zero, elapsed);
+            Assert.Equal(0, clock.ActiveTimerCount);
+            Assert.Equal(1, gw.GetItemCountCalls);
+            Assert.Equal(7L, rootRunner.LatestSnapshot.NodePins["ret"].Outputs["items"].AsInt());
+            Assert.Equal("ok", rootRunner.LatestSnapshot.NodePins["ret"].Outputs["status"].AsString());
+            Assert.DoesNotContain(rootRunner.RecentLogs, l => l.Level == "WARN");
+        }
+
+        // 2. Sub-workflow core.return with MaxRetries = 3 completes immediately with 0ms delay and 1 execution
+        using (var parentRunner = new WorkflowRunner(_registry, gw, time: clock, workflowResolver: repo))
+        {
+            var startTs = clock.GetTimestamp();
+            await parentRunner.StartAsync(parent).WaitAsync(TimeSpan.FromSeconds(5));
+            var elapsed = clock.GetElapsedTime(startTs);
+
+            Assert.Equal(RunStatus.Completed, parentRunner.LatestSnapshot.Status);
+            Assert.Equal(TimeSpan.Zero, elapsed);
+            Assert.Equal(0, clock.ActiveTimerCount);
+            Assert.Equal(2, gw.GetItemCountCalls); // +1 for sub-workflow run
+            Assert.Equal(7L, parentRunner.LatestSnapshot.NodePins["call1"].Outputs["items"].AsInt());
+            Assert.Equal("ok", parentRunner.LatestSnapshot.NodePins["call1"].Outputs["status"].AsString());
+            Assert.DoesNotContain(parentRunner.RecentLogs, l => l.Level == "WARN");
+        }
+    }
+
+    [Fact]
+    public async Task TestSingleNodeAsync_CoreReturnWithMaxRetries_CompletesWithoutRetry()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        gw.SetItemCount(36116, true, 12);
+
+        var wf = new WorkflowGraph
+        {
+            Id = "single-ret-retry",
+            Name = "Single Return Retry",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "ret",
+                    Type = "core.return",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["returnFields"] = WorkflowValue.FromString("""{"qty":"inventory.hq(36116)"}""")
+                    },
+                    Resilience = new() { TimeoutMs = 0, MaxRetries = 3, RetryDelayMs = 500 }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "ret", ToPort = "exec.in" }]
+        };
+
+        using var runner = new WorkflowRunner(_registry, gw, time: clock);
+        var startTs = clock.GetTimestamp();
+        var pin = await runner.TestSingleNodeAsync(wf, "ret", ct: CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("completed", pin.Status);
+        Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(startTs));
+        Assert.Equal(1, gw.GetItemCountCalls);
+        Assert.Equal(12L, pin.Outputs["qty"].AsInt());
+        Assert.DoesNotContain(runner.RecentLogs, l => l.Level == "WARN");
+    }
+
+    [Fact]
+    public async Task CoreReturn_WithInvalidConfigAndMaxRetries_StillFaultsAndRetriesNormally()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+
+        var wf = new WorkflowGraph
+        {
+            Id = "bad-ret-retry",
+            Name = "Bad Return Retry",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "ret_bad",
+                    Type = "core.return",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["returnFields"] = WorkflowValue.FromString("not-json")
+                    },
+                    Resilience = new() { TimeoutMs = 0, MaxRetries = 2, RetryDelayMs = 500 }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "ret_bad", ToPort = "exec.in" }]
+        };
+
+        using var runner = new WorkflowRunner(_registry, gw, time: clock);
+        var task = runner.TestSingleNodeAsync(wf, "ret_bad", ct: CancellationToken.None);
+
+        // Expect 2 retry delays (500ms each) before returning final INVALID_RETURN_CONFIG fault
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(500);
+        await clock.WaitForActiveTimersAsync(1);
+        clock.AdvanceMilliseconds(500);
+
+        var pin = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("faulted", pin.Status);
+        Assert.Equal("INVALID_RETURN_CONFIG", pin.ErrorCode);
+        Assert.Equal(1000.0, pin.ElapsedMs);
+        Assert.Equal(2, runner.RecentLogs.Count(l => l.Level == "WARN" && l.Message.Contains("INVALID_RETURN_CONFIG", StringComparison.Ordinal)));
+    }
+
     private static async Task<JsonDocument> SendRpcAsync(ClientWebSocket ws, string id, string method, object? @params = null)
     {
         var req = JsonSerializer.Serialize(new { id, method, @params }, WorkflowJson.Options);
