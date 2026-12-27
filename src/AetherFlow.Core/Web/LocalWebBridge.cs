@@ -1731,7 +1731,9 @@ public sealed class LocalWebBridge : IDisposable
     {
         private readonly TcpClient _tcp;
         private readonly WebSocket _ws;
-        private readonly Channel<string> _outbound;
+        private readonly Channel<string> _priorityOutbound;
+        private readonly Channel<string> _broadcastOutbound;
+        private readonly Channel<byte> _signal;
         private readonly CancellationTokenSource _cts;
         private readonly Task _writerTask;
         private int _disposed;
@@ -1741,7 +1743,19 @@ public sealed class LocalWebBridge : IDisposable
             _tcp = tcp;
             _ws = ws;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
-            _outbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            _priorityOutbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            _broadcastOutbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            _signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
@@ -1755,7 +1769,10 @@ public sealed class LocalWebBridge : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
-            TryEnqueueRaw(WorkflowJson.Serialize(payload));
+            // RPC replies and initial connect frames go to the priority lane so broadcast bursts
+            // can never evict an in-flight RPC response.
+            if (_priorityOutbound.Writer.TryWrite(WorkflowJson.Serialize(payload)))
+                _signal.Writer.TryWrite(0);
         }
 
         public void TryEnqueueRaw(string json)
@@ -1763,7 +1780,8 @@ public sealed class LocalWebBridge : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
-            _outbound.Writer.TryWrite(json);
+            if (_broadcastOutbound.Writer.TryWrite(json))
+                _signal.Writer.TryWrite(0);
         }
 
         /// <summary>
@@ -1776,7 +1794,9 @@ public sealed class LocalWebBridge : IDisposable
             bool drainAfterClose,
             CancellationToken ct)
         {
-            _outbound.Writer.TryComplete();
+            _priorityOutbound.Writer.TryComplete();
+            _broadcastOutbound.Writer.TryComplete();
+            _signal.Writer.TryComplete();
             try
             {
                 await _writerTask.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
@@ -1830,18 +1850,37 @@ public sealed class LocalWebBridge : IDisposable
         {
             try
             {
-                var reader = _outbound.Reader;
+                var signalReader = _signal.Reader;
+                var priorityReader = _priorityOutbound.Reader;
+                var broadcastReader = _broadcastOutbound.Reader;
                 var token = _cts.Token;
-                while (await reader.WaitToReadAsync(token).ConfigureAwait(false))
+                while (await signalReader.WaitToReadAsync(token).ConfigureAwait(false))
                 {
-                    while (reader.TryRead(out var json))
+                    while (signalReader.TryRead(out _)) { }
+
+                    while (true)
                     {
+                        string? json;
+                        if (!priorityReader.TryRead(out json) && !broadcastReader.TryRead(out json))
+                            break;
+
                         if (_ws.State != WebSocketState.Open || token.IsCancellationRequested)
                             return;
 
                         var bytes = Encoding.UTF8.GetBytes(json);
                         await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, token).ConfigureAwait(false);
                     }
+                }
+
+                // Drain any remaining queued frames after graceful TryComplete().
+                while (_ws.State == WebSocketState.Open && !token.IsCancellationRequested)
+                {
+                    string? json;
+                    if (!priorityReader.TryRead(out json) && !broadcastReader.TryRead(out json))
+                        break;
+
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, token).ConfigureAwait(false);
                 }
             }
             catch
@@ -1863,7 +1902,9 @@ public sealed class LocalWebBridge : IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
-            _outbound.Writer.TryComplete();
+            _priorityOutbound.Writer.TryComplete();
+            _broadcastOutbound.Writer.TryComplete();
+            _signal.Writer.TryComplete();
             try { _cts.Cancel(); } catch { }
             try
             {
