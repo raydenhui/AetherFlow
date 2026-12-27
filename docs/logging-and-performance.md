@@ -5,13 +5,13 @@ AetherFlow is built to never freeze FFXIV's game thread. Every change to `src/Ae
 ## Main-Thread Performance Rules
 
 ### 1. Keep `IFramework.Update` under 0.5 ms
-`Plugin.OnFrameworkUpdate` runs every game frame inside `FrameGuard`. It only does three bounded operations:
+`Plugin.OnFrameworkUpdate` runs every game frame inside `FrameGuard`. It only does bounded, lock-free main-thread work:
 
 1. `ECommonsGameGateway.TickMainThread()` — publishes an immutable `GameStateSnapshot` at most once every `50 ms` (20 Hz) via `Volatile.Write`, then drains `MainThreadMicroDispatcher` up to **`2` micro-operations or `0.5 ms`** per frame.
-2. `GlobalSafetySupervisor.Check(snapshot)` — delegates O(1) flag and edge-latched emergency hotkey checks to `SafetyPolicy`.
-3. Broadcasts `game.status` over WebSocket at most once every `500 ms` (2 Hz).
+2. `GlobalSafetySupervisor.Check(snapshot)` — reads lock-free settings via `IPluginSettingsStore.GetSettings()`, delegates O(1) flag and edge-latched emergency hotkey/GM-chat checks to `SafetyPolicy`, and routes stops through `EmergencyStopCoordinator` (which flips the lock-free trigger kill-switch immediately and completes disarm persistence/logging off-thread).
+3. `TriggerEventPump.TickHotkeys()` and draining up to `8` queued local chat feedback messages from off-thread `/af` commands.
 
-Never run workflow graph traversal, expression evaluation, regex matching, JSON serialization, file I/O, or retry loops inside `OnFrameworkUpdate`.
+2 Hz `game.status` pushes and all WebSocket broadcast JSON serialization run off the game thread inside `LocalWebBridge` (`PeriodicTimer` + bounded `Channel<ServerPushEvent>` pump). Never run workflow graph traversal, expression evaluation, regex matching, JSON serialization, file I/O, or retry loops inside `OnFrameworkUpdate`.
 
 ### 2. Wrap Per-Frame Hooks in `FrameGuard`
 Both `Plugin.OnFrameworkUpdate` and `Plugin.DrawUi` run through `FrameGuard.Run(surface, state, static self => ...)`:
@@ -28,12 +28,15 @@ Without that flag, the `await` continuation inside the calling node runs inline 
 `MainThreadMicroDispatcher` also enforces:
 
 - Bounded queue capacity (rejects excess work under backpressure instead of growing memory unbounded).
-- Eviction of already-cancelled operations without spending the 2-op/frame budget.
+- Non-blocking `CancellationTokenRegistration.Unregister()` (never blocking `.Dispose()`) so `Drain()` never waits on a background cancellation callback.
+- Eviction of already-cancelled operations without spending the 2-op/frame budget, checking `maxBudgetMs` every `16` evictions so bulk cancellations cannot overrun the frame budget.
 - Deterministic time-budget cutoff via `TimeProvider`.
 - Safe disposal that cancels all pending queued operations so awaiting tasks never hang on plugin unload.
 
 ### 4. Keep `RunnerHudWindow.Draw` Free of Synchronous Disk I/O
-- Never call `WorkflowRepository.ListAll()`, `Get()`, or any `File`/`Directory` API inside `RunnerHudWindow.Draw()`.
+- Never call `WorkflowRepository.ListAll()`, `Get()`, `WorkflowRunner.StartAsync()`, synchronous trigger arm/disarm, or any `File`/`Directory` API directly inside `RunnerHudWindow.Draw()`.
+- Dispatch workflow starts off the render thread via `Task.Run` with an in-flight guard and `PostUi` error routing so sub-workflow resolution (`WorkflowRepository.Get`) never touches disk during ImGui draw.
+- Read settings and selected workflow ID through `PluginSettingsBridge`'s lock-free `Volatile.Read` snapshots; `CoalescedAsyncSaver` persists cloned `Configuration` copies outside `_gate` and flushes cleanly on unload.
 - Refresh cached workflow lists asynchronously on startup, on `WorkflowRepository.Changed`, and when the user clicks **Refresh**, publishing the new list with `Volatile.Write`.
 - Read `WorkflowRunner.LatestSnapshot` directly (`Volatile.Read`, zero locks).
 - Do not build large temporary strings or emit logs inside `Draw()`.
@@ -42,7 +45,7 @@ Without that flag, the `await` continuation inside the calling node runs inline 
 - `WorkflowRunner` yields via `await Task.Yield()` between node transitions, enforces `MaxGlobalStepsPerRun` (`50,000`), and caps sub-workflow nesting at `MaxCallDepth` (`16`).
 - `WhileNodeHandler` enforces a `maxIterations` cap (default `50`).
 - `WaitUntilNodeHandler` clamps `pollIntervalMs` to at least `20 ms`.
-- `LocalWebBridge` gives each connected `WebSocketClient` a bounded outbound `Channel<string>` (capacity `128`, `DropOldest`) drained by one dedicated async writer task so slow browsers never stall the engine or race on socket sends.
+- `LocalWebBridge` pushes `game.status` at 2 Hz from a `TimeProvider`-backed background `PeriodicTimer` (doing zero work when no clients are connected), serializes all server push events on a dedicated bounded `Channel<ServerPushEvent>` pump off the caller thread, and gives each connected `WebSocketClient` a bounded outbound `Channel<string>` (capacity `128`, `DropOldest`) drained by one dedicated async writer task so slow browsers never stall the engine or race on socket sends.
 
 ### 6. Wine / Linux / macOS Compatibility
 - Never use `System.Net.HttpListener` — its `http.sys` dependency breaks WebSocket upgrades under Wine / XIVLauncher.Core.
