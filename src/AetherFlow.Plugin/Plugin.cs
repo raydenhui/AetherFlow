@@ -57,7 +57,6 @@ public sealed class Plugin : IDalamudPlugin
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
     private readonly ConcurrentQueue<SlashCommandFeedback> _pendingChatFeedback = new();
-    private long _lastGameStatusPushTimestamp;
 
     public Plugin()
     {
@@ -226,14 +225,6 @@ public sealed class Plugin : IDalamudPlugin
         // Drain local-only chat feedback queued by off-thread slash command handlers.
         for (var i = 0; i < 8 && _pendingChatFeedback.TryDequeue(out var msg); i++)
             PrintLocalChat(msg.IsError, msg.Message);
-
-        // Push lightweight game status to any connected Web Editor at 2 Hz
-        var now = Stopwatch.GetTimestamp();
-        if (_webBridge.IsRunning && Stopwatch.GetElapsedTime(_lastGameStatusPushTimestamp, now).TotalMilliseconds >= 500)
-        {
-            _lastGameStatusPushTimestamp = now;
-            _webBridge.BroadcastGameStatus(snapshot);
-        }
     }
 
     private void DrawUi()

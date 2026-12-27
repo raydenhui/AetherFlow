@@ -257,7 +257,12 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             Assert.Equal("dark", resetDoc.RootElement.GetProperty("result").GetProperty("theme").GetString());
         }
 
-        var resetPush = await ReceiveEventAsync(ws1, "settings.changed");
+        // Because Broadcast runs asynchronously off-thread, ws1 may still receive its own earlier
+        // "light" settings.changed event after its s2 RPC reply before the "dark" reset event arrives.
+        var resetPush = await ReceiveEventMatchingAsync(
+            ws1,
+            "settings.changed",
+            static raw => raw.Contains("\"theme\": \"dark\"", StringComparison.Ordinal));
         Assert.Contains("\"theme\": \"dark\"", resetPush, StringComparison.Ordinal);
     }
 
@@ -410,15 +415,25 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         throw new TimeoutException($"Timed out waiting for RPC {method}");
     }
 
-    private static async Task<string> ReceiveEventAsync(ClientWebSocket ws, string eventName)
+    private static Task<string> ReceiveEventAsync(ClientWebSocket ws, string eventName)
+        => ReceiveEventMatchingAsync(ws, eventName, static _ => true);
+
+    private static async Task<string> ReceiveEventMatchingAsync(
+        ClientWebSocket ws,
+        string eventName,
+        Func<string, bool> predicate)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!cts.IsCancellationRequested)
         {
             var raw = await ReceiveTextAsync(ws);
             using var doc = JsonDocument.Parse(raw);
-            if (doc.RootElement.TryGetProperty("event", out var evt) && evt.GetString() == eventName)
+            if (doc.RootElement.TryGetProperty("event", out var evt) &&
+                evt.GetString() == eventName &&
+                predicate(raw))
+            {
                 return raw;
+            }
         }
         throw new TimeoutException($"Timed out waiting for event '{eventName}'");
     }
