@@ -659,6 +659,12 @@ public sealed class DebugExecutionModesTests : IDisposable
         Assert.True(await dry.TryInteractNpcAsync(1037282, 6f, CancellationToken.None));
         Assert.Equal(1, await dry.CloseAddonsAsync(["SelectString"], CancellationToken.None));
 
+        // Standalone mutating UI action clears Talk closure state too (even with null nodeId provider)
+        var standalone = new DryRunGameGateway(inner, (_, _, _) => { });
+        Assert.True(await standalone.AdvanceTalkAsync(true, CancellationToken.None));
+        Assert.True(await standalone.TryInteractNpcAsync(1037282, 6f, CancellationToken.None));
+        Assert.True(await standalone.IsAddonReadyAsync("Talk", CancellationToken.None));
+
         Assert.Equal(0, inner.AddonReadyPolls);
         Assert.Equal(0, inner.TalkAdvanceCalls);
         Assert.Equal(0, inner.CloseAddonsCalls);
@@ -878,6 +884,9 @@ public sealed class DebugExecutionModesTests : IDisposable
 
             waitOnlyStartTs = 0;
             advances++;
+            // ManualTimeProvider ignores self-disposal of fired one-shot timers in TimerMutations,
+            // so this loop genuinely yields until the async continuation either finishes runTask
+            // or creates/disposes another timer (for example, disposing TimeoutMs or scheduling the next delay).
             var mutationsBefore = clock.TimerMutations;
             var fired = clock.AdvanceAndCountFired(nextDelay.Value);
             if (fired > 0)

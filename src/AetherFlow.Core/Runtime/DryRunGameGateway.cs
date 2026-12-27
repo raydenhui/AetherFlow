@@ -31,16 +31,7 @@ public sealed class DryRunGameGateway : IGameGateway
         _activeNodeIdProvider = activeNodeIdProvider;
     }
 
-    internal void BeginNodeStep()
-    {
-        lock (_simGate)
-        {
-            _talkClosedAfterAdvance = false;
-            _talkStateNodeId = null;
-            _closePassCompleted = false;
-            _closeStateNodeId = null;
-        }
-    }
+    internal void BeginNodeStep() => ResetStepSimState();
 
     public GameStateSnapshot LatestSnapshot => _inner.LatestSnapshot;
 
@@ -74,7 +65,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated(string.Create(CultureInfo.InvariantCulture, $"TryInteractNpc(dataId={dataId}, maxDistance={maxDistance:0.##})"));
         return Task.FromResult(true);
     }
@@ -132,7 +123,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<MenuSelectResult> SelectMenuAsync(string addonName, string? textPattern, int? fallbackIndex, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated($"SelectMenu(addon='{addonName}', pattern='{textPattern ?? string.Empty}', fallbackIndex={fallbackIndex?.ToString(CultureInfo.InvariantCulture) ?? "null"})");
         return Task.FromResult(new MenuSelectResult(true, "<dry-run>", fallbackIndex ?? 0));
     }
@@ -140,7 +131,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<bool> SelectYesNoAsync(bool accept, string? promptContains, bool skipIfAlreadyClosed, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated($"SelectYesNo(accept={accept}, promptContains='{promptContains ?? string.Empty}', skipIfAlreadyClosed={skipIfAlreadyClosed})");
         return Task.FromResult(true);
     }
@@ -148,7 +139,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated($"LeveAction(mode='{mode}', leveId={leveId}, titleContains='{titleContains ?? string.Empty}')");
         return Task.FromResult(true);
     }
@@ -156,7 +147,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<bool> JournalActionAsync(string action, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated($"JournalAction(action='{action}')");
         return Task.FromResult(true);
     }
@@ -164,7 +155,7 @@ public sealed class DryRunGameGateway : IGameGateway
     public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        ResetClosePassState();
+        ResetStepSimState();
         LogSimulated($"HandOverItem(itemId={itemId}, hqOnly={hqOnly}, quantity={quantity})");
         return Task.FromResult(true);
     }
@@ -196,10 +187,12 @@ public sealed class DryRunGameGateway : IGameGateway
         return Task.FromResult(1);
     }
 
-    private void ResetClosePassState()
+    private void ResetStepSimState()
     {
         lock (_simGate)
         {
+            _talkClosedAfterAdvance = false;
+            _talkStateNodeId = null;
             _closePassCompleted = false;
             _closeStateNodeId = null;
         }

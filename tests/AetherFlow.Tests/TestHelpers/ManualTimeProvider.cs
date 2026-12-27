@@ -135,9 +135,14 @@ internal sealed class ManualTimeProvider : TimeProvider
                 state = nextDue.State;
 
                 if (nextDue.PeriodTicks > 0)
+                {
                     nextDue.DueTicks = _ticks + nextDue.PeriodTicks;
+                }
                 else
+                {
+                    nextDue.WasFired = true;
                     nextDue.Disarm();
+                }
             }
 
             fired++;
@@ -184,9 +189,11 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         lock (_gate)
         {
+            var wasFired = timer.WasFired;
             timer.Disarm();
             _timers.Remove(timer);
-            _timerMutations++;
+            if (!wasFired)
+                _timerMutations++;
         }
     }
 
@@ -212,9 +219,14 @@ internal sealed class ManualTimeProvider : TimeProvider
             if (dueTime <= TimeSpan.Zero)
             {
                 if (periodTicks > 0)
+                {
                     timer.Arm(_ticks + periodTicks, periodTicks);
+                }
                 else
+                {
+                    timer.WasFired = true;
                     timer.Disarm();
+                }
 
                 fireImmediately = true;
             }
@@ -246,12 +258,14 @@ internal sealed class ManualTimeProvider : TimeProvider
         public object? State { get; } = state;
         public bool IsArmed { get; private set; }
         public bool IsDisposed { get; private set; }
+        public bool WasFired { get; set; }
         public long DueTicks { get; set; }
         public long PeriodTicks { get; private set; }
 
         public void Arm(long dueTicks, long periodTicks)
         {
             IsArmed = true;
+            WasFired = false;
             DueTicks = dueTicks;
             PeriodTicks = periodTicks;
         }
