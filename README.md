@@ -8,14 +8,14 @@ An n8n-style visual node workflow automation framework for Final Fantasy XIV (**
 - **Hybrid Authoring & Running UX:**
   - **Embedded Localhost Visual Editor:** Self-contained visual node-graph editor served on `http://127.0.0.1:<port>/?token=<secret>` over a Wine/Linux/Windows-safe `.NET 10` `TcpListener` + `WebSocket.CreateFromStream` bridge (zero `http.sys`, zero external CDN, zero npm build step required).
   - **Thin In-Game ImGui Runner HUD (`/af`):** Start, pause, step, emergency-stop, and tweak exposed workflow variables directly in-game without switching windows.
-- **100% Standalone MVP:** Ships 13 built-in control-flow, state, NPC, and UI nodes (powered by `ECommons` isolated behind `IGameGateway`) with zero required external plugins.
-- **Extensible by Design:** Schema-driven `NodeDefinition` metadata powers both the built-in nodes and future Tier 1 Declarative JSON/IPC Node Packs, Tier 2 Sandboxed Jint JS nodes, and Tier 3 Standalone Dalamud IPC Addon plugins.
+- **100% Standalone Core:** Ships 21 built-in control-flow, state/data, NPC/UI, and quest/turn-in nodes (powered by `ECommons` isolated behind `IGameGateway`) with zero required external plugins.
+- **Extensible by Design:** Schema-driven `NodeDefinition` metadata powers the 21 built-in nodes, shipped Tier 1 Declarative JSON/IPC Node Packs, shipped Tier 3 Standalone Dalamud IPC Addons, and planned Tier 2 Sandboxed Jint JS nodes.
 
 ## Repository Layout
 
 | Path | Description |
 | :--- | :--- |
-| `src/AetherFlow.Core` | Pure `net10.0` core: workflow JSON v1 schema, async `WorkflowRunner`, Pratt `ExpressionEvaluator`, 13 built-in nodes, atomic `WorkflowRepository`, and Wine-safe `LocalWebBridge`. |
+| `src/AetherFlow.Core` | Pure `net10.0` core: workflow JSON v1 schema, async `WorkflowRunner`, Pratt `ExpressionEvaluator`, 21 built-in nodes, Tier 1/3 extension engine, 4-locale i18n, atomic `WorkflowRepository`, and Wine-safe `LocalWebBridge`. |
 | `src/AetherFlow.Plugin` | Dalamud API 15 host (`net10.0-windows7.0`): `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded `Resources/Web` editor assets. |
 | `tests/AetherFlow.Tests` | Offline `net10.0` xUnit test suite covering the async runner, freeze-isolation guarantees, expression evaluator, simulated Levequest micro-loop, and real loopback WebSocket security tests. |
 
@@ -35,10 +35,13 @@ pwsh -File scripts/Build.ps1 -Configuration Release
 
 ## Documentation
 
+- [docs/getting-started.md](docs/getting-started.md) — Player quickstart: install, `/af` HUD, Web Studio, safety controls, extension packs, and FAQ.
 - [AGENTS.md](AGENTS.md) — Contributor & coding-agent guide (git workflow, boundaries, scripts).
-- [docs/architecture.md](docs/architecture.md) — Threading contract, `ECommonsGameGateway`, loopback WebSocket security, and extensibility roadmap.
-- [docs/workflow-schema.md](docs/workflow-schema.md) — Workflow JSON v1 schema, expression language, and 15 built-in MVP nodes.
-- [docs/testing.md](docs/testing.md) — Offline xUnit suite and manual in-game checklist.
+- [docs/architecture.md](docs/architecture.md) — Threading contract, `ECommonsGameGateway`, loopback WebSocket security, and extensibility architecture.
+- [docs/workflow-schema.md](docs/workflow-schema.md) — Workflow JSON v1 schema, expression language, and 21 built-in nodes.
+- [docs/web-editor.md](docs/web-editor.md) — Web Studio layout, wire routing, and pure ES module design.
+- [docs/examples/packs/README.md](docs/examples/packs/README.md) — Tier 1 Declarative JSON/IPC packs (`vnavmesh` and `Lifestream` samples).
+- [docs/testing.md](docs/testing.md) — Offline xUnit and Node.js suites plus manual in-game checklist.
 - [docs/logging-and-performance.md](docs/logging-and-performance.md) — `< 0.5 ms` main-thread budget and Wine/Linux rules.
 
 ## Custom Dalamud Repository

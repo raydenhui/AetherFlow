@@ -53,7 +53,7 @@
   "dock.gameState": "遊戲狀態",
   "dock.nodes": "節點",
   "dock.hide": "隱藏",
-  "dock.paletteSearch": "搜尋內建節點...",
+  "dock.paletteSearch": "搜尋節點...",
   "dock.browseCatalog": "瀏覽完整節點目錄",
   "dock.copyExprHint": "點選標籤即可複製運算式",
   "dock.addVariable": "+ 新增變數",

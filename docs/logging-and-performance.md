@@ -11,7 +11,7 @@ AetherFlow is built to never freeze FFXIV's game thread. Every change to `src/Ae
 2. `GlobalSafetySupervisor.Check(snapshot)` — reads lock-free settings via `IPluginSettingsStore.GetSettings()`, delegates O(1) flag and edge-latched emergency hotkey/GM-chat checks to `SafetyPolicy`, and routes stops through `EmergencyStopCoordinator` (which flips the lock-free trigger kill-switch immediately and completes disarm persistence/logging off-thread).
 3. `TriggerEventPump.TickHotkeys()` and draining up to `8` queued local chat feedback messages from off-thread `/af` commands.
 
-2 Hz `game.status` pushes and all WebSocket broadcast JSON serialization run off the game thread inside `LocalWebBridge` (`PeriodicTimer` + bounded `Channel<ServerPushEvent>` pump). Never run workflow graph traversal, expression evaluation, regex matching, JSON serialization, file I/O, or retry loops inside `OnFrameworkUpdate`.
+2 Hz `game.status` pushes and all WebSocket broadcast JSON serialization run off the game thread inside `LocalWebBridge` (`PeriodicTimer` + bounded `Channel<ServerPushEvent>` pump). `ExtensionStatePoller` and `AddonIpcHost` (2 s unload watchdog) also run strictly off-thread. Never run workflow graph traversal, expression evaluation, regex matching, JSON serialization, file I/O, or retry loops inside `OnFrameworkUpdate`.
 
 ### 2. Wrap Per-Frame Hooks in `FrameGuard`
 Both `Plugin.OnFrameworkUpdate` and `Plugin.DrawUi` run through `FrameGuard.Run(surface, state, static self => ...)`:

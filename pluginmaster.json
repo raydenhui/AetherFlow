@@ -21,6 +21,6 @@
     "DownloadLinkUpdate": "https://github.com/raydenhui/AetherFlow/releases/latest/download/latest.zip",
     "AssemblyVersion": "0.1.0.0",
     "ApplicableVersion": "any",
-    "DalamudApiLevel": "15"
+    "DalamudApiLevel": 15
   }
 ]

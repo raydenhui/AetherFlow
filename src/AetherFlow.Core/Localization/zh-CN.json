@@ -53,7 +53,7 @@
   "dock.gameState": "游戏状态",
   "dock.nodes": "节点",
   "dock.hide": "收起",
-  "dock.paletteSearch": "搜索内置节点...",
+  "dock.paletteSearch": "搜索节点...",
   "dock.browseCatalog": "浏览完整节点目录",
   "dock.copyExprHint": "点击标签复制表达式",
   "dock.addVariable": "+ 新建变量",
