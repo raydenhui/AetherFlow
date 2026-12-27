@@ -9,13 +9,14 @@ public enum SafetyActionKind
     Stop
 }
 
-public readonly record struct SafetyAction(SafetyActionKind Kind, string? Reason = null)
+public readonly record struct SafetyAction(SafetyActionKind Kind, string? Reason = null, bool ForceDisarmTriggers = false)
 {
     public static readonly SafetyAction None = new(SafetyActionKind.None);
 
     public static SafetyAction Pause(string reason) => new(SafetyActionKind.Pause, reason);
 
-    public static SafetyAction Stop(string reason) => new(SafetyActionKind.Stop, reason);
+    public static SafetyAction Stop(string reason, bool forceDisarmTriggers = false)
+        => new(SafetyActionKind.Stop, reason, forceDisarmTriggers);
 }
 
 public sealed record SafetyPolicyOptions(
@@ -128,13 +129,13 @@ public sealed class SafetyPolicy
             return SafetyAction.None;
         }
 
-        // GM chat: immediate Stop (even while paused) for maximum safety.
+        // GM chat: immediate Stop (even while paused) and force-disarm triggers for maximum safety.
         if (options.PauseOnGmChat)
         {
             if (signals.GmChatSeq > _baselineGmChatSeq.Value)
             {
                 _baselineGmChatSeq = signals.GmChatSeq;
-                return SafetyAction.Stop("Safety Supervisor: GM chat message detected");
+                return SafetyAction.Stop("Safety Supervisor: GM chat message detected", forceDisarmTriggers: true);
             }
             if (signals.GmChatSeq < _baselineGmChatSeq.Value)
                 _baselineGmChatSeq = signals.GmChatSeq;

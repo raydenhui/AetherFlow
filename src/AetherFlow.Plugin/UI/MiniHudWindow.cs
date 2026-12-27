@@ -16,6 +16,7 @@ public sealed class MiniHudWindow : Window, IDisposable
     private readonly WorkflowRunner _runner;
     private readonly IPluginSettingsStore _settings;
     private readonly IGameGateway _gateway;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly Action _openFullHud;
     private readonly IFontHandle? _cjkFont;
 
@@ -28,6 +29,7 @@ public sealed class MiniHudWindow : Window, IDisposable
         WorkflowRunner runner,
         IPluginSettingsStore settings,
         IGameGateway gateway,
+        EmergencyStopCoordinator emergencyStop,
         Action openFullHud,
         IFontHandle? cjkFont = null)
         : base("AetherFlow Mini###AetherFlowMiniHud",
@@ -36,6 +38,7 @@ public sealed class MiniHudWindow : Window, IDisposable
         _runner = runner;
         _settings = settings;
         _gateway = gateway;
+        _emergencyStop = emergencyStop;
         _openFullHud = openFullHud;
         _cjkFont = cjkFont;
         _cachedLanguageSetting = LocalizationCatalog.NormalizeSetting(_settings.GetSettings().Language);
@@ -199,7 +202,7 @@ public sealed class MiniHudWindow : Window, IDisposable
             {
                 ImGui.SameLine();
                 if (UiTheme.DrawDangerButton($"{T("run.stop")}###miniStop"))
-                    _runner.Stop("Stopped from Mini-HUD");
+                    _emergencyStop.Trigger("Stopped from Mini-HUD");
             }
 
             ImGui.SameLine();

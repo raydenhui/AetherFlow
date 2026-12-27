@@ -45,6 +45,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private TriggerStatusSnapshot _cachedStatus;
 
     private bool _armed;
+    private bool _killSwitchDisarmed;
+    private long _armGeneration;
     private string? _disarmReason;
     private bool _hasActiveChatTriggers;
     private bool _wasLoggedIn;
@@ -105,10 +107,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     public event Action<TriggerStatusSnapshot>? StateChanged;
     public event Action<TriggerFiredEvent>? TriggerFired;
 
-    public bool IsArmed
-    {
-        get { lock (_gate) return _armed; }
-    }
+    public bool IsArmed => Volatile.Read(ref _armed) && !Volatile.Read(ref _killSwitchDisarmed);
 
     public bool HasActiveChatTriggers => Volatile.Read(ref _hasActiveChatTriggers);
 
@@ -137,8 +136,11 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
         lock (_gate)
         {
-            changed = _armed != armed || (!armed && !string.Equals(_disarmReason, reason, StringComparison.Ordinal));
-            _armed = armed;
+            var wasKillSwitched = Volatile.Read(ref _killSwitchDisarmed);
+            Interlocked.Increment(ref _armGeneration);
+            changed = _armed != armed || wasKillSwitched || (!armed && !string.Equals(_disarmReason, reason, StringComparison.Ordinal));
+            Volatile.Write(ref _armed, armed);
+            Volatile.Write(ref _killSwitchDisarmed, false);
             _disarmReason = armed ? null : reason;
 
             if (armed)
@@ -178,6 +180,58 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     }
 
     public void Disarm(string reason) => SetArmed(false, reason);
+
+    public long RequestDisarmImmediate()
+    {
+        // Strictly lock-free, allocation-free, zero logs/JSON so it is safe on IFramework.Update and UI Draw.
+        var token = Interlocked.Increment(ref _armGeneration);
+        Volatile.Write(ref _killSwitchDisarmed, true);
+        Volatile.Write(ref _hasActiveChatTriggers, false);
+        Volatile.Write(ref _activeHotkeys, []);
+        return token;
+    }
+
+    public void CompleteDisarm(string reason, long disarmToken)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        TriggerStatusSnapshot status;
+        bool changed;
+
+        lock (_gate)
+        {
+            // Abort without clobbering if a newer manual arm/disarm happened after RequestDisarmImmediate.
+            if (Volatile.Read(ref _armGeneration) != disarmToken)
+                return;
+
+            changed = _armed || !string.Equals(_disarmReason, reason, StringComparison.Ordinal);
+            Volatile.Write(ref _armed, false);
+            Volatile.Write(ref _killSwitchDisarmed, false);
+            _disarmReason = reason;
+            _queue.Clear();
+            DrainPendingChannelsLocked();
+            status = RebuildActiveBindingsAndStatusLocked();
+        }
+
+        if (_settings is not null && _settings.GetSettings().TriggersArmed)
+        {
+            try
+            {
+                _settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = false });
+            }
+            catch
+            {
+                // Settings update best-effort; arming state stays authoritative.
+            }
+        }
+
+        if (changed)
+        {
+            Log("INFO", $"Workflow triggers DISARMED{(string.IsNullOrWhiteSpace(reason) ? "." : $": {reason}")}");
+            RaiseStateChanged(status);
+        }
+    }
 
     public TriggerStatusSnapshot SetWorkflowEnabled(string workflowId, bool enabled)
     {
@@ -286,10 +340,11 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         bool shouldReseed;
         lock (_gate)
         {
-            armed = _armed;
+            armed = _armed && !Volatile.Read(ref _killSwitchDisarmed);
             snapshotIndex = _index;
             shouldReseed = _needsReseed;
-            _needsReseed = false;
+            if (armed)
+                _needsReseed = false;
         }
 
         if (!armed)
@@ -337,29 +392,53 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             return;
         }
 
+        if (!IsArmed)
+        {
+            DrainPendingChannels();
+            return;
+        }
+
         // 1. Drain queued triggers if runner is free.
         await TryLaunchQueuedTriggerAsync(now, ct).ConfigureAwait(false);
 
         // 2. Drain Chat events.
-        while (_chatChannel.Reader.TryRead(out var chatEvt))
+        while (IsArmed && _chatChannel.Reader.TryRead(out var chatEvt))
         {
             await EvaluateChatEventAsync(snapshotIndex, chatEvt, now, ct).ConfigureAwait(false);
         }
 
         // 3. Drain Hotkey events.
-        while (_hotkeyChannel.Reader.TryRead(out var hkEvt))
+        while (IsArmed && _hotkeyChannel.Reader.TryRead(out var hkEvt))
         {
             await EvaluateHotkeyEventAsync(snapshotIndex, hkEvt, now, ct).ConfigureAwait(false);
+        }
+
+        if (!IsArmed)
+        {
+            DrainPendingChannels();
+            return;
         }
 
         // 4. Evaluate GameState and Interval triggers.
         foreach (var entry in snapshotIndex)
         {
+            if (!IsArmed)
+            {
+                DrainPendingChannels();
+                return;
+            }
+
             if (!entry.Graph.TriggersEnabled)
                 continue;
 
             foreach (var compiled in entry.Triggers)
             {
+                if (!IsArmed)
+                {
+                    DrainPendingChannels();
+                    return;
+                }
+
                 if (!compiled.Trigger.Enabled)
                     continue;
 
@@ -621,6 +700,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         IReadOnlyDictionary<string, WorkflowValue> payload,
         CancellationToken ct)
     {
+        if (!IsArmed)
+            return;
+
         var fireCtx = new TriggerFireContext(
             Source: trig.ToTriggerSource(),
             TriggerId: trig.Id,
@@ -667,6 +749,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                             return;
                         }
                     }
+                    if (!IsArmed)
+                        return;
                     break;
             }
         }
@@ -676,6 +760,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
     private async Task TryLaunchQueuedTriggerAsync(DateTimeOffset now, CancellationToken ct)
     {
+        if (!IsArmed)
+            return;
+
         var runStatus = _runner.LatestSnapshot.Status;
         if (runStatus is RunStatus.Running or RunStatus.Paused)
             return;
@@ -683,6 +770,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         QueuedTriggerFire? next = null;
         lock (_gate)
         {
+            if (!_armed || Volatile.Read(ref _killSwitchDisarmed))
+                return;
+
             if (_queue.Count > 0)
             {
                 next = _queue[0];
@@ -694,6 +784,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             return;
 
         PublishStatusSnapshot();
+
+        if (!IsArmed)
+            return;
 
         var latestWf = _repository.Get(next.WorkflowId);
         if (latestWf is null || !latestWf.TriggersEnabled)
@@ -715,6 +808,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         IReadOnlyDictionary<string, WorkflowValue>? overrides,
         DateTimeOffset now)
     {
+        if (!IsArmed)
+            return Task.CompletedTask;
+
         var errors = WorkflowValidator.ValidateForRun(wf, _registry, _repository)
             .Where(static i => i.Severity == ValidationSeverity.Error)
             .ToList();
@@ -728,6 +824,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             RaiseTriggerFired(new TriggerFiredEvent(wf.Id, wf.Name, trig.Id, fireCtx.Source, trig.Kind, now, "invalid", errors[0].Message));
             return Task.CompletedTask;
         }
+
+        if (!IsArmed)
+            return Task.CompletedTask;
 
         try
         {
@@ -760,6 +859,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         lock (_gate)
         {
+            if (!_armed || Volatile.Read(ref _killSwitchDisarmed))
+                return false;
+
             if (_queue.Count >= MaxQueuedTriggers)
                 return false;
 
@@ -871,6 +973,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
     private TriggerStatusSnapshot RebuildActiveBindingsAndStatusLocked()
     {
+        var effectivelyArmed = _armed && !Volatile.Read(ref _killSwitchDisarmed);
         var hotkeys = new List<ActiveHotkeyBinding>();
         var wfStatuses = new List<TriggerWorkflowStatus>(_index.Count);
         var armedWfCount = 0;
@@ -885,7 +988,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                 if (!c.Trigger.Enabled) continue;
                 enabledCount++;
 
-                if (_armed && entry.Graph.TriggersEnabled)
+                if (effectivelyArmed && entry.Graph.TriggersEnabled)
                 {
                     activeTrigCount++;
                     if (c.Trigger.Kind == WorkflowTriggerKind.Chat)
@@ -895,7 +998,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                 }
             }
 
-            if (_armed && entry.Graph.TriggersEnabled && enabledCount > 0)
+            if (effectivelyArmed && entry.Graph.TriggersEnabled && enabledCount > 0)
                 armedWfCount++;
 
             _lastFiredByWorkflow.TryGetValue(entry.Graph.Id, out var lastFired);
@@ -911,11 +1014,11 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             }
         }
 
-        Volatile.Write(ref _hasActiveChatTriggers, _armed && anyChat);
-        Volatile.Write(ref _activeHotkeys, _armed ? hotkeys.ToArray() : []);
+        Volatile.Write(ref _hasActiveChatTriggers, effectivelyArmed && anyChat);
+        Volatile.Write(ref _activeHotkeys, effectivelyArmed ? hotkeys.ToArray() : []);
 
         var snap = new TriggerStatusSnapshot(
-            Armed: _armed,
+            Armed: effectivelyArmed,
             DisarmReason: _disarmReason,
             ArmedWorkflowCount: armedWfCount,
             ActiveTriggerCount: activeTrigCount,
@@ -948,6 +1051,11 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
         if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        // Ignore stale TriggersArmed snapshots emitted while an immediate Emergency Stop disarm
+        // is still completing off-thread so unrelated settings edits cannot re-arm triggers.
+        if (Volatile.Read(ref _killSwitchDisarmed))
             return;
 
         if (IsArmed != snapshot.TriggersArmed)

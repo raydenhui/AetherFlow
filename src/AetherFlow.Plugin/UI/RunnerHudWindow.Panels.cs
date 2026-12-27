@@ -110,7 +110,7 @@ public sealed partial class RunnerHudWindow
 
                 ImGui.SameLine();
                 if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###runnerStop"))
-                    _runner.Stop("Stopped from Runner HUD");
+                    _emergencyStop.Trigger("Stopped from Runner HUD");
             }
 
             ImGui.SameLine();

@@ -42,6 +42,8 @@ public sealed class LocalWebBridge : IDisposable
     private readonly IExecutionHistoryStore? _historyStore;
     private readonly ITriggerEngine? _triggerEngine;
     private readonly IExtensionHost? _extensionHost;
+    private readonly EmergencyStopCoordinator _emergencyStop;
+    private readonly bool _ownsEmergencyStop;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -64,7 +66,8 @@ public sealed class LocalWebBridge : IDisposable
         ExpressionCatalog? expressionCatalog = null,
         IExecutionHistoryStore? historyStore = null,
         ITriggerEngine? triggerEngine = null,
-        IExtensionHost? extensionHost = null)
+        IExtensionHost? extensionHost = null,
+        EmergencyStopCoordinator? emergencyStop = null)
     {
         _runner = runner;
         _repository = repository;
@@ -76,6 +79,8 @@ public sealed class LocalWebBridge : IDisposable
         _historyStore = historyStore;
         _triggerEngine = triggerEngine;
         _extensionHost = extensionHost;
+        _ownsEmergencyStop = emergencyStop is null;
+        _emergencyStop = emergencyStop ?? new EmergencyStopCoordinator(_runner, _settings, _triggerEngine);
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -934,7 +939,11 @@ public sealed class LocalWebBridge : IDisposable
     private object StepWorkflow() { _runner.StepOver(); return new { stepped = true, mode = "over" }; }
     private object StepIntoWorkflow() { _runner.StepInto(); return new { stepped = true, mode = "into" }; }
     private object StepOutWorkflow() { _runner.StepOut(); return new { stepped = true, mode = "out" }; }
-    private object StopWorkflow() { _runner.Stop("Stopped from Web Editor"); return new { stopped = true }; }
+    private object StopWorkflow()
+    {
+        var result = _emergencyStop.Trigger("Stopped from Web Editor");
+        return new { stopped = true, disarmedTriggers = result.DisarmedTriggers };
+    }
     private object ClearLogs() { _runner.ClearLogs(); return new { cleared = true }; }
 
     private async Task<NodePinSnapshot> TestSingleNodeAsync(JsonElement? p, CancellationToken ct)
@@ -1796,5 +1805,7 @@ public sealed class LocalWebBridge : IDisposable
         if (_extensionHost is not null)
             _extensionHost.ExtensionsChanged -= OnExtensionsChanged;
         Stop();
+        if (_ownsEmergencyStop)
+            _emergencyStop.Dispose();
     }
 }

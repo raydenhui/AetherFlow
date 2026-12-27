@@ -45,6 +45,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly ItemMetadataCache _itemMetadataCache;
     private readonly IExecutionHistoryStore _historyStore;
     private readonly ITriggerEngine _triggerEngine;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly IUiBuilder _uiBuilder;
     private readonly Action _toggleMiniHud;
     private readonly Func<bool> _isMiniHudOpen;
@@ -139,6 +140,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         ItemMetadataCache itemMetadataCache,
         IExecutionHistoryStore historyStore,
         ITriggerEngine triggerEngine,
+        EmergencyStopCoordinator emergencyStop,
         IUiBuilder uiBuilder,
         Action toggleMiniHud,
         Func<bool> isMiniHudOpen,
@@ -155,6 +157,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _itemMetadataCache = itemMetadataCache;
         _historyStore = historyStore;
         _triggerEngine = triggerEngine;
+        _emergencyStop = emergencyStop;
         _uiBuilder = uiBuilder;
         _toggleMiniHud = toggleMiniHud;
         _isMiniHudOpen = isMiniHudOpen;
@@ -263,7 +266,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         if (isRunning)
         {
             if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###sideStop", new Vector2(-1f, 0f)))
-                _runner.Stop("Stopped from sidebar Emergency Stop");
+                _emergencyStop.Trigger("Stopped from sidebar Emergency Stop");
             ImGui.Spacing();
         }
 

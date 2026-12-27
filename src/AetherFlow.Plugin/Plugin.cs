@@ -48,6 +48,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WorkflowRunner _runner;
     private readonly WorkflowTriggerEngine _triggerEngine;
     private readonly TriggerEventPump _triggerPump;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly GlobalSafetySupervisor _supervisor;
     private readonly PluginSettingsBridge _settingsBridge;
     private readonly LocalWebBridge _webBridge;
@@ -123,12 +124,13 @@ public sealed class Plugin : IDalamudPlugin
                     _log.Information(msg, "Triggers");
             });
         _triggerPump = new TriggerEventPump(ChatGui, KeyState, _triggerEngine);
+        _emergencyStop = new EmergencyStopCoordinator(_runner, _settingsBridge, _triggerEngine);
         _supervisor = new GlobalSafetySupervisor(
-            _config,
+            _settingsBridge,
             KeyState,
             ChatGui,
             _runner,
-            onEmergencyStop: reason => _triggerEngine.Disarm(reason));
+            _emergencyStop);
         _webBridge = new LocalWebBridge(
             _runner,
             _repository,
@@ -138,7 +140,8 @@ public sealed class Plugin : IDalamudPlugin
             _settingsBridge,
             historyStore: _historyStore,
             triggerEngine: _triggerEngine,
-            extensionHost: _extensionHost);
+            extensionHost: _extensionHost,
+            emergencyStop: _emergencyStop);
 
         // Load declarative Tier 1 packs off-thread so plugin startup never blocks the game thread.
         _ = Task.Run(() =>
@@ -174,7 +177,7 @@ public sealed class Plugin : IDalamudPlugin
             _log.Warning(ex, "Could not create native Axis CJK font handle; falling back to default Dalamud font.", "Localization");
         }
 
-        _miniHudWindow = new MiniHudWindow(_runner, _settingsBridge, _gateway, OpenFullHud, _cjkFont);
+        _miniHudWindow = new MiniHudWindow(_runner, _settingsBridge, _gateway, _emergencyStop, OpenFullHud, _cjkFont);
         _hudWindow = new RunnerHudWindow(
             _repository,
             _registry,
@@ -185,6 +188,7 @@ public sealed class Plugin : IDalamudPlugin
             _itemMetadataCache,
             _historyStore,
             _triggerEngine,
+            _emergencyStop,
             PluginInterface.UiBuilder,
             _miniHudWindow.ToggleManual,
             () => _miniHudWindow.IsOpen,
@@ -297,18 +301,14 @@ public sealed class Plugin : IDalamudPlugin
                 return;
 
             case SlashCommandKind.Stop:
-                var disarmedTriggers = _config.DisarmTriggersOnEmergencyStop && _triggerEngine.IsArmed;
-                if (_config.DisarmTriggersOnEmergencyStop)
-                    _triggerEngine.Disarm("Stopped via /af stop");
-
-                if (_runner.LatestSnapshot.Status is RunStatus.Running or RunStatus.Paused)
+                var stopResult = _emergencyStop.Trigger("Stopped via /af stop");
+                if (stopResult.WasRunning)
                 {
-                    _runner.Stop("Stopped via /af stop");
-                    PrintLocalChat(isError: false, disarmedTriggers ? "Stopping active workflow and disarmed triggers." : "Stopping active workflow.");
+                    PrintLocalChat(isError: false, stopResult.DisarmedTriggers ? "Stopping active workflow and disarmed triggers." : "Stopping active workflow.");
                 }
                 else
                 {
-                    PrintLocalChat(isError: false, disarmedTriggers ? "Disarmed triggers (no active workflow running)." : "No active workflow running.");
+                    PrintLocalChat(isError: false, stopResult.DisarmedTriggers ? "Disarmed triggers (no active workflow running)." : "No active workflow running.");
                 }
                 return;
 
@@ -427,6 +427,8 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_miniHudWindow.Dispose);
         SafeDispose(() => _cjkFont?.Dispose());
         SafeDispose(_webBridge.Dispose);
+        SafeDispose(_supervisor.Dispose);
+        SafeDispose(_emergencyStop.Dispose);
         SafeDispose(_triggerPump.Dispose);
         SafeDispose(_triggerEngine.Dispose);
         SafeDispose(_settingsBridge.Dispose);
@@ -434,7 +436,6 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(_addonIpcHost.Dispose);
         SafeDispose(_extensionHost.Dispose);
         SafeDispose(_packManager.Dispose);
-        SafeDispose(_supervisor.Dispose);
         SafeDispose(_runner.Dispose);
         SafeDispose(_historyStore.Dispose);
         SafeDispose(_gateway.Dispose);

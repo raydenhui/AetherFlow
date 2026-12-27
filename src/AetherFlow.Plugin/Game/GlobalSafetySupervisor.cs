@@ -11,11 +11,11 @@ namespace AetherFlow.Plugin.Game;
 /// </summary>
 public sealed class GlobalSafetySupervisor : IDisposable
 {
-    private readonly Configuration _config;
+    private readonly IPluginSettingsStore _settings;
     private readonly IKeyState _keyState;
     private readonly IChatGui _chatGui;
     private readonly WorkflowRunner _runner;
-    private readonly Action<string>? _onEmergencyStop;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly SafetyPolicy _policy = new();
 
     private SafetyPolicyOptions _cachedOptions;
@@ -25,18 +25,18 @@ public sealed class GlobalSafetySupervisor : IDisposable
     private int _disposed;
 
     public GlobalSafetySupervisor(
-        Configuration config,
+        IPluginSettingsStore settings,
         IKeyState keyState,
         IChatGui chatGui,
         WorkflowRunner runner,
-        Action<string>? onEmergencyStop = null)
+        EmergencyStopCoordinator emergencyStop)
     {
-        _config = config;
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _keyState = keyState;
         _chatGui = chatGui;
         _runner = runner;
-        _onEmergencyStop = onEmergencyStop;
-        _cachedOptions = BuildOptions();
+        _emergencyStop = emergencyStop ?? throw new ArgumentNullException(nameof(emergencyStop));
+        _cachedOptions = BuildOptions(_settings.GetSettings());
 
         _chatGui.ChatMessage += OnChatMessage;
     }
@@ -48,20 +48,6 @@ public sealed class GlobalSafetySupervisor : IDisposable
                             _keyState[VirtualKey.SHIFT] &&
                             _keyState[VirtualKey.BACK];
 
-        if (hotkeyPressed)
-        {
-            if (!_emergencyHotkeyLatch)
-            {
-                _emergencyHotkeyLatch = true;
-                if (_config.DisarmTriggersOnEmergencyStop)
-                    _onEmergencyStop?.Invoke("Emergency Stop hotkey triggered (Ctrl+Shift+Backspace)");
-            }
-        }
-        else
-        {
-            _emergencyHotkeyLatch = false;
-        }
-
         var signals = new SafetySignals(
             TellSeq: Volatile.Read(ref _incomingTellSeq),
             GmChatSeq: Volatile.Read(ref _gmChatSeq));
@@ -72,12 +58,29 @@ public sealed class GlobalSafetySupervisor : IDisposable
         switch (action.Kind)
         {
             case SafetyActionKind.Stop:
-                _runner.Stop(action.Reason ?? "Safety Supervisor: stopped");
+                if (hotkeyPressed)
+                    _emergencyHotkeyLatch = true;
+                _emergencyStop.Trigger(
+                    action.Reason ?? "Safety Supervisor: stopped",
+                    forceDisarmTriggers: action.ForceDisarmTriggers);
                 break;
 
             case SafetyActionKind.Pause:
                 _runner.Pause(action.Reason ?? "Safety Supervisor: paused", logLevel: "WARN");
                 break;
+        }
+
+        if (hotkeyPressed)
+        {
+            if (!_emergencyHotkeyLatch)
+            {
+                _emergencyHotkeyLatch = true;
+                _emergencyStop.Trigger("Emergency Stop hotkey triggered (Ctrl+Shift+Backspace)");
+            }
+        }
+        else
+        {
+            _emergencyHotkeyLatch = false;
         }
     }
 
@@ -101,28 +104,29 @@ public sealed class GlobalSafetySupervisor : IDisposable
 
     private SafetyPolicyOptions GetOptions()
     {
-        if (_cachedOptions.AbortOnLogout != _config.AbortOnLogout ||
-            _cachedOptions.PauseOnDeath != _config.PauseOnDeath ||
-            _cachedOptions.PauseOnZoneChange != _config.PauseOnZoneChange ||
-            _cachedOptions.PauseOnCutscene != _config.PauseOnCutscene ||
-            _cachedOptions.PauseOnDutyPop != _config.PauseOnDutyPop ||
-            _cachedOptions.PauseOnTell != _config.PauseOnTell ||
-            _cachedOptions.PauseOnGmChat != _config.PauseOnGmChat)
+        var snap = _settings.GetSettings();
+        if (_cachedOptions.AbortOnLogout != snap.AbortOnLogout ||
+            _cachedOptions.PauseOnDeath != snap.PauseOnDeath ||
+            _cachedOptions.PauseOnZoneChange != snap.PauseOnZoneChange ||
+            _cachedOptions.PauseOnCutscene != snap.PauseOnCutscene ||
+            _cachedOptions.PauseOnDutyPop != snap.PauseOnDutyPop ||
+            _cachedOptions.PauseOnTell != snap.PauseOnTell ||
+            _cachedOptions.PauseOnGmChat != snap.PauseOnGmChat)
         {
-            _cachedOptions = BuildOptions();
+            _cachedOptions = BuildOptions(snap);
         }
 
         return _cachedOptions;
     }
 
-    private SafetyPolicyOptions BuildOptions() => new(
-        AbortOnLogout: _config.AbortOnLogout,
-        PauseOnDeath: _config.PauseOnDeath,
-        PauseOnZoneChange: _config.PauseOnZoneChange,
-        PauseOnCutscene: _config.PauseOnCutscene,
-        PauseOnDutyPop: _config.PauseOnDutyPop,
-        PauseOnTell: _config.PauseOnTell,
-        PauseOnGmChat: _config.PauseOnGmChat);
+    private static SafetyPolicyOptions BuildOptions(PluginSettingsSnapshot snap) => new(
+        AbortOnLogout: snap.AbortOnLogout,
+        PauseOnDeath: snap.PauseOnDeath,
+        PauseOnZoneChange: snap.PauseOnZoneChange,
+        PauseOnCutscene: snap.PauseOnCutscene,
+        PauseOnDutyPop: snap.PauseOnDutyPop,
+        PauseOnTell: snap.PauseOnTell,
+        PauseOnGmChat: snap.PauseOnGmChat);
 
     public void Dispose()
     {
