@@ -156,4 +156,108 @@ public sealed class MainThreadMicroDispatcherTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new MainThreadMicroDispatcher(capacity));
     }
+
+    [Fact]
+    public async Task Drain_RespectsMaxBudgetMsDuringBulkCancellationEviction()
+    {
+        // Advances 0.3 ms on each GetTimestamp() read after the initial start timestamp.
+        // At 16 evictions -> 0.3 ms (< 0.5 ms); at 32 evictions -> 0.6 ms (>= 0.5 ms -> break).
+        var clock = new SteppingTimestampTimeProvider(stepMs: 0.3);
+        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 128, time: clock);
+        using var cts = new CancellationTokenSource();
+
+        var canceledTasks = new List<Task<int>>(64);
+        for (var i = 0; i < 64; i++)
+            canceledTasks.Add(dispatcher.DispatchAsync(() => i, cts.Token));
+
+        var live1 = dispatcher.DispatchAsync(() => 1001);
+        var live2 = dispatcher.DispatchAsync(() => 1002);
+
+        cts.Cancel();
+
+        var firstExecuted = dispatcher.Drain(maxOps: 2, maxBudgetMs: 0.5);
+        Assert.Equal(0, firstExecuted);
+        Assert.Equal(34, dispatcher.PendingCount);
+        Assert.False(live1.IsCompleted);
+        Assert.False(live2.IsCompleted);
+
+        var secondExecuted = dispatcher.Drain(maxOps: 2, maxBudgetMs: 10.0);
+        Assert.Equal(2, secondExecuted);
+        Assert.Equal(0, dispatcher.PendingCount);
+        Assert.Equal(1001, await live1);
+        Assert.Equal(1002, await live2);
+        Assert.All(canceledTasks, static t => Assert.True(t.IsCanceled));
+    }
+
+    [Fact]
+    public async Task Drain_NeverBlocksOnConcurrentCancellationCallbacks_HighContention()
+    {
+        // Part 1: Verify Drain() never waits on a blocking sibling callback registered on the same CTS.
+        using (var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64))
+        using (var cts = new CancellationTokenSource())
+        using (var siblingEntered = new ManualResetEventSlim(false))
+        using (var releaseSibling = new ManualResetEventSlim(false))
+        {
+            // Register sibling callback AFTER DispatchAsync so LIFO CTS invocation runs sibling first
+            // while holding CTS callback execution in-flight (where Registration.Dispose() would block).
+            var task = dispatcher.DispatchAsync(() => 42, cts.Token);
+            using var siblingReg = cts.Token.Register(() =>
+            {
+                siblingEntered.Set();
+                releaseSibling.Wait(TimeSpan.FromSeconds(5));
+            });
+
+            var cancelTask = Task.Run(cts.Cancel);
+            Assert.True(siblingEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var executed = dispatcher.Drain(maxOps: 4, maxBudgetMs: 5.0);
+            sw.Stop();
+
+            Assert.Equal(0, executed);
+            Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(250),
+                $"Drain() blocked for {sw.ElapsedMilliseconds} ms while cancellation callback was active.");
+
+            releaseSibling.Set();
+            await cancelTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(task.IsCanceled);
+        }
+
+        // Part 2: 2,000-iteration high-contention cancel + drain stress race.
+        using (var stressDispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 256))
+        {
+            for (var i = 0; i < 2000; i++)
+            {
+                using var cts = new CancellationTokenSource();
+                var value = i;
+                var work = stressDispatcher.DispatchAsync(() => value, cts.Token);
+                var cancelTask = Task.Run(() => cts.Cancel());
+                stressDispatcher.Drain(maxOps: 4, maxBudgetMs: 5.0);
+                await cancelTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                if (work.IsCompletedSuccessfully)
+                    Assert.Equal(value, await work);
+                else
+                    Assert.True(work.IsCanceled);
+            }
+
+            Assert.Equal(0, stressDispatcher.PendingCount);
+        }
+    }
+
+    private sealed class SteppingTimestampTimeProvider(double stepMs) : TimeProvider
+    {
+        private readonly long _stepTicks = (long)Math.Round(stepMs * TimeSpan.TicksPerMillisecond);
+        private long _currentTicks;
+        private int _calls;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp()
+        {
+            // First read returns 0 (startTs); each subsequent read advances by stepMs.
+            var call = Interlocked.Increment(ref _calls);
+            return call == 1 ? 0 : Interlocked.Add(ref _currentTicks, _stepTicks);
+        }
+    }
 }

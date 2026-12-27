@@ -81,13 +81,18 @@ public sealed class MainThreadMicroDispatcher : IDisposable
 
         var startTs = _time.GetTimestamp();
         var executed = 0;
+        var evicted = 0;
 
         while (executed < maxOps && _queue.TryDequeue(out var item))
         {
             Interlocked.Decrement(ref _pendingCount);
 
             if (!item.TryExecute())
+            {
+                if ((++evicted & 15) == 0 && _time.GetElapsedTime(startTs).TotalMilliseconds >= maxBudgetMs)
+                    break;
                 continue;
+            }
 
             executed++;
 
@@ -143,7 +148,7 @@ public sealed class MainThreadMicroDispatcher : IDisposable
         private readonly Func<T> _func;
         private readonly CancellationToken _ct;
         private readonly TaskCompletionSource<T> _tcs;
-        private CancellationTokenRegistration _registration;
+        private readonly CancellationTokenRegistration _registration;
         private int _state;
 
         public QueuedWorkItem(Func<T> func, CancellationToken ct)
@@ -151,11 +156,9 @@ public sealed class MainThreadMicroDispatcher : IDisposable
             _func = func;
             _ct = ct;
             _tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            if (ct.CanBeCanceled)
-            {
-                _registration = ct.Register(static state => ((QueuedWorkItem<T>)state!).CancelFromToken(), this);
-            }
+            _registration = ct.CanBeCanceled
+                ? ct.Register(static state => ((QueuedWorkItem<T>)state!).CancelFromToken(), this)
+                : default;
         }
 
         public Task<T> Task => _tcs.Task;
@@ -165,12 +168,13 @@ public sealed class MainThreadMicroDispatcher : IDisposable
             if (_ct.IsCancellationRequested)
             {
                 CancelFromToken();
+                UnregisterCallback();
                 return false;
             }
 
             if (Interlocked.CompareExchange(ref _state, StateClaimed, StatePending) != StatePending)
             {
-                DisposeRegistration();
+                UnregisterCallback();
                 return false;
             }
 
@@ -185,7 +189,7 @@ public sealed class MainThreadMicroDispatcher : IDisposable
             }
             finally
             {
-                DisposeRegistration();
+                UnregisterCallback();
             }
 
             return true;
@@ -195,16 +199,15 @@ public sealed class MainThreadMicroDispatcher : IDisposable
         {
             if (Interlocked.CompareExchange(ref _state, StateCancelled, StatePending) == StatePending)
                 _tcs.TrySetCanceled();
-            DisposeRegistration();
+            UnregisterCallback();
         }
 
         private void CancelFromToken()
         {
             if (Interlocked.CompareExchange(ref _state, StateCancelled, StatePending) == StatePending)
                 _tcs.TrySetCanceled(_ct);
-            DisposeRegistration();
         }
 
-        private void DisposeRegistration() => _registration.Dispose();
+        private void UnregisterCallback() => _registration.Unregister();
     }
 }
