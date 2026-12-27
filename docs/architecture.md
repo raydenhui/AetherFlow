@@ -74,7 +74,7 @@ flowchart LR
 - Serves static embedded web files over HTTP/1.1 and upgrades `/ws` via `WebSocket.CreateFromStream`.
 - Runs a `TimeProvider`-backed `PeriodicTimer` loop pushing `game.status` at 2 Hz when at least one client is connected (doing zero work when `_clients.IsEmpty`), keeping `Plugin.OnFrameworkUpdate` free of WebSocket and JSON work.
 - Routes all server broadcasts through a bounded `Channel<ServerPushEvent>` background serialization pump (`BroadcastLoopAsync`) so `OnSettingsChanged`, `OnSnapshotChanged`, `OnLogAdded`, `OnTriggerStateChanged`, and `BroadcastGameStatus` never serialize JSON on the caller, UI, or game thread.
-- Uses a bounded outbound `Channel<string>` (capacity 128, `DropOldest`) with one dedicated async writer pump per connected `WebSocketClient` so concurrent broadcasts and disconnects never race or throw `ObjectDisposedException`.
+- Gives each connected `WebSocketClient` two bounded outbound `Channel<string>` lanes (`_priorityOutbound` for RPC replies/connect frames and `_broadcastOutbound` for server push broadcasts, each capacity 128, `DropOldest`) drained by one dedicated async writer pump so concurrent broadcasts and disconnects never starve RPC replies, race, or throw `ObjectDisposedException`.
 - Never uses `System.Net.HttpListener` because Windows `http.sys` fails or deadlocks on WebSocket upgrades under Wine / XIVLauncher.Core.
 
 ## Loopback Web Editor Security

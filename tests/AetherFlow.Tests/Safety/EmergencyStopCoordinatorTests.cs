@@ -563,9 +563,373 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         Assert.Equal(0, Volatile.Read(ref stateEvents));
     }
 
+    [Fact]
+    public async Task OnSettingsChanged_UnrelatedUpdatesRacingGmChatForceDisarm_NeverRearmsEngine()
+    {
+        // Part A: Deterministic Probe3B / Probe1E window where GetSettings() inside OnSettingsChanged
+        // returns TriggersArmed == true while a GM-chat force-disarm runs to full CompleteDisarm completion
+        // (clearing bit 0) before OnSettingsChanged resumes.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var innerStore = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot
+            {
+                DisarmTriggersOnEmergencyStop = false,
+                WebServerPort = 37812
+            });
+
+            EmergencyStopCoordinator? coordinatorRef = null;
+            using var disarmSettled = new ManualResetEventSlim(false);
+            var injectedStop = 0;
+
+            var hookedStore = new HookedPluginSettingsStore(
+                innerStore,
+                onAfterGetSettings: snap =>
+                {
+                    if (snap.WebServerPort == 39002 &&
+                        snap.TriggersArmed &&
+                        Interlocked.Exchange(ref injectedStop, 1) == 0)
+                    {
+                        coordinatorRef!.Trigger("Safety Supervisor: GM chat message detected", forceDisarmTriggers: true);
+                        Assert.True(disarmSettled.Wait(TimeSpan.FromSeconds(5)), "GM-chat CompleteDisarm did not settle.");
+                    }
+
+                    return snap;
+                });
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore, autoStart: false);
+            engine.StateChanged += snap =>
+            {
+                if (!snap.Armed)
+                    disarmSettled.Set();
+            };
+
+            using var coordinator = new EmergencyStopCoordinator(runner, hookedStore, engine);
+            coordinatorRef = coordinator;
+
+            engine.SetArmed(true);
+            Assert.True(engine.IsArmed);
+            Assert.True(hookedStore.GetSettings().TriggersArmed);
+
+            hookedStore.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39002 });
+
+            Assert.Equal(1, Volatile.Read(ref injectedStop));
+            Assert.False(engine.IsArmed);
+            Assert.False(engine.GetStatusSnapshot().Armed);
+            Assert.False(hookedStore.GetSettings().TriggersArmed);
+            Assert.Empty(engine.GetActiveHotkeys());
+            Assert.False(engine.HasActiveChatTriggers);
+            Assert.Equal(39002, hookedStore.GetSettings().WebServerPort);
+        }
+
+        // Part B: Natural zero-hook multi-threaded stress (Probe3C / Probe1D) on stock InMemoryPluginSettingsStore
+        // with 4 threads editing ONLY unrelated settings (WebServerPort / SnapToGrid) vs repeated GM-chat force-disarm.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot
+            {
+                DisarmTriggersOnEmergencyStop = false,
+                WebServerPort = 37812,
+                SnapToGrid = false
+            });
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+            using var disarmSettled = new ManualResetEventSlim(false);
+            engine.StateChanged += snap =>
+            {
+                if (!snap.Armed)
+                    disarmSettled.Set();
+            };
+
+            using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+
+            using var stopWriters = new CancellationTokenSource();
+            var writers = Enumerable.Range(0, 4).Select(writerIdx => Task.Run(() =>
+            {
+                var step = 0;
+                while (!stopWriters.IsCancellationRequested)
+                {
+                    step++;
+                    if ((writerIdx & 1) == 0)
+                        settings.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 38000 + ((step + writerIdx * 100) % 500) });
+                    else
+                        settings.UpdateSettings(new PluginSettingsUpdate { SnapToGrid = (step & 1) == 0 });
+                }
+            })).ToArray();
+
+            try
+            {
+                for (var round = 0; round < 300; round++)
+                {
+                    engine.SetArmed(true);
+                    disarmSettled.Reset();
+                    coordinator.Trigger($"Safety Supervisor: GM chat message detected ({round})", forceDisarmTriggers: true);
+
+                    Assert.True(
+                        disarmSettled.Wait(TimeSpan.FromSeconds(5)),
+                        $"Round {round}: GM-chat CompleteDisarm did not settle (IsArmed={engine.IsArmed}, SnapArmed={engine.GetStatusSnapshot().Armed}, StoreArmed={settings.GetSettings().TriggersArmed}, DisarmReason='{engine.GetStatusSnapshot().DisarmReason}').");
+
+                    // Let concurrent unrelated writers keep hammering after CompleteDisarm settles.
+                    if ((round & 7) == 7)
+                        await Task.Delay(1);
+                    else
+                        Thread.SpinWait(200);
+
+                    Assert.False(engine.IsArmed, $"Round {round}: unrelated settings update silently re-armed IsArmed.");
+                    Assert.False(engine.GetStatusSnapshot().Armed, $"Round {round}: unrelated settings update silently re-armed StatusSnapshot.");
+                    Assert.False(settings.GetSettings().TriggersArmed, $"Round {round}: unrelated settings update silently re-armed store.TriggersArmed.");
+                }
+            }
+            finally
+            {
+                stopWriters.Cancel();
+                await Task.WhenAll(writers).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            // Final quiescence check + verify legitimate explicit TriggersArmed = true toggle via settings still works.
+            await Task.Delay(30);
+            Assert.False(engine.IsArmed);
+            Assert.False(engine.GetStatusSnapshot().Armed);
+            Assert.False(settings.GetSettings().TriggersArmed);
+
+            settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true });
+            Assert.True(engine.IsArmed);
+            Assert.True(engine.GetStatusSnapshot().Armed);
+            Assert.True(settings.GetSettings().TriggersArmed);
+        }
+    }
+
+    [Fact]
+    public async Task OverlappingEmergencyStops_AlwaysEmitDisarmLogAndStateChanged()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(CreateTriggeredWorkflow());
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+        var disarmLogs = 0;
+        var disarmEvents = 0;
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(
+            runner,
+            repo,
+            registry,
+            gw,
+            settings: settings,
+            onLog: (_, msg) =>
+            {
+                if (msg.Contains("Workflow triggers DISARMED", StringComparison.Ordinal))
+                    Interlocked.Increment(ref disarmLogs);
+            },
+            autoStart: false);
+
+        engine.StateChanged += snap =>
+        {
+            if (!snap.Armed)
+                Interlocked.Increment(ref disarmEvents);
+        };
+
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+
+        // 150 rounds of concurrent overlapping Emergency Stop triggers from armed state (Probe5B).
+        for (var round = 0; round < 150; round++)
+        {
+            engine.SetArmed(true);
+            Assert.True(engine.IsArmed);
+
+            Interlocked.Exchange(ref disarmLogs, 0);
+            Interlocked.Exchange(ref disarmEvents, 0);
+
+            using var startGate = new ManualResetEventSlim(false);
+            var spinOffset = (round % 13) * 25;
+
+            var t1 = Task.Run(() =>
+            {
+                startGate.Wait();
+                coordinator.Trigger($"Overlap stop 1 ({round})");
+            });
+
+            var t2 = Task.Run(() =>
+            {
+                startGate.Wait();
+                if (spinOffset > 0)
+                    Thread.SpinWait(spinOffset);
+                coordinator.Trigger($"Overlap stop 2 ({round})");
+            });
+
+            startGate.Set();
+            await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Wait for off-thread CompleteDisarm tasks to deliver the DISARMED log + StateChanged(Armed=false).
+            var deadline = Environment.TickCount64 + 5000;
+            while ((Volatile.Read(ref disarmLogs) == 0 || Volatile.Read(ref disarmEvents) == 0 || settings.GetSettings().TriggersArmed) &&
+                   Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(1);
+            }
+
+            Assert.False(engine.IsArmed, $"Round {round}: IsArmed stayed true.");
+            Assert.False(engine.GetStatusSnapshot().Armed, $"Round {round}: StatusSnapshot.Armed stayed true.");
+            Assert.False(settings.GetSettings().TriggersArmed, $"Round {round}: Settings.TriggersArmed stayed true.");
+            Assert.Equal(1, Volatile.Read(ref disarmLogs));
+            Assert.Equal(1, Volatile.Read(ref disarmEvents));
+        }
+    }
+
+    [Fact]
+    public async Task CompleteDisarm_RacingWithManualSetArmed_NeverDeliversStaleDisarmStateChangedAfterArm()
+    {
+        // Part A: Deterministic Probe2B Window 2B-6 — another thread completes manual SetArmed(true)
+        // while CompleteDisarm is inside onLog (before RaiseStateChanged). Must neither deadlock
+        // nor deliver stale StateChanged(Armed=false) after StateChanged(Armed=true).
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+            using var enteredDisarmLog = new ManualResetEventSlim(false);
+            using var manualArmCompleted = new ManualResetEventSlim(false);
+            var eventsGate = new object();
+            var events = new List<bool>();
+            var armedHookInjected = 0;
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            var engine = new WorkflowTriggerEngine(
+                runner,
+                repo,
+                registry,
+                gw,
+                settings: settings,
+                onLog: (_, msg) =>
+                {
+                    if (msg.Contains("Workflow triggers DISARMED", StringComparison.Ordinal) &&
+                        Interlocked.Exchange(ref armedHookInjected, 1) == 0)
+                    {
+                        enteredDisarmLog.Set();
+                        Assert.True(manualArmCompleted.Wait(TimeSpan.FromSeconds(5)), "Manual SetArmed(true) deadlocked or timed out.");
+                    }
+                },
+                autoStart: false);
+
+            try
+            {
+                engine.SetArmed(true);
+
+                engine.StateChanged += snap =>
+                {
+                    lock (eventsGate)
+                        events.Add(snap.Armed);
+                };
+
+                var disarmToken = engine.RequestDisarmImmediate();
+                var completeTask = Task.Run(() => engine.CompleteDisarm("Deterministic 2B-6 race", disarmToken));
+
+                Assert.True(enteredDisarmLog.Wait(TimeSpan.FromSeconds(5)), "CompleteDisarm did not reach DISARMED log.");
+                engine.SetArmed(true);
+                manualArmCompleted.Set();
+
+                await completeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                Assert.True(engine.IsArmed);
+                Assert.True(engine.GetStatusSnapshot().Armed);
+                Assert.True(settings.GetSettings().TriggersArmed);
+
+                lock (eventsGate)
+                {
+                    Assert.NotEmpty(events);
+                    Assert.True(events[^1], $"Last StateChanged was Armed=false after SetArmed(true): [{string.Join(", ", events)}]");
+                }
+            }
+            finally
+            {
+                engine.Dispose();
+            }
+
+            // Post-Dispose SetArmed guard (reviewer_prb_4 Minor Finding 2): must not re-arm or emit events.
+            var eventsBeforePostDispose = 0;
+            lock (eventsGate)
+                eventsBeforePostDispose = events.Count;
+
+            engine.SetArmed(true);
+            Assert.False(engine.IsArmed);
+            lock (eventsGate)
+                Assert.Equal(eventsBeforePostDispose, events.Count);
+        }
+
+        // Part B: Natural zero-hook multi-iteration jitter (Probe1B) — if final IsArmed == true,
+        // the last StateChanged delivered must NEVER be Armed == false.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+            var eventsGate = new object();
+            var events = new List<bool>();
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+            engine.StateChanged += snap =>
+            {
+                lock (eventsGate)
+                    events.Add(snap.Armed);
+            };
+
+            using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+
+            for (var i = 0; i < 300; i++)
+            {
+                engine.SetArmed(true);
+                lock (eventsGate)
+                    events.Clear();
+
+                coordinator.Trigger($"Jitter order stop {i}");
+                Thread.SpinWait((i % 25) * 60);
+                engine.SetArmed(true);
+
+                await Task.Yield();
+                if ((i & 15) == 15)
+                    await Task.Delay(1);
+
+                Assert.True(engine.IsArmed, $"Iteration {i}: IsArmed should remain true.");
+                lock (eventsGate)
+                {
+                    Assert.NotEmpty(events);
+                    Assert.True(events[^1], $"Iteration {i}: stale StateChanged(Armed=false) delivered after SetArmed(true): [{string.Join(", ", events)}]");
+                }
+            }
+
+            await Task.Delay(50);
+            Assert.True(engine.IsArmed);
+            lock (eventsGate)
+            {
+                Assert.NotEmpty(events);
+                Assert.True(events[^1], $"Final settle: stale StateChanged(Armed=false) delivered after SetArmed(true): [{string.Join(", ", events)}]");
+            }
+        }
+    }
+
     private sealed class HookedPluginSettingsStore(
         InMemoryPluginSettingsStore inner,
-        Action<PluginSettingsUpdate>? onBeforeUpdate = null) : IPluginSettingsStore
+        Action<PluginSettingsUpdate>? onBeforeUpdate = null,
+        Func<PluginSettingsSnapshot, PluginSettingsSnapshot>? onAfterGetSettings = null) : IPluginSettingsStore
     {
         public event Action<PluginSettingsSnapshot>? SettingsChanged
         {
@@ -573,7 +937,11 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
             remove => inner.SettingsChanged -= value;
         }
 
-        public PluginSettingsSnapshot GetSettings() => inner.GetSettings();
+        public PluginSettingsSnapshot GetSettings()
+        {
+            var snap = inner.GetSettings();
+            return onAfterGetSettings is not null ? onAfterGetSettings(snap) : snap;
+        }
 
         public PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update)
         {
