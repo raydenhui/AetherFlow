@@ -1276,6 +1276,347 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task SupersededSyncLastDecrementer_ReconcilesExternalTriggersArmedToggle_WithoutSplitBrain()
+    {
+        // Part A: 3-way overlap — Thread 1 SetArmed(false) is superseded inside SyncArmedSettingToStore
+        // by Thread 2 EmergencyStopCoordinator.Trigger("Stop") (causing SyncArmedSettingToStore to return
+        // SupersededOrDisposed), while Thread 3 issues external UpdateSettings(TriggersArmed = true).
+        // Even when Thread 1 is the last decrementer (1 -> 0), it must reconcile without split-brain.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var innerStore = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+            EmergencyStopCoordinator? coordinatorRef = null;
+            var injectNextRound = 0;
+            using var triggerFired = new ManualResetEventSlim(false);
+            using var disarmStateSeen = new ManualResetEventSlim(false);
+
+            var hookedStore = new HookedPluginSettingsStore(
+                innerStore,
+                onAfterGetSettings: snap =>
+                {
+                    if (snap.TriggersArmed && Interlocked.CompareExchange(ref injectNextRound, 0, 1) == 1)
+                    {
+                        coordinatorRef!.Trigger("Superseding emergency stop");
+                        triggerFired.Set();
+                    }
+
+                    return snap;
+                });
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore, autoStart: false);
+            using var coordinator = new EmergencyStopCoordinator(runner, innerStore, engine);
+            coordinatorRef = coordinator;
+
+            engine.StateChanged += snap =>
+            {
+                if (!snap.Armed)
+                    disarmStateSeen.Set();
+            };
+
+            for (var round = 0; round < 200; round++)
+            {
+                engine.SetArmed(true);
+                Assert.True(engine.IsArmed);
+                Assert.True(innerStore.GetSettings().TriggersArmed);
+
+                triggerFired.Reset();
+                disarmStateSeen.Reset();
+                Volatile.Write(ref injectNextRound, 1);
+
+                var waitForDisarmEvent = (round & 1) == 1;
+                var spin = (round % 11) * 20;
+
+                var t1 = Task.Run(() => engine.SetArmed(false, $"Manual disarm {round}"));
+                var t3 = Task.Run(() =>
+                {
+                    Assert.True(triggerFired.Wait(TimeSpan.FromSeconds(5)), $"Round {round}: triggerFired did not signal.");
+                    if (waitForDisarmEvent)
+                        Assert.True(disarmStateSeen.Wait(TimeSpan.FromSeconds(5)), $"Round {round}: CompleteDisarm StateChanged did not signal.");
+                    else if (spin > 0)
+                        Thread.SpinWait(spin);
+
+                    innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true });
+                });
+
+                await Task.WhenAll(t1, t3).WaitAsync(TimeSpan.FromSeconds(10));
+
+                // Wait for background CompleteDisarm Task.Run to reach quiescence.
+                var deadline = Environment.TickCount64 + 3000;
+                while ((engine.IsArmed != innerStore.GetSettings().TriggersArmed ||
+                        engine.IsArmed != engine.GetStatusSnapshot().Armed ||
+                        (waitForDisarmEvent && !engine.IsArmed)) &&
+                       Environment.TickCount64 < deadline)
+                {
+                    await Task.Delay(1);
+                }
+
+                var isArmed = engine.IsArmed;
+                var snapArmed = engine.GetStatusSnapshot().Armed;
+                var storeArmed = innerStore.GetSettings().TriggersArmed;
+                Assert.Equal(isArmed, snapArmed);
+                Assert.Equal(isArmed, storeArmed);
+                Assert.Equal(isArmed, engine.HasActiveChatTriggers);
+                Assert.Equal(isArmed, engine.GetActiveHotkeys().Length > 0);
+                if (waitForDisarmEvent)
+                {
+                    Assert.True(isArmed, $"Round {round}: permanent split-brain after superseded sync decrement.");
+                    Assert.True(snapArmed);
+                    Assert.True(storeArmed);
+                }
+            }
+        }
+
+        // Part B: Overlapping CompleteDisarm #1 + CompleteDisarm #2 + external UpdateSettings(TriggersArmed = true)
+        // must never strand _externalSettingsDirty when a superseded CompleteDisarm is the last decrementer.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+
+            for (var round = 0; round < 150; round++)
+            {
+                engine.SetArmed(true);
+                using var gate = new ManualResetEventSlim(false);
+                var spin2 = (round % 9) * 15;
+                var spin3 = ((round + 4) % 9) * 20;
+
+                var t1 = Task.Run(() =>
+                {
+                    gate.Wait();
+                    var tok1 = engine.RequestDisarmImmediate();
+                    engine.CompleteDisarm($"Stop1-{round}", tok1);
+                });
+                var t2 = Task.Run(() =>
+                {
+                    gate.Wait();
+                    if (spin2 > 0)
+                        Thread.SpinWait(spin2);
+                    var tok2 = engine.RequestDisarmImmediate();
+                    engine.CompleteDisarm($"Stop2-{round}", tok2);
+                });
+                var t3 = Task.Run(() =>
+                {
+                    gate.Wait();
+                    if (spin3 > 0)
+                        Thread.SpinWait(spin3);
+                    settings.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true });
+                });
+
+                gate.Set();
+                await Task.WhenAll(t1, t2, t3).WaitAsync(TimeSpan.FromSeconds(10));
+
+                var isArmed = engine.IsArmed;
+                Assert.Equal(isArmed, engine.GetStatusSnapshot().Armed);
+                Assert.Equal(isArmed, settings.GetSettings().TriggersArmed);
+                Assert.Equal(isArmed, engine.HasActiveChatTriggers);
+                Assert.Equal(isArmed, engine.GetActiveHotkeys().Length > 0);
+            }
+        }
+
+        // Part C: Store-error preservation — when an unsuperseded SetArmed(false) or CompleteDisarm encounters
+        // a throwing store, it must not throw, must preserve authoritative in-memory disarmed state, and must
+        // not trigger a spurious reconcile loop against the failing store.
+        {
+            var repo = new WorkflowRepository(_tempDir);
+            repo.Save(CreateTriggeredWorkflow());
+
+            var registry = new BuiltInNodeRegistry();
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+            var innerStore = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+            var throwOnDisarmWrite = 0;
+            var errorThrown = 0;
+            var getSettingsAfterError = 0;
+
+            var hookedStore = new HookedPluginSettingsStore(
+                innerStore,
+                onBeforeUpdate: update =>
+                {
+                    if (update.TriggersArmed == false && Interlocked.CompareExchange(ref throwOnDisarmWrite, 0, 1) == 1)
+                    {
+                        // Simulate a concurrent external settings notification setting _externalSettingsDirty = 1
+                        // while _pendingSettingsSyncCount == 1 before the store write fails.
+                        Task.Run(() => innerStore.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39099 }))
+                            .GetAwaiter().GetResult();
+
+                        Volatile.Write(ref errorThrown, 1);
+                        throw new InvalidOperationException("Simulated settings write failure");
+                    }
+                },
+                onAfterGetSettings: snap =>
+                {
+                    if (Volatile.Read(ref errorThrown) == 1)
+                        Interlocked.Increment(ref getSettingsAfterError);
+                    return snap;
+                });
+
+            using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+            using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore, autoStart: false);
+
+            engine.SetArmed(true);
+            Assert.True(engine.IsArmed);
+            Assert.True(innerStore.GetSettings().TriggersArmed);
+
+            Volatile.Write(ref throwOnDisarmWrite, 1);
+            var status = engine.SetArmed(false, "Manual disarm with store error");
+
+            Assert.Equal(1, Volatile.Read(ref errorThrown));
+            Assert.False(status.Armed);
+            Assert.False(engine.IsArmed);
+            Assert.False(engine.GetStatusSnapshot().Armed);
+            Assert.Equal(0, Volatile.Read(ref getSettingsAfterError));
+
+            // Also verify CompleteDisarm with unsuperseded StoreError does not throw or trigger spurious reconcile.
+            Volatile.Write(ref errorThrown, 0);
+            Volatile.Write(ref getSettingsAfterError, 0);
+            engine.SetArmed(true);
+            Assert.True(engine.IsArmed);
+
+            var token = engine.RequestDisarmImmediate();
+            Volatile.Write(ref throwOnDisarmWrite, 1);
+            engine.CompleteDisarm("Emergency stop with store error", token);
+
+            Assert.Equal(1, Volatile.Read(ref errorThrown));
+            Assert.False(engine.IsArmed);
+            Assert.False(engine.GetStatusSnapshot().Armed);
+            // CompleteDisarm Phase 1 catches its write error, then Phase 2 SyncArmedSettingToStore calls GetSettings
+            // once (and updates TriggersArmed = false cleanly since throwOnDisarmWrite was one-shot). Now test
+            // throwing on BOTH Phase 1 and Phase 2 so Phase 2 ends with StoreError:
+            Volatile.Write(ref errorThrown, 0);
+            Volatile.Write(ref getSettingsAfterError, 0);
+            engine.SetArmed(true);
+            Assert.True(engine.IsArmed);
+
+            var alwaysThrowPhase2 = 0;
+            var phase2ErrorThrown = 0;
+            var phase2GetAfterError = 0;
+            var innerStore2 = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+            var hookedStore2 = new HookedPluginSettingsStore(
+                innerStore2,
+                onBeforeUpdate: update =>
+                {
+                    if (update.TriggersArmed == false && Volatile.Read(ref alwaysThrowPhase2) == 1)
+                    {
+                        var count = Interlocked.Increment(ref phase2ErrorThrown);
+                        if (count == 2)
+                        {
+                            Task.Run(() => innerStore2.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39100 }))
+                                .GetAwaiter().GetResult();
+                        }
+
+                        throw new InvalidOperationException("Simulated persistent settings write failure");
+                    }
+                },
+                onAfterGetSettings: snap =>
+                {
+                    if (Volatile.Read(ref phase2ErrorThrown) >= 2)
+                        Interlocked.Increment(ref phase2GetAfterError);
+                    return snap;
+                });
+
+            using var engine2 = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore2, autoStart: false);
+            engine2.SetArmed(true);
+            var token2 = engine2.RequestDisarmImmediate();
+            Volatile.Write(ref alwaysThrowPhase2, 1);
+            engine2.CompleteDisarm("CompleteDisarm persistent store error", token2);
+
+            Assert.Equal(2, Volatile.Read(ref phase2ErrorThrown));
+            Assert.False(engine2.IsArmed);
+            Assert.False(engine2.GetStatusSnapshot().Armed);
+            Assert.Equal(0, Volatile.Read(ref phase2GetAfterError));
+        }
+    }
+
+    [Fact]
+    public async Task SetWorkflowEnabled_Toggle_EmitsSingleStateChangedEvent()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var wf = CreateTriggeredWorkflow("wf-toggle") with { TriggersEnabled = false };
+        repo.Save(wf);
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+        using var peerEngine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
+
+        var eventsGate = new object();
+        var events = new List<TriggerStatusSnapshot>();
+        using var externalRebuildSeen = new ManualResetEventSlim(false);
+        using var peerRebuildSeen = new ManualResetEventSlim(false);
+
+        engine.StateChanged += snap =>
+        {
+            lock (eventsGate)
+                events.Add(snap);
+            externalRebuildSeen.Set();
+        };
+        peerEngine.StateChanged += _ => peerRebuildSeen.Set();
+
+        // Toggle false -> true: must emit exactly 1 StateChanged event (no delayed OnRepositoryChanged echo).
+        peerRebuildSeen.Reset();
+        var enabledSnap = engine.SetWorkflowEnabled("wf-toggle", true);
+        await Task.Delay(150);
+
+        Assert.True(enabledSnap.Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        lock (eventsGate)
+        {
+            Assert.Single(events);
+            Assert.True(events[0].Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        }
+        Assert.True(peerRebuildSeen.Wait(TimeSpan.FromSeconds(5)), "Peer engine did not receive OnRepositoryChanged.");
+        Assert.True(peerEngine.GetStatusSnapshot().Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+
+        // Toggle true -> false: must emit exactly 1 StateChanged event (no delayed OnRepositoryChanged echo).
+        lock (eventsGate)
+            events.Clear();
+        peerRebuildSeen.Reset();
+
+        var disabledSnap = engine.SetWorkflowEnabled("wf-toggle", false);
+        await Task.Delay(150);
+
+        Assert.False(disabledSnap.Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        lock (eventsGate)
+        {
+            Assert.Single(events);
+            Assert.False(events[0].Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        }
+        Assert.True(peerRebuildSeen.Wait(TimeSpan.FromSeconds(5)), "Peer engine did not receive OnRepositoryChanged.");
+        Assert.False(peerEngine.GetStatusSnapshot().Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+
+        // External repository save (e.g. Web Studio) must still invoke OnRepositoryChanged normally.
+        lock (eventsGate)
+            events.Clear();
+        externalRebuildSeen.Reset();
+
+        var latest = repo.Get("wf-toggle")!;
+        repo.Save(latest with { TriggersEnabled = true });
+
+        Assert.True(externalRebuildSeen.Wait(TimeSpan.FromSeconds(5)), "External repository save did not trigger OnRepositoryChanged.");
+        await Task.Delay(50);
+
+        Assert.True(engine.GetStatusSnapshot().Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        lock (eventsGate)
+        {
+            Assert.Single(events);
+            Assert.True(events[0].Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
+        }
+    }
+
     private sealed class HookedPluginSettingsStore(
         InMemoryPluginSettingsStore inner,
         Action<PluginSettingsUpdate>? onBeforeUpdate = null,

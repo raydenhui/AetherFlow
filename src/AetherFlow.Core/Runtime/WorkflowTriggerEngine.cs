@@ -54,6 +54,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     // Bits 1..63 = monotonic generation incremented by GenerationStep (2) via lock-free CAS.
     private long _armState;
     private int _settingsSyncOwnerThreadId;
+    [ThreadStatic]
+    private static WorkflowTriggerEngine? _repoSaveSuppressEngine;
     private int _pendingSettingsSyncCount;
     private int _externalSettingsDirty;
     private string? _disarmReason;
@@ -157,7 +159,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         long postArmState = 0;
         var incrementedSync = false;
         var committed = false;
-        var syncedOk = false;
+        var syncResult = SettingsSyncResult.SupersededOrDisposed;
         var shouldReconcileExternal = false;
 
         try
@@ -251,13 +253,16 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             }
 
             if (committed)
-                syncedOk = SyncArmedSettingToStore();
+                syncResult = SyncArmedSettingToStore();
         }
         finally
         {
-            if (incrementedSync && Interlocked.Decrement(ref _pendingSettingsSyncCount) == 0)
+            if (incrementedSync && Interlocked.Decrement(ref _pendingSettingsSyncCount) == 0 && allowExternalReconcile)
             {
-                if (allowExternalReconcile && (syncedOk || !committed))
+                var storeErrorUnsuperseded = committed &&
+                    syncResult == SettingsSyncResult.StoreError &&
+                    Volatile.Read(ref _armState) == postArmState;
+                if (!storeErrorUnsuperseded)
                     shouldReconcileExternal = true;
             }
         }
@@ -373,7 +378,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         string? effectiveReason = reason;
         var incrementedSync = false;
         var committed = false;
-        var syncedOk = false;
+        var syncResult = SettingsSyncResult.SupersededOrDisposed;
         var shouldReconcileExternal = false;
 
         try
@@ -398,36 +403,46 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                     // A newer RequestDisarmImmediate() is active (bit 0 remains set); restore _armed so
                     // the newer CompleteDisarm accurately sees whether triggers were armed.
                     Volatile.Write(ref _armed, wasArmed);
-                    return;
                 }
-
-                committed = true;
-
-                if (wasArmed)
+                else
                 {
-                    _disarmReason = reason;
-                    _pendingDisarmLog = true;
-                    _pendingDisarmStateEvent = true;
+                    committed = true;
+
+                    if (wasArmed)
+                    {
+                        _disarmReason = reason;
+                        _pendingDisarmLog = true;
+                        _pendingDisarmStateEvent = true;
+                    }
+
+                    // Carry pending notification flags across overlapping Emergency Stops (or superseded SetArmed(false))
+                    // so a newer stop emits the single DISARMED log + StateChanged(Armed=false) if the earlier disarm was superseded.
+                    shouldNotifyLog = _pendingDisarmLog;
+                    shouldNotifyState = _pendingDisarmStateEvent;
+                    effectiveReason = _disarmReason ?? reason;
+
+                    _queue.Clear();
+                    DrainPendingChannelsLocked();
+                    status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: false);
                 }
-
-                // Carry pending notification flags across overlapping Emergency Stops (or superseded SetArmed(false))
-                // so a newer stop emits the single DISARMED log + StateChanged(Armed=false) if the earlier disarm was superseded.
-                shouldNotifyLog = _pendingDisarmLog;
-                shouldNotifyState = _pendingDisarmStateEvent;
-                effectiveReason = _disarmReason ?? reason;
-
-                _queue.Clear();
-                DrainPendingChannelsLocked();
-                status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: false);
             }
 
-            // Final authoritative reconciliation in case an external store write landed between steps.
-            syncedOk = SyncArmedSettingToStore();
+            if (committed)
+            {
+                // Final authoritative reconciliation in case an external store write landed between steps.
+                syncResult = SyncArmedSettingToStore();
+            }
         }
         finally
         {
-            if (incrementedSync && Interlocked.Decrement(ref _pendingSettingsSyncCount) == 0 && syncedOk)
-                shouldReconcileExternal = true;
+            if (incrementedSync && Interlocked.Decrement(ref _pendingSettingsSyncCount) == 0)
+            {
+                var storeErrorUnsuperseded = committed &&
+                    syncResult == SettingsSyncResult.StoreError &&
+                    Volatile.Read(ref _armState) == clearedToken;
+                if (!storeErrorUnsuperseded)
+                    shouldReconcileExternal = true;
+            }
         }
 
         if (committed)
@@ -553,34 +568,41 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         }
     }
 
-    private bool SyncArmedSettingToStore()
+    private enum SettingsSyncResult
+    {
+        Synced,
+        SupersededOrDisposed,
+        StoreError
+    }
+
+    private SettingsSyncResult SyncArmedSettingToStore()
     {
         if (_settings is null)
-            return true;
+            return SettingsSyncResult.Synced;
 
         if (Volatile.Read(ref _disposed) != 0)
-            return false;
+            return SettingsSyncResult.SupersededOrDisposed;
 
         lock (_settingsSyncGate)
             return SyncArmedSettingToStoreLocked();
     }
 
-    private bool SyncArmedSettingToStoreLocked()
+    private SettingsSyncResult SyncArmedSettingToStoreLocked()
     {
         if (_settings is null)
-            return true;
+            return SettingsSyncResult.Synced;
 
         if (Volatile.Read(ref _disposed) != 0)
-            return false;
+            return SettingsSyncResult.SupersededOrDisposed;
 
         for (var attempt = 0; attempt < 8; attempt++)
         {
             if (Volatile.Read(ref _disposed) != 0)
-                return false;
+                return SettingsSyncResult.SupersededOrDisposed;
 
             var armState = Volatile.Read(ref _armState);
             if (IsKillSwitchActive(armState))
-                return false;
+                return SettingsSyncResult.SupersededOrDisposed;
 
             var targetArmed = Volatile.Read(ref _armed);
             if (Volatile.Read(ref _armState) != armState)
@@ -593,14 +615,14 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             }
             catch
             {
-                return false;
+                return SettingsSyncResult.StoreError;
             }
 
             if (Volatile.Read(ref _armState) != armState)
                 continue;
 
             if (currentSetting == targetArmed)
-                return true;
+                return SettingsSyncResult.Synced;
 
             var prevOwner = _settingsSyncOwnerThreadId;
             Volatile.Write(ref _settingsSyncOwnerThreadId, Environment.CurrentManagedThreadId);
@@ -611,7 +633,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             catch
             {
                 // Settings update best-effort; arming state stays authoritative.
-                return false;
+                return SettingsSyncResult.StoreError;
             }
             finally
             {
@@ -619,10 +641,10 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             }
 
             if (Volatile.Read(ref _armState) == armState)
-                return true;
+                return SettingsSyncResult.Synced;
         }
 
-        return false;
+        return SettingsSyncResult.SupersededOrDisposed;
     }
 
     public TriggerStatusSnapshot SetWorkflowEnabled(string workflowId, bool enabled)
@@ -636,7 +658,16 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         if (wf.TriggersEnabled != enabled)
         {
             var updated = wf with { TriggersEnabled = enabled };
-            _repository.Save(updated);
+            var previousSuppressEngine = _repoSaveSuppressEngine;
+            _repoSaveSuppressEngine = this;
+            try
+            {
+                _repository.Save(updated);
+            }
+            finally
+            {
+                _repoSaveSuppressEngine = previousSuppressEngine;
+            }
         }
 
         RebuildIndex();
@@ -1449,7 +1480,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
     private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || ReferenceEquals(_repoSaveSuppressEngine, this))
             return;
 
         _ = Task.Run(() =>
@@ -1522,6 +1553,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
             return;
         }
+
+        ReconcileExternalSettingsIfPending();
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
