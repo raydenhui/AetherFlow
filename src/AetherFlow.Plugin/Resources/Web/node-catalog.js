@@ -44,7 +44,7 @@ const FALLBACK_CATEGORY_PALETTE = [
 ];
 
 /**
- * Concise supplemental documentation metadata for the 21 built-in MVP nodes.
+ * Concise supplemental documentation metadata for the 21 built-in nodes.
  * Displayed progressively inside the Node Detail drawer rather than cluttering cards.
  */
 export const NODE_GUIDE_META = {

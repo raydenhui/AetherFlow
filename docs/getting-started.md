@@ -65,7 +65,7 @@ See [docs/web-editor.md](web-editor.md) for the full Web Studio layout and keybo
 
 AetherFlow includes built-in safety guards and an immediate stop path:
 
-- **Emergency Stop:** Press `Ctrl+Shift+Backspace` or run `/af stop` (or click **Stop** in `/af`, Mini-HUD, or Web Studio). This stops the active run immediately and disarms automatic triggers when **Disarm Triggers on Emergency Stop** is on (enabled by default).
+- **Emergency Stop:** Press `Ctrl+Shift+Backspace` or run `/af stop` (or click **Stop** in `/af`, Mini-HUD, or Web Studio). This stops the active run immediately and disarms automatic triggers when **Auto-Disarm Triggers on Emergency Stop** is on (enabled by default).
 - **Default Safety Rules:**
   - **Abort on Logout** (on by default).
   - **Abort on GM Chat** (on by default; always disarms armed triggers).
@@ -86,7 +86,7 @@ The new `pack.*` nodes and `ext.*` state fields appear immediately without resta
 ## 6. Troubleshooting & FAQ
 
 - **Wine / Linux / XIVLauncher.Core:** AetherFlow uses a pure `.NET 10` loopback `TcpListener` (no Windows `http.sys`). If your browser does not open automatically when you run `/af web`, copy the `http://127.0.0.1:<port>/?token=...` URL from `/af` and paste it into your browser.
-- **Port `38412` is already in use:** Open **Settings** in `/af`, set `WebServerPort` to another port (`1024–65535`), and restart the web bridge.
+- **Port `38412` is already in use:** Open **Settings** in `/af`, set **Loopback Port (1024-65535)** to another port, and restart the web bridge.
 - **Web Studio says disconnected or unauthorized after plugin reload:** AetherFlow creates a fresh 256-bit session token each time the plugin loads. Run `/af web` (or click **Open Web Studio**) to open a tab with the new token.
 - **Plugin does not load after an FFXIV patch:** Major game patches bump the Dalamud API level and `ECommons` layouts. Wait for Dalamud and a matching AetherFlow update.
 - **Where to find logs for bug reports:** Check `/xllog` in Dalamud. Dev builds also write session logs to `<PluginConfigDir>/logs/`.

@@ -32,6 +32,7 @@ jobs:
         id: version
         shell: pwsh
         env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF_VALUE: ${{ github.ref }}
           GITHUB_REF_NAME_VALUE: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -39,13 +40,14 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
 
+          $eventName = [Environment]::GetEnvironmentVariable('GITHUB_EVENT_NAME')
           $refValue = [Environment]::GetEnvironmentVariable('GITHUB_REF_VALUE')
           $refName = [Environment]::GetEnvironmentVariable('GITHUB_REF_NAME_VALUE')
           $inputVersion = [Environment]::GetEnvironmentVariable('INPUT_VERSION')
 
-          if ($refValue -like 'refs/tags/*') {
+          if ($eventName -eq 'push' -and $refValue -like 'refs/tags/*') {
             $tag = $refName
-            $match = [System.Text.RegularExpressions.Regex]::Match($tag, '^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$')
+            $match = [System.Text.RegularExpressions.Regex]::Match($tag, '^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\z')
             if (-not $match.Success) {
               throw "Invalid release tag '$tag'. Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH.REVISION."
             }
@@ -61,7 +63,7 @@ jobs:
               $rawParts = @('0', '1', '0', '0')
               $tag = 'v0.1.0'
             } else {
-              $match = [System.Text.RegularExpressions.Regex]::Match($trimmed, '^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$')
+              $match = [System.Text.RegularExpressions.Regex]::Match($trimmed, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\z')
               if (-not $match.Success) {
                 throw "Invalid dispatch version '$trimmed'. Expected MAJOR.MINOR.PATCH[.REVISION] with optional leading 'v'."
               }
@@ -78,7 +80,7 @@ jobs:
           $numericParts = @()
           foreach ($part in $rawParts) {
             $parsed = 0
-            if (-not [int]::TryParse($part, [ref]$parsed) -or $parsed -lt 0 -or $parsed -gt 65534) {
+            if (-not [int]::TryParse($part, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or $parsed -lt 0 -or $parsed -gt 65534) {
               throw "Version segment '$part' is outside the valid PE AssemblyVersion range 0..65534."
             }
             $numericParts += $parsed
@@ -254,7 +256,7 @@ jobs:
             try {
               $root = $manifestDoc.RootElement
               $internalName = $root.GetProperty('InternalName').GetString()
-              if ($internalName -ne 'AetherFlow') {
+              if ($internalName -cne 'AetherFlow') {
                 throw "Packaged AetherFlow.json InternalName '$internalName' does not match 'AetherFlow'."
               }
               $packagedVersion = $root.GetProperty('AssemblyVersion').GetString()
@@ -312,7 +314,7 @@ jobs:
   publish:
     name: Publish release and update manifest
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
       contents: write
@@ -373,8 +375,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "git checkout -B main origin/main failed with exit code $LASTEXITCODE." }
 
           $manifestPath = (Resolve-Path 'pluginmaster.json').Path
-          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-          if ($manifest -isnot [System.Array]) {
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -NoEnumerate
+          if ($null -eq $manifest) {
+            $manifest = @()
+          } elseif ($manifest -isnot [System.Array]) {
             $manifest = @($manifest)
           }
           if ($manifest.Count -lt 1) {
@@ -382,8 +386,9 @@ jobs:
           }
 
           $apiLevel = $manifest[0].DalamudApiLevel
-          if ($apiLevel -isnot [int] -and $apiLevel -isnot [long]) {
-            throw "pluginmaster.json DalamudApiLevel must be an integer, got $($apiLevel.GetType().FullName)."
+          if ($null -eq $apiLevel -or ($apiLevel -isnot [int] -and $apiLevel -isnot [long])) {
+            $actualType = if ($null -eq $apiLevel) { 'null' } else { $apiLevel.GetType().FullName }
+            throw "pluginmaster.json DalamudApiLevel must be an integer, got $actualType."
           }
 
           $manifest[0].DalamudApiLevel = [int]$apiLevel

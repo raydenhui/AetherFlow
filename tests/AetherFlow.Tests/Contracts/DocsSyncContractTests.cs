@@ -348,37 +348,53 @@ public sealed class DocsSyncContractTests
         var yml = File.ReadAllText(releasePath);
 
         // Top-level least privilege and split jobs.
-        Assert.Contains("permissions: {}", yml, StringComparison.Ordinal);
-        Assert.Contains("workflow_dispatch:", yml, StringComparison.Ordinal);
-        Assert.Matches(@"(?m)^  verify:\s*$", yml);
-        Assert.Matches(@"(?m)^  publish:\s*$", yml);
-        Assert.Contains("needs: verify", yml, StringComparison.Ordinal);
-        Assert.Contains("if: startsWith(github.ref, 'refs/tags/v')", yml, StringComparison.Ordinal);
-        Assert.Contains("contents: read", yml, StringComparison.Ordinal);
-        Assert.Contains("contents: write", yml, StringComparison.Ordinal);
+        var normalizedYml = yml.Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Contains("permissions: {}", normalizedYml, StringComparison.Ordinal);
+        Assert.Contains("workflow_dispatch:", normalizedYml, StringComparison.Ordinal);
+
+        var verifyMatch = Regex.Match(normalizedYml, @"(?m)^  verify:\s*$");
+        var publishMatch = Regex.Match(normalizedYml, @"(?m)^  publish:\s*$");
+        Assert.True(verifyMatch.Success, "Missing verify job in release.yml.");
+        Assert.True(publishMatch.Success, "Missing publish job in release.yml.");
+        Assert.True(verifyMatch.Index < publishMatch.Index, "Expected verify job before publish job in release.yml.");
+
+        var verifySection = normalizedYml[verifyMatch.Index..publishMatch.Index];
+        var publishSection = normalizedYml[publishMatch.Index..];
+
+        Assert.Contains("contents: read", verifySection, StringComparison.Ordinal);
+        Assert.DoesNotContain("contents: write", verifySection, StringComparison.Ordinal);
+        Assert.Contains("needs: verify", publishSection, StringComparison.Ordinal);
+        Assert.Contains("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", publishSection, StringComparison.Ordinal);
+        Assert.Contains("contents: write", publishSection, StringComparison.Ordinal);
 
         // Strict semver validation, version injection, test gates, and latest.zip verification.
-        Assert.Contains(@"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$", yml, StringComparison.Ordinal);
-        Assert.Contains("65534", yml, StringComparison.Ordinal);
-        Assert.Contains("-warnaserror", yml, StringComparison.Ordinal);
-        Assert.Contains("-p:Version=", yml, StringComparison.Ordinal);
-        Assert.Contains("-p:AssemblyVersion=", yml, StringComparison.Ordinal);
-        Assert.Contains("-p:FileVersion=", yml, StringComparison.Ordinal);
-        Assert.Contains("dotnet test", yml, StringComparison.Ordinal);
-        Assert.Contains("MINIMUM_VALIDATION_TESTS", yml, StringComparison.Ordinal);
-        Assert.Contains("node --check", yml, StringComparison.Ordinal);
-        Assert.Contains("node --test", yml, StringComparison.Ordinal);
-        Assert.Contains("ZipFile]::OpenRead", yml, StringComparison.Ordinal);
-        Assert.Contains("AetherFlow.dll", yml, StringComparison.Ordinal);
-        Assert.Contains("AetherFlow.Core.dll", yml, StringComparison.Ordinal);
-        Assert.Contains("AetherFlow.json", yml, StringComparison.Ordinal);
-        Assert.Contains("ECommons.dll", yml, StringComparison.Ordinal);
-        Assert.Contains("GetAssemblyName", yml, StringComparison.Ordinal);
-        Assert.Contains("JsonValueKind]::Number", yml, StringComparison.Ordinal);
+        Assert.Contains("GITHUB_EVENT_NAME", verifySection, StringComparison.Ordinal);
+        Assert.Contains("$eventName -eq 'push'", verifySection, StringComparison.Ordinal);
+        Assert.Contains(@"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\z", verifySection, StringComparison.Ordinal);
+        Assert.Contains(@"^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\z", verifySection, StringComparison.Ordinal);
+        Assert.Contains("CultureInfo]::InvariantCulture", verifySection, StringComparison.Ordinal);
+        Assert.Contains("65534", verifySection, StringComparison.Ordinal);
+        Assert.Contains("-warnaserror", verifySection, StringComparison.Ordinal);
+        Assert.Contains("-p:Version=", verifySection, StringComparison.Ordinal);
+        Assert.Contains("-p:AssemblyVersion=", verifySection, StringComparison.Ordinal);
+        Assert.Contains("-p:FileVersion=", verifySection, StringComparison.Ordinal);
+        Assert.Contains("dotnet test", verifySection, StringComparison.Ordinal);
+        Assert.Contains("MINIMUM_VALIDATION_TESTS", verifySection, StringComparison.Ordinal);
+        Assert.Contains("node --check", verifySection, StringComparison.Ordinal);
+        Assert.Contains("node --test", verifySection, StringComparison.Ordinal);
+        Assert.Contains("ZipFile]::OpenRead", verifySection, StringComparison.Ordinal);
+        Assert.Contains("AetherFlow.dll", verifySection, StringComparison.Ordinal);
+        Assert.Contains("AetherFlow.Core.dll", verifySection, StringComparison.Ordinal);
+        Assert.Contains("AetherFlow.json", verifySection, StringComparison.Ordinal);
+        Assert.Contains("ECommons.dll", verifySection, StringComparison.Ordinal);
+        Assert.Contains("-cne 'AetherFlow'", verifySection, StringComparison.Ordinal);
+        Assert.Contains("GetAssemblyName", verifySection, StringComparison.Ordinal);
+        Assert.Contains("JsonValueKind]::Number", verifySection, StringComparison.Ordinal);
+        Assert.Contains("ConvertFrom-Json -NoEnumerate", publishSection, StringComparison.Ordinal);
 
         // Every pwsh step must enable StrictMode and ErrorActionPreference = 'Stop',
         // and no run: block may interpolate ${{ ... }} directly (must pass via env:).
-        var lines = yml.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var lines = normalizedYml.Split('\n');
         var pwshStepCount = 0;
         for (var i = 0; i < lines.Length; i++)
         {
