@@ -296,6 +296,90 @@ public sealed class ExpressionEvaluatorEdgeCaseTests
         var chain64 = "1" + string.Concat(Enumerable.Repeat("+1", 64));
         var siblings = $"min({chain64}, {chain64}) + max({chain64}, {chain64})";
         Assert.Equal(130L, (await EvalAsync(siblings)).AsInt());
+
+        // Parentheses-only nesting creates no wrapper AST nodes, so parser recursion guard enforces MaxParseDepth
+        var exactParens = new string('(', ExpressionEvaluator.MaxParseDepth) + "42" + new string(')', ExpressionEvaluator.MaxParseDepth);
+        Assert.Equal(42L, (await EvalAsync(exactParens)).AsInt());
+
+        var overParens = new string('(', ExpressionEvaluator.MaxParseDepth + 1) + "42" + new string(')', ExpressionEvaluator.MaxParseDepth + 1);
+        var parenEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(overParens));
+        Assert.Contains("nesting depth", parenEx.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RejectsCrossPrecedenceAndParenthesizedAstHeightBypassPayloads()
+    {
+        // 1. Zero-parenthesis precedence staircase (unbounded height = 768, under length/token/AST node caps)
+        var staircase = "1"
+            + string.Concat(Enumerable.Repeat("*1", ExpressionEvaluator.MaxParseDepth))
+            + string.Concat(Enumerable.Repeat("+1", ExpressionEvaluator.MaxParseDepth))
+            + string.Concat(Enumerable.Repeat("<1", ExpressionEvaluator.MaxParseDepth))
+            + string.Concat(Enumerable.Repeat("==1", ExpressionEvaluator.MaxParseDepth))
+            + string.Concat(Enumerable.Repeat("&&1", ExpressionEvaluator.MaxParseDepth))
+            + string.Concat(Enumerable.Repeat("||1", ExpressionEvaluator.MaxParseDepth));
+        Assert.True(staircase.Length <= ExpressionEvaluator.MaxExpressionLength);
+
+        // 2. Parenthesized left-recursive binary chain (8 nested groups of 120 '+1', unbounded height = 960)
+        var parenBinary = "1";
+        for (var g = 0; g < 8; g++)
+            parenBinary = "(" + parenBinary + string.Concat(Enumerable.Repeat("+1", 120)) + ")";
+        Assert.True(parenBinary.Length <= ExpressionEvaluator.MaxExpressionLength);
+
+        // 3. Parenthesized dotted-number member chain (18 nested groups of 110 '.0', unbounded height = 1,980)
+        var dottedStep = "." + string.Join(".", Enumerable.Repeat("0", 110));
+        var parenDotted = "a";
+        for (var g = 0; g < 18; g++)
+            parenDotted = "(" + parenDotted + ")" + dottedStep;
+        Assert.True(parenDotted.Length <= ExpressionEvaluator.MaxExpressionLength);
+
+        foreach (var payload in new[] { staircase, parenBinary, parenDotted })
+        {
+            var syntaxErr = ExpressionEvaluator.ValidateSyntax(payload);
+            Assert.NotNull(syntaxErr);
+            Assert.Contains("nesting depth", syntaxErr, StringComparison.OrdinalIgnoreCase);
+
+            var evalEx = await Assert.ThrowsAsync<ExpressionException>(() => EvalAsync(payload));
+            Assert.Contains("nesting depth", evalEx.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Verify both StackOverflow-inducing binary bypass payloads fail cleanly in AnalyzePreflight
+        var wf = new WorkflowGraph
+        {
+            Id = "ast-height-bypass",
+            Name = "AST Height Bypass",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_staircase",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal) { ["condition"] = WorkflowValue.FromString(staircase) }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_paren_bin",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal) { ["condition"] = WorkflowValue.FromString(parenBinary) }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "n_staircase", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_staircase", FromPort = "exec.true", ToNode = "n_paren_bin", ToPort = "exec.in" }
+            ]
+        };
+
+        var preflight = WorkflowShareCodec.AnalyzePreflight(
+            wf,
+            "json",
+            new BuiltInNodeRegistry(),
+            resolver: null,
+            existingWorkflowIds: null);
+
+        Assert.False(preflight.CanRun);
+        Assert.Contains(preflight.ValidationIssues, i => i.NodeId == "n_staircase" && i.Code == "INVALID_EXPRESSION");
+        Assert.Contains(preflight.ValidationIssues, i => i.NodeId == "n_paren_bin" && i.Code == "INVALID_EXPRESSION");
     }
 
     [Fact]
