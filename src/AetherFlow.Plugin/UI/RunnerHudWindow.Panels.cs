@@ -1595,6 +1595,9 @@ public sealed partial class RunnerHudWindow
         {
             try
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
                 _ = _runner.StartAsync(selected, options, overrides);
             }
             catch (Exception ex)
