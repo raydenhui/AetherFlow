@@ -26,7 +26,10 @@ public sealed class ExpressionException(string message) : Exception(message);
 public sealed class ExpressionEvaluator
 {
     public const int MaxCacheEntries = 2048;
-    private const int MaxParseDepth = 128;
+    public const int MaxParseDepth = 128;
+    public const int MaxExpressionLength = 16_384;
+    public const int MaxTokenCount = 2_048;
+    public const int MaxAstNodes = 2_048;
 
     public static readonly IReadOnlyList<string> BuiltInFunctionNames =
     [
@@ -709,6 +712,9 @@ public sealed class ExpressionEvaluator
 
         public List<Token> Tokenize()
         {
+            if (src.Length > MaxExpressionLength)
+                throw new ExpressionException($"Expression exceeds maximum length of {MaxExpressionLength} characters.");
+
             var tokens = new List<Token>();
             while (true)
             {
@@ -718,6 +724,9 @@ public sealed class ExpressionEvaluator
                     tokens.Add(new Token(TokenKind.Eof, string.Empty, _pos));
                     return tokens;
                 }
+
+                if (tokens.Count >= MaxTokenCount)
+                    throw new ExpressionException($"Expression exceeds maximum token count of {MaxTokenCount}.");
 
                 var start = _pos;
                 var c = src[_pos];
@@ -844,11 +853,14 @@ public sealed class ExpressionEvaluator
 
     private abstract class ExprNode
     {
+        public abstract int Height { get; }
+
         public abstract ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct);
     }
 
     private sealed class LiteralExpr(WorkflowValue value) : ExprNode
     {
+        public override int Height => 0;
         public WorkflowValue Value => value;
 
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct) => ValueTask.FromResult(value);
@@ -858,6 +870,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class IdentifierExpr(string name) : ExprNode
     {
+        public override int Height => 0;
         public string Name => name;
 
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
@@ -866,6 +879,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class MemberExpr(ExprNode target, string propertyName) : ExprNode
     {
+        public override int Height { get; } = target.Height + 1;
         public ExprNode Target => target;
         public string PropertyName => propertyName;
 
@@ -875,6 +889,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class IndexExpr(ExprNode target, ExprNode index) : ExprNode
     {
+        public override int Height { get; } = Math.Max(target.Height, index.Height) + 1;
         public ExprNode Target => target;
         public ExprNode Index => index;
 
@@ -1377,6 +1392,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class UnaryExpr(TokenKind op, ExprNode operand) : ExprNode
     {
+        public override int Height { get; } = operand.Height + 1;
         public TokenKind Op => op;
         public ExprNode Operand => operand;
 
@@ -1401,6 +1417,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class TernaryExpr(ExprNode condition, ExprNode whenTrue, ExprNode whenFalse) : ExprNode
     {
+        public override int Height { get; } = Math.Max(condition.Height, Math.Max(whenTrue.Height, whenFalse.Height)) + 1;
         public ExprNode Condition => condition;
         public ExprNode WhenTrue => whenTrue;
         public ExprNode WhenFalse => whenFalse;
@@ -1416,6 +1433,7 @@ public sealed class ExpressionEvaluator
 
     private sealed class BinaryExpr(TokenKind op, ExprNode left, ExprNode right) : ExprNode
     {
+        public override int Height { get; } = Math.Max(left.Height, right.Height) + 1;
         public ExprNode Left => left;
         public ExprNode Right => right;
 
@@ -1572,8 +1590,20 @@ public sealed class ExpressionEvaluator
 
     private sealed class InvokeExpr(ExprNode target, IReadOnlyList<ExprNode> args) : ExprNode
     {
+        public override int Height { get; } = ComputeHeight(target, args);
         public ExprNode Target => target;
         public IReadOnlyList<ExprNode> Args => args;
+
+        private static int ComputeHeight(ExprNode target, IReadOnlyList<ExprNode> args)
+        {
+            var max = target.Height;
+            for (var i = 0; i < args.Count; i++)
+            {
+                if (args[i].Height > max)
+                    max = args[i].Height;
+            }
+            return max + 1;
+        }
 
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
@@ -1775,6 +1805,7 @@ public sealed class ExpressionEvaluator
         private readonly List<Token> _tokens = new Lexer(src).Tokenize();
         private int _pos;
         private int _depth;
+        private int _astNodes;
 
         private Token Current => _tokens[_pos];
 
@@ -1794,6 +1825,15 @@ public sealed class ExpressionEvaluator
 
         private void ExitDepth() => _depth--;
 
+        private T TrackNode<T>(T node) where T : ExprNode
+        {
+            if (node.Height > MaxParseDepth)
+                throw new ExpressionException($"Expression exceeds maximum nesting depth of {MaxParseDepth}.");
+            if (++_astNodes > MaxAstNodes)
+                throw new ExpressionException($"Expression exceeds maximum AST node count of {MaxAstNodes}.");
+            return node;
+        }
+
         private ExprNode ParseTernary()
         {
             var cond = ParseNullCoalesce();
@@ -1806,7 +1846,7 @@ public sealed class ExpressionEvaluator
                 var whenTrue = ParseTernary();
                 Expect(TokenKind.Colon, "Expected ':' in ternary expression.");
                 var whenFalse = ParseTernary();
-                return new TernaryExpr(cond, whenTrue, whenFalse);
+                return TrackNode(new TernaryExpr(cond, whenTrue, whenFalse));
             }
             finally
             {
@@ -1824,7 +1864,7 @@ public sealed class ExpressionEvaluator
             try
             {
                 var right = ParseNullCoalesce();
-                return new BinaryExpr(TokenKind.QuestionQuestion, left, right);
+                return TrackNode(new BinaryExpr(TokenKind.QuestionQuestion, left, right));
             }
             finally
             {
@@ -1836,7 +1876,7 @@ public sealed class ExpressionEvaluator
         {
             var left = ParseAnd();
             while (Match(TokenKind.OrOr))
-                left = new BinaryExpr(TokenKind.OrOr, left, ParseAnd());
+                left = TrackNode(new BinaryExpr(TokenKind.OrOr, left, ParseAnd()));
             return left;
         }
 
@@ -1844,7 +1884,7 @@ public sealed class ExpressionEvaluator
         {
             var left = ParseEquality();
             while (Match(TokenKind.AndAnd))
-                left = new BinaryExpr(TokenKind.AndAnd, left, ParseEquality());
+                left = TrackNode(new BinaryExpr(TokenKind.AndAnd, left, ParseEquality()));
             return left;
         }
 
@@ -1854,7 +1894,7 @@ public sealed class ExpressionEvaluator
             while (Current.Kind is TokenKind.EqEq or TokenKind.BangEq)
             {
                 var op = Consume().Kind;
-                left = new BinaryExpr(op, left, ParseComparison());
+                left = TrackNode(new BinaryExpr(op, left, ParseComparison()));
             }
             return left;
         }
@@ -1865,7 +1905,7 @@ public sealed class ExpressionEvaluator
             while (Current.Kind is TokenKind.Lt or TokenKind.LtEq or TokenKind.Gt or TokenKind.GtEq)
             {
                 var op = Consume().Kind;
-                left = new BinaryExpr(op, left, ParseTerm());
+                left = TrackNode(new BinaryExpr(op, left, ParseTerm()));
             }
             return left;
         }
@@ -1876,7 +1916,7 @@ public sealed class ExpressionEvaluator
             while (Current.Kind is TokenKind.Plus or TokenKind.Minus)
             {
                 var op = Consume().Kind;
-                left = new BinaryExpr(op, left, ParseFactor());
+                left = TrackNode(new BinaryExpr(op, left, ParseFactor()));
             }
             return left;
         }
@@ -1887,7 +1927,7 @@ public sealed class ExpressionEvaluator
             while (Current.Kind is TokenKind.Star or TokenKind.Slash or TokenKind.Percent)
             {
                 var op = Consume().Kind;
-                left = new BinaryExpr(op, left, ParseUnary());
+                left = TrackNode(new BinaryExpr(op, left, ParseUnary()));
             }
             return left;
         }
@@ -1900,7 +1940,7 @@ public sealed class ExpressionEvaluator
                 try
                 {
                     var op = Consume().Kind;
-                    return new UnaryExpr(op, ParseUnary());
+                    return TrackNode(new UnaryExpr(op, ParseUnary()));
                 }
                 finally
                 {
@@ -1913,54 +1953,52 @@ public sealed class ExpressionEvaluator
         private ExprNode ParsePostfix()
         {
             var expr = ParsePrimary();
-            var stepsEntered = 0;
-            try
+            while (true)
             {
-                while (true)
+                if (Match(TokenKind.Dot))
                 {
-                    if (Match(TokenKind.Dot))
+                    if (Current.Kind == TokenKind.Identifier)
                     {
-                        if (Current.Kind == TokenKind.Identifier)
+                        expr = TrackNode(new MemberExpr(expr, Consume().Text));
+                    }
+                    else if (Current.Kind == TokenKind.Number)
+                    {
+                        var numTok = Consume();
+                        var parts = numTok.Text.Split('.');
+                        if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
                         {
-                            EnterDepth();
-                            stepsEntered++;
-                            expr = new MemberExpr(expr, Consume().Text);
-                        }
-                        else if (Current.Kind == TokenKind.Number)
-                        {
-                            var numTok = Consume();
-                            var parts = numTok.Text.Split('.');
-                            if (parts.All(static p => p.Length > 0 && p.All(char.IsDigit)))
-                            {
-                                foreach (var part in parts)
-                                {
-                                    EnterDepth();
-                                    stepsEntered++;
-                                    expr = new MemberExpr(expr, part);
-                                }
-                            }
-                            else
-                            {
-                                throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
-                            }
+                            foreach (var part in parts)
+                                expr = TrackNode(new MemberExpr(expr, part));
                         }
                         else
                         {
-                            throw new ExpressionException($"Expected identifier or index after '.'. Got '{Current.Text}' at position {Current.Position}.");
+                            throw new ExpressionException($"Expected identifier or index after '.'. Got '{numTok.Text}' at position {numTok.Position}.");
                         }
                     }
-                    else if (Match(TokenKind.LBracket))
+                    else
                     {
-                        EnterDepth();
-                        stepsEntered++;
+                        throw new ExpressionException($"Expected identifier or index after '.'. Got '{Current.Text}' at position {Current.Position}.");
+                    }
+                }
+                else if (Match(TokenKind.LBracket))
+                {
+                    EnterDepth();
+                    try
+                    {
                         var indexExpr = ParseTernary();
                         Expect(TokenKind.RBracket, "Expected ']' to close index expression.");
-                        expr = new IndexExpr(expr, indexExpr);
+                        expr = TrackNode(new IndexExpr(expr, indexExpr));
                     }
-                    else if (Match(TokenKind.LParen))
+                    finally
                     {
-                        EnterDepth();
-                        stepsEntered++;
+                        ExitDepth();
+                    }
+                }
+                else if (Match(TokenKind.LParen))
+                {
+                    EnterDepth();
+                    try
+                    {
                         var args = new List<ExprNode>();
                         if (Current.Kind != TokenKind.RParen)
                         {
@@ -1970,20 +2008,20 @@ public sealed class ExpressionEvaluator
                             } while (Match(TokenKind.Comma));
                         }
                         Expect(TokenKind.RParen, "Expected ')' after call arguments.");
-                        expr = new InvokeExpr(expr, args);
+                        expr = TrackNode(new InvokeExpr(expr, args));
                     }
-                    else
+                    finally
                     {
-                        break;
+                        ExitDepth();
                     }
                 }
+                else
+                {
+                    break;
+                }
+            }
 
-                return expr;
-            }
-            finally
-            {
-                _depth -= stepsEntered;
-            }
+            return expr;
         }
 
         private ExprNode ParsePrimary()
@@ -1993,23 +2031,23 @@ public sealed class ExpressionEvaluator
             {
                 case TokenKind.Number:
                     Consume();
-                    return ParseNumberLiteral(tok);
+                    return TrackNode(ParseNumberLiteral(tok));
 
                 case TokenKind.String:
                     Consume();
-                    return new LiteralExpr(WorkflowValue.FromString(tok.Text));
+                    return TrackNode(new LiteralExpr(WorkflowValue.FromString(tok.Text)));
 
                 case TokenKind.True:
                     Consume();
-                    return new LiteralExpr(WorkflowValue.FromBool(true));
+                    return TrackNode(new LiteralExpr(WorkflowValue.FromBool(true)));
 
                 case TokenKind.False:
                     Consume();
-                    return new LiteralExpr(WorkflowValue.FromBool(false));
+                    return TrackNode(new LiteralExpr(WorkflowValue.FromBool(false)));
 
                 case TokenKind.Null:
                     Consume();
-                    return new LiteralExpr(WorkflowValue.Null);
+                    return TrackNode(new LiteralExpr(WorkflowValue.Null));
 
                 case TokenKind.LParen:
                     EnterDepth();
@@ -2027,7 +2065,7 @@ public sealed class ExpressionEvaluator
 
                 case TokenKind.Identifier:
                     Consume();
-                    return new IdentifierExpr(tok.Text);
+                    return TrackNode(new IdentifierExpr(tok.Text));
 
                 default:
                     throw new ExpressionException($"Unexpected token '{tok.Text}' at position {tok.Position}.");

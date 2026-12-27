@@ -1253,6 +1253,9 @@ public sealed class WorkflowRunner : IDisposable
         {
             runCt.ThrowIfCancellationRequested();
 
+            if (ctx.Game is DryRunGameGateway dryGateway)
+                dryGateway.BeginNodeStep();
+
             // Capture a fresh lock-free pre-action baseline per attempt when completion polling is enabled.
             WorkflowValue? beforeBaseline = !isDryRun && ctx.Node.Completion is { Enabled: true }
                 ? PreActionBaseline.Capture(_game.LatestSnapshot).ToWorkflowValue()
@@ -1268,6 +1271,9 @@ public sealed class WorkflowRunner : IDisposable
             try
             {
                 var result = await handler.ExecuteAsync(ctx, linkedCts.Token).ConfigureAwait(false);
+                if (result.Kind == NodeOutcomeKind.Return)
+                    return result;
+
                 if (result.Kind == NodeOutcomeKind.Next)
                 {
                     if (ctx.Node.Completion is { Enabled: true } comp && result.SubWorkflowCall is null)

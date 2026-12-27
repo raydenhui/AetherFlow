@@ -363,4 +363,170 @@ public sealed class SafetyPolicyTests
         Assert.Equal(SafetyActionKind.Stop, action.Kind);
         Assert.Contains("GM chat", action.Reason, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Theory]
+    [InlineData("cutscene", "cutscene")]
+    [InlineData("dutyPop", "Duty Finder")]
+    [InlineData("tell", "Tell")]
+    [InlineData("zoneChange", "962 -> 129")]
+    public void LatchedDeath_StillEvaluatesSecondaryPauseGuardsWhenResumedWhileDead(string scenario, string expectedReasonFragment)
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions(PauseOnTell: true);
+        var baselineSignals = new SafetySignals(TellSeq: 10);
+
+        // Seed run baseline in territory 962
+        Assert.Equal(
+            SafetyActionKind.None,
+            policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 962), false, opts, "r1", baselineSignals).Kind);
+
+        // Initial death triggers Pause once and latches _deathLatch
+        var deadSnap = OnlineSnapshot(territory: 962, isDead: true);
+        var deathPause = policy.Evaluate(RunStatus.Running, deadSnap, false, opts, "r1", baselineSignals);
+        Assert.Equal(SafetyActionKind.Pause, deathPause.Kind);
+        Assert.Contains("unconscious", deathPause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Resuming while still dead with no new trigger stays latched (None)
+        Assert.Equal(
+            SafetyActionKind.None,
+            policy.Evaluate(RunStatus.Running, deadSnap, false, opts, "r1", baselineSignals).Kind);
+
+        // Secondary pause condition arriving while still dead MUST still trigger Pause
+        var nextSnap = scenario switch
+        {
+            "cutscene" => OnlineSnapshot(territory: 962, isDead: true, isInCutscene: true),
+            "dutyPop" => OnlineSnapshot(territory: 962, isDead: true, isDutyPopped: true),
+            "zoneChange" => OnlineSnapshot(territory: 129, isDead: true),
+            _ => deadSnap
+        };
+        var nextSignals = scenario == "tell"
+            ? new SafetySignals(TellSeq: 11)
+            : baselineSignals;
+
+        var secondaryPause = policy.Evaluate(RunStatus.Running, nextSnap, false, opts, "r1", nextSignals);
+        Assert.Equal(SafetyActionKind.Pause, secondaryPause.Kind);
+        Assert.Contains(expectedReasonFragment, secondaryPause.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StartingRunAlreadyDead_AnchorsTerritoryOnTickOneAndDetectsZoneChange(bool transitionWhilePaused)
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions(PauseOnDeath: true, PauseOnZoneChange: true);
+
+        // Tick 1: start already dead in territory 962 -> pauses for death AND anchors 962
+        var tick1 = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 962, isDead: true), false, opts, "r-dead");
+        Assert.Equal(SafetyActionKind.Pause, tick1.Kind);
+        Assert.Contains("unconscious", tick1.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(962u, policy.RunStartTerritory);
+
+        if (transitionWhilePaused)
+        {
+            // Player Returns to Home Point while Paused (962 -> 129)
+            Assert.Equal(
+                SafetyActionKind.None,
+                policy.Evaluate(RunStatus.Paused, OnlineSnapshot(territory: 129, isDead: false), false, opts, "r-dead").Kind);
+            Assert.Equal(962u, policy.RunStartTerritory);
+
+            // Resuming in 129 must detect the 962 -> 129 zone change
+            var zonePause = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 129, isDead: false), false, opts, "r-dead");
+            Assert.Equal(SafetyActionKind.Pause, zonePause.Kind);
+            Assert.Contains("962 -> 129", zonePause.Reason);
+            Assert.Equal(129u, policy.RunStartTerritory);
+        }
+        else
+        {
+            // Next Running tick arrives in 129 while death is still latched -> must detect 962 -> 129
+            var zonePause = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 129, isDead: true), false, opts, "r-dead");
+            Assert.Equal(SafetyActionKind.Pause, zonePause.Kind);
+            Assert.Contains("962 -> 129", zonePause.Reason);
+            Assert.Equal(129u, policy.RunStartTerritory);
+        }
+    }
+
+    [Theory]
+    [InlineData("cutscene", "cutscene")]
+    [InlineData("dutyPop", "Duty Finder")]
+    public void StartingRunAlreadyInCutsceneOrDutyPop_AnchorsTerritoryOnTickOneAndDetectsZoneChange(
+        string initialTrigger,
+        string expectedInitialReason)
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions();
+
+        var initialSnap = initialTrigger == "cutscene"
+            ? OnlineSnapshot(territory: 962, isInCutscene: true)
+            : OnlineSnapshot(territory: 962, isDutyPopped: true);
+
+        var tick1 = policy.Evaluate(RunStatus.Running, initialSnap, false, opts, "r-start-pause");
+        Assert.Equal(SafetyActionKind.Pause, tick1.Kind);
+        Assert.Contains(expectedInitialReason, tick1.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(962u, policy.RunStartTerritory);
+
+        // Cutscene / duty ends in territory 129 while Paused, then user resumes
+        Assert.Equal(
+            SafetyActionKind.None,
+            policy.Evaluate(RunStatus.Paused, OnlineSnapshot(territory: 129), false, opts, "r-start-pause").Kind);
+
+        var zonePause = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 129), false, opts, "r-start-pause");
+        Assert.Equal(SafetyActionKind.Pause, zonePause.Kind);
+        Assert.Contains("962 -> 129", zonePause.Reason);
+        Assert.Equal(129u, policy.RunStartTerritory);
+    }
+
+    [Theory]
+    [InlineData("cutscene", "cutscene")]
+    [InlineData("dutyPop", "Duty Finder")]
+    public void ClearingLowerPriorityConditionOnDeathPauseTick_RearmsLatchForSubsequentReentry(
+        string lowerCondition,
+        string expectedReasonFragment)
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions();
+
+        var activeLower = lowerCondition == "cutscene"
+            ? OnlineSnapshot(territory: 962, isDead: false, isInCutscene: true)
+            : OnlineSnapshot(territory: 962, isDead: false, isDutyPopped: true);
+
+        // Tick 0: lower-priority condition fires Pause and latches
+        var firstPause = policy.Evaluate(RunStatus.Running, activeLower, false, opts, "r-latch");
+        Assert.Equal(SafetyActionKind.Pause, firstPause.Kind);
+        Assert.Contains(expectedReasonFragment, firstPause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Tick 1: lower-priority condition clears on the exact tick Death fires Pause
+        var deathTick = policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 962, isDead: true), false, opts, "r-latch");
+        Assert.Equal(SafetyActionKind.Pause, deathTick.Kind);
+        Assert.Contains("unconscious", deathTick.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Tick 2: user resumes while still dead and lower-priority condition re-enters -> MUST pause again
+        var reentrySnap = lowerCondition == "cutscene"
+            ? OnlineSnapshot(territory: 962, isDead: true, isInCutscene: true)
+            : OnlineSnapshot(territory: 962, isDead: true, isDutyPopped: true);
+
+        var reentryPause = policy.Evaluate(RunStatus.Running, reentrySnap, false, opts, "r-latch");
+        Assert.Equal(SafetyActionKind.Pause, reentryPause.Kind);
+        Assert.Contains(expectedReasonFragment, reentryPause.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ClearingDeathOnHigherPriorityStopTick_RearmsDeathLatch()
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions();
+
+        // Tick 0: death fires Pause and latches _deathLatch
+        var death1 = policy.Evaluate(RunStatus.Running, OnlineSnapshot(962, isDead: true), false, opts, "r-gm", new SafetySignals(GmChatSeq: 1));
+        Assert.Equal(SafetyActionKind.Pause, death1.Kind);
+
+        // Tick 1: player revives (isDead=false) on the exact tick GM chat returns Stop early
+        var gmStop = policy.Evaluate(RunStatus.Running, OnlineSnapshot(962, isDead: false), false, opts, "r-gm", new SafetySignals(GmChatSeq: 2));
+        Assert.Equal(SafetyActionKind.Stop, gmStop.Kind);
+
+        // Tick 2: if evaluation continues in the same run and player dies again, _deathLatch was cleared so Death pauses
+        var death2 = policy.Evaluate(RunStatus.Running, OnlineSnapshot(962, isDead: true), false, opts, "r-gm", new SafetySignals(GmChatSeq: 2));
+        Assert.Equal(SafetyActionKind.Pause, death2.Kind);
+        Assert.Contains("unconscious", death2.Reason, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -39,6 +39,35 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    public long TimerMutations
+    {
+        get
+        {
+            lock (_gate)
+                return _timerMutations;
+        }
+    }
+
+    public TimeSpan? GetNextTimerDelay()
+    {
+        lock (_gate)
+        {
+            long earliest = long.MaxValue;
+            foreach (var timer in _timers)
+            {
+                if (timer.IsArmed && timer.DueTicks < earliest)
+                    earliest = timer.DueTicks;
+            }
+
+            if (earliest == long.MaxValue)
+                return null;
+
+            return TimeSpan.FromTicks(Math.Max(0, earliest - _ticks));
+        }
+    }
+
+    private long _timerMutations;
+
     /// <summary>
     /// Waits deterministically until at least <paramref name="minCount"/> active timers are scheduled.
     /// Eliminates wall-clock sleeps before calling <see cref="Advance"/> in async tests.
@@ -58,7 +87,9 @@ internal sealed class ManualTimeProvider : TimeProvider
         return tcs.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(5));
     }
 
-    public void Advance(TimeSpan delta)
+    public void Advance(TimeSpan delta) => _ = AdvanceAndCountFired(delta);
+
+    public int AdvanceAndCountFired(TimeSpan delta)
     {
         if (delta < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(delta), "Cannot advance time backwards.");
@@ -69,6 +100,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             targetTicks = _ticks + delta.Ticks;
         }
 
+        var fired = 0;
         while (true)
         {
             ManualTimer? nextDue = null;
@@ -90,7 +122,7 @@ internal sealed class ManualTimeProvider : TimeProvider
                 {
                     _ticks = targetTicks;
                     _utcNow = new DateTimeOffset(_ticks, TimeSpan.Zero);
-                    return;
+                    return fired;
                 }
 
                 if (nextDue.DueTicks > _ticks)
@@ -103,17 +135,26 @@ internal sealed class ManualTimeProvider : TimeProvider
                 state = nextDue.State;
 
                 if (nextDue.PeriodTicks > 0)
+                {
                     nextDue.DueTicks = _ticks + nextDue.PeriodTicks;
+                }
                 else
+                {
+                    nextDue.WasFired = true;
                     nextDue.Disarm();
+                }
             }
 
+            fired++;
             callback?.Invoke(state);
         }
     }
 
     public void AdvanceMilliseconds(double milliseconds)
         => Advance(TimeSpan.FromMilliseconds(milliseconds));
+
+    public int AdvanceMillisecondsAndCountFired(double milliseconds)
+        => AdvanceAndCountFired(TimeSpan.FromMilliseconds(milliseconds));
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
@@ -122,6 +163,7 @@ internal sealed class ManualTimeProvider : TimeProvider
         lock (_gate)
         {
             _timers.Add(timer);
+            _timerMutations++;
         }
         timer.Change(dueTime, period);
         return timer;
@@ -147,8 +189,11 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         lock (_gate)
         {
+            var wasFired = timer.WasFired;
             timer.Disarm();
             _timers.Remove(timer);
+            if (!wasFired)
+                _timerMutations++;
         }
     }
 
@@ -160,6 +205,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             if (timer.IsDisposed)
                 return false;
 
+            _timerMutations++;
             if (dueTime == Timeout.InfiniteTimeSpan)
             {
                 timer.Disarm();
@@ -173,9 +219,14 @@ internal sealed class ManualTimeProvider : TimeProvider
             if (dueTime <= TimeSpan.Zero)
             {
                 if (periodTicks > 0)
+                {
                     timer.Arm(_ticks + periodTicks, periodTicks);
+                }
                 else
+                {
+                    timer.WasFired = true;
                     timer.Disarm();
+                }
 
                 fireImmediately = true;
             }
@@ -207,12 +258,14 @@ internal sealed class ManualTimeProvider : TimeProvider
         public object? State { get; } = state;
         public bool IsArmed { get; private set; }
         public bool IsDisposed { get; private set; }
+        public bool WasFired { get; set; }
         public long DueTicks { get; set; }
         public long PeriodTicks { get; private set; }
 
         public void Arm(long dueTicks, long periodTicks)
         {
             IsArmed = true;
+            WasFired = false;
             DueTicks = dueTicks;
             PeriodTicks = periodTicks;
         }

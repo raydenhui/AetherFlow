@@ -320,6 +320,64 @@ public sealed class BuiltInNodesTests
     }
 
     [Fact]
+    public async Task TalkAdvanceNode_EnforcesMaxAdvancesSafetyCapAndFaultsWithTalkLimitExceeded()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway { TalkAdvancesBeforeClose = int.MaxValue };
+        gw.OpenAddon("Talk");
+        var handler = new TalkAdvanceNodeHandler();
+
+        var node = new WorkflowNode
+        {
+            Id = "t_cap",
+            Type = "game.talkAdvance",
+            Config = new() { ["settleMs"] = WorkflowValue.FromInt(50) }
+        };
+
+        var task = handler.ExecuteAsync(CreateCtx(node, gw, clock), CancellationToken.None);
+        for (var i = 0; i < TalkAdvanceNodeHandler.MaxAdvances; i++)
+        {
+            await clock.WaitForActiveTimersAsync(1);
+            clock.AdvanceMilliseconds(50);
+        }
+
+        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NodeOutcomeKind.Fault, res.Kind);
+        Assert.Equal("TALK_LIMIT_EXCEEDED", res.ErrorCode);
+        Assert.Equal(TalkAdvanceNodeHandler.MaxAdvances, res.Outputs!["advances"].AsInt());
+        Assert.Equal(TalkAdvanceNodeHandler.MaxAdvances, gw.TalkAdvanceCalls);
+    }
+
+    [Fact]
+    public async Task TalkAdvanceNode_AllowsExactlyMaxAdvancesWhenDialogClosesOnLastPage()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway { TalkAdvancesBeforeClose = TalkAdvanceNodeHandler.MaxAdvances };
+        gw.OpenAddon("Talk");
+        var handler = new TalkAdvanceNodeHandler();
+
+        var node = new WorkflowNode
+        {
+            Id = "t_exact_cap",
+            Type = "game.talkAdvance",
+            Config = new() { ["settleMs"] = WorkflowValue.FromInt(50) }
+        };
+
+        var task = handler.ExecuteAsync(CreateCtx(node, gw, clock), CancellationToken.None);
+        for (var i = 0; i < TalkAdvanceNodeHandler.MaxAdvances; i++)
+        {
+            await clock.WaitForActiveTimersAsync(1);
+            clock.AdvanceMilliseconds(50);
+        }
+
+        var res = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(NodeOutcomeKind.Next, res.Kind);
+        Assert.Equal("exec.out", res.ExecOutPort);
+        Assert.Equal(TalkAdvanceNodeHandler.MaxAdvances, res.Outputs!["advances"].AsInt());
+        Assert.Equal(TalkAdvanceNodeHandler.MaxAdvances, gw.TalkAdvanceCalls);
+    }
+
+    [Fact]
     public async Task SelectMenuSelectYesNoLeveActionHandOverAndCloseAddonsNodesCoverSuccessAndFaultPaths()
     {
         var clock = new ManualTimeProvider();
@@ -482,7 +540,10 @@ public sealed class BuiltInNodesTests
 
         for (var i = 0; i < 12 && !allTask.IsCompleted; i++)
         {
-            await clock.WaitForActiveTimersAsync(1);
+            var timerWait = clock.WaitForActiveTimersAsync(1);
+            if (await Task.WhenAny(allTask, timerWait) == allTask)
+                break;
+            await timerWait;
             clock.AdvanceMilliseconds(80);
         }
 
@@ -542,7 +603,10 @@ public sealed class BuiltInNodesTests
 
         for (var i = 0; i < 15 && !delayedTask.IsCompleted; i++)
         {
-            await clock.WaitForActiveTimersAsync(1);
+            var timerWait = clock.WaitForActiveTimersAsync(1);
+            if (await Task.WhenAny(delayedTask, timerWait) == delayedTask)
+                break;
+            await timerWait;
             clock.AdvanceMilliseconds(80);
         }
 
@@ -572,7 +636,10 @@ public sealed class BuiltInNodesTests
 
         for (var i = 0; i < 20 && !task.IsCompleted; i++)
         {
-            await clock.WaitForActiveTimersAsync(1);
+            var timerWait = clock.WaitForActiveTimersAsync(1);
+            if (await Task.WhenAny(task, timerWait) == task)
+                break;
+            await timerWait;
             clock.AdvanceMilliseconds(80);
         }
 

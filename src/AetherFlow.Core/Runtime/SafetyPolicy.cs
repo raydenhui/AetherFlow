@@ -87,6 +87,25 @@ public sealed class SafetyPolicy
         _baselineTellSeq ??= signals.TellSeq;
         _baselineGmChatSeq ??= signals.GmChatSeq;
 
+        // Anchor initial territory before any early return so a Tick-1 pause (for example
+        // starting already dead, in a cutscene, or with Duty Finder popped) still detects
+        // a subsequent zone change.
+        if (options.PauseOnZoneChange &&
+            snapshot.IsLoggedIn &&
+            !snapshot.IsBetweenAreas &&
+            snapshot.TerritoryType != 0)
+        {
+            _runStartTerritory ??= snapshot.TerritoryType;
+        }
+
+        // Clear false-condition edge latches unconditionally before the priority chain
+        // can return early, so lower-priority guards always re-arm when their condition clears.
+        if (!emergencyStopHotkeyPressed) _hotkeyLatch = false;
+        if (snapshot.IsLoggedIn) _logoutLatch = false;
+        if (!snapshot.IsDead) _deathLatch = false;
+        if (!snapshot.IsInCutscene) _cutsceneLatch = false;
+        if (!snapshot.IsDutyPopped) _dutyPopLatch = false;
+
         // Emergency stop hotkey edge-latch: triggers once per press and re-arms on release.
         if (emergencyStopHotkeyPressed)
         {
@@ -97,14 +116,9 @@ public sealed class SafetyPolicy
             }
             return SafetyAction.None;
         }
-        _hotkeyLatch = false;
 
         // Logout edge-latch: fires Stop once until player logs back in, a new run starts, or Reset() is called.
-        if (snapshot.IsLoggedIn)
-        {
-            _logoutLatch = false;
-        }
-        else if (options.AbortOnLogout)
+        if (!snapshot.IsLoggedIn && options.AbortOnLogout)
         {
             if (!_logoutLatch)
             {
@@ -131,26 +145,17 @@ public sealed class SafetyPolicy
         }
 
         // Death edge-latch: fires Pause once while Running until player revives, a new run starts, or Reset() is called.
-        if (!snapshot.IsDead)
-        {
-            _deathLatch = false;
-        }
-        else if (options.PauseOnDeath && runStatus == RunStatus.Running)
+        if (snapshot.IsDead && options.PauseOnDeath && runStatus == RunStatus.Running)
         {
             if (!_deathLatch)
             {
                 _deathLatch = true;
                 return SafetyAction.Pause("Safety Supervisor: player unconscious");
             }
-            return SafetyAction.None;
         }
 
         // Cutscene edge-latch: pauses once when entering a cutscene; stays latched on resume until cutscene ends.
-        if (!snapshot.IsInCutscene)
-        {
-            _cutsceneLatch = false;
-        }
-        else if (options.PauseOnCutscene && runStatus == RunStatus.Running)
+        if (snapshot.IsInCutscene && options.PauseOnCutscene && runStatus == RunStatus.Running)
         {
             if (!_cutsceneLatch)
             {
@@ -160,11 +165,7 @@ public sealed class SafetyPolicy
         }
 
         // Duty Finder pop edge-latch: pauses once when ContentsFinderConfirm opens; re-arms when it closes.
-        if (!snapshot.IsDutyPopped)
-        {
-            _dutyPopLatch = false;
-        }
-        else if (options.PauseOnDutyPop && runStatus == RunStatus.Running)
+        if (snapshot.IsDutyPopped && options.PauseOnDutyPop && runStatus == RunStatus.Running)
         {
             if (!_dutyPopLatch)
             {
@@ -194,16 +195,15 @@ public sealed class SafetyPolicy
         if (options.PauseOnZoneChange &&
             snapshot.IsLoggedIn &&
             !snapshot.IsBetweenAreas &&
-            snapshot.TerritoryType != 0)
+            snapshot.TerritoryType != 0 &&
+            _runStartTerritory.HasValue &&
+            snapshot.TerritoryType != _runStartTerritory.Value &&
+            runStatus == RunStatus.Running)
         {
-            _runStartTerritory ??= snapshot.TerritoryType;
-            if (snapshot.TerritoryType != _runStartTerritory.Value && runStatus == RunStatus.Running)
-            {
-                var previousTerritory = _runStartTerritory.Value;
-                _runStartTerritory = snapshot.TerritoryType;
-                return SafetyAction.Pause(
-                    $"Safety Supervisor: zone changed ({previousTerritory} -> {snapshot.TerritoryType})");
-            }
+            var previousTerritory = _runStartTerritory.Value;
+            _runStartTerritory = snapshot.TerritoryType;
+            return SafetyAction.Pause(
+                $"Safety Supervisor: zone changed ({previousTerritory} -> {snapshot.TerritoryType})");
         }
 
         return SafetyAction.None;

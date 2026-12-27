@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -620,6 +621,287 @@ public sealed class DebugExecutionModesTests : IDisposable
         Assert.True(runner.LatestSnapshot.IsDryRun);
         Assert.Equal(0, gw.InteractCalls);
         Assert.Equal("seeded-ok", runner.LatestSnapshot.Variables["outVal"].AsString());
+    }
+
+    [Fact]
+    public async Task DryRunGameGateway_SimulatesTalkClosureAndSingleCloseAddonsPassWithoutLeakingAcrossSteps()
+    {
+        var inner = new FakeGameGateway();
+        var logs = new List<(string Level, string? NodeId, string Message)>();
+        var currentNodeId = "n_talk_1";
+        var dry = new DryRunGameGateway(inner, (lvl, nid, msg) => logs.Add((lvl, nid, msg)), () => currentNodeId);
+
+        // Talk opens -> AdvanceTalk -> Talk closes -> next poll re-arms
+        Assert.True(await dry.IsAddonReadyAsync("Talk", CancellationToken.None));
+        Assert.True(await dry.AdvanceTalkAsync(true, CancellationToken.None));
+        Assert.False(await dry.IsAddonReadyAsync("Talk", CancellationToken.None));
+        Assert.True(await dry.IsAddonReadyAsync("Talk", CancellationToken.None));
+
+        // Abandoned Talk closure on node A must not leak into node B
+        Assert.True(await dry.AdvanceTalkAsync(true, CancellationToken.None));
+        currentNodeId = "n_talk_2";
+        Assert.True(await dry.IsAddonReadyAsync("Talk", CancellationToken.None));
+
+        // CloseAddons: first pass closes 1 and logs once; subsequent settle polls return 0 silently
+        logs.Clear();
+        currentNodeId = "n_close_1";
+        Assert.Equal(1, await dry.CloseAddonsAsync(["GuildLeve", "SelectString"], CancellationToken.None));
+        Assert.Equal(0, await dry.CloseAddonsAsync(["GuildLeve", "SelectString"], CancellationToken.None));
+        Assert.Equal(0, await dry.CloseAddonsAsync(["GuildLeve", "SelectString"], CancellationToken.None));
+        Assert.Single(logs);
+
+        // BeginNodeStep resets simulated state even on the same node ID (loop iteration / retry)
+        dry.BeginNodeStep();
+        Assert.Equal(1, await dry.CloseAddonsAsync(["GuildLeve"], CancellationToken.None));
+        Assert.Equal(2, logs.Count);
+
+        // Another mutating UI action also clears close-pass state in standalone usage
+        Assert.True(await dry.TryInteractNpcAsync(1037282, 6f, CancellationToken.None));
+        Assert.Equal(1, await dry.CloseAddonsAsync(["SelectString"], CancellationToken.None));
+
+        // Standalone mutating UI action clears Talk closure state too (even with null nodeId provider)
+        var standalone = new DryRunGameGateway(inner, (_, _, _) => { });
+        Assert.True(await standalone.AdvanceTalkAsync(true, CancellationToken.None));
+        Assert.True(await standalone.TryInteractNpcAsync(1037282, 6f, CancellationToken.None));
+        Assert.True(await standalone.IsAddonReadyAsync("Talk", CancellationToken.None));
+
+        Assert.Equal(0, inner.AddonReadyPolls);
+        Assert.Equal(0, inner.TalkAdvanceCalls);
+        Assert.Equal(0, inner.CloseAddonsCalls);
+        Assert.Equal(0, inner.InteractCalls);
+    }
+
+    [Fact]
+    public async Task WorkflowRunner_DryRun_RepeatedTalkAdvanceAndCloseAddonsInLoop_DeterministicAdvances1AndPasses1()
+    {
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+        using var history = new ExecutionHistoryStore(Path.Combine(_tempDir, $"hist-loop-{Guid.NewGuid():N}"), persistEnabled: false);
+
+        var wf = new WorkflowGraph
+        {
+            Id = "dry-loop-talk-close",
+            Name = "Dry Loop Talk + Close",
+            Nodes =
+            [
+                new WorkflowNode { Id = "n_start", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_for",
+                    Type = "core.for",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["from"] = WorkflowValue.FromInt(0),
+                        ["to"] = WorkflowValue.FromInt(3),
+                        ["step"] = WorkflowValue.FromInt(1),
+                        ["indexVar"] = WorkflowValue.FromString("i")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_talk",
+                    Type = "game.talkAdvance",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["skipIfClosed"] = WorkflowValue.FromBool(true),
+                        ["settleMs"] = WorkflowValue.FromInt(400)
+                    },
+                    // TimeoutMs = 0 proves Dry-Run converges cleanly without relying on a node timeout
+                    Resilience = new() { TimeoutMs = 0 }
+                },
+                new WorkflowNode
+                {
+                    Id = "n_close",
+                    Type = "game.closeAddons",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["mode"] = WorkflowValue.FromString("all"),
+                        ["closeNested"] = WorkflowValue.FromBool(true),
+                        ["settleMs"] = WorkflowValue.FromInt(550)
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_for", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_for", FromPort = "exec.body", ToNode = "n_talk", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e3", FromNode = "n_talk", FromPort = "exec.out", ToNode = "n_close", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e4", FromNode = "n_close", FromPort = "exec.out", ToNode = "n_for", ToPort = "exec.in" }
+            ]
+        };
+
+        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw, time: clock, historyStore: history);
+        var sw = Stopwatch.StartNew();
+        var runTask = runner.StartAsync(wf, options: new RunStartOptions(DryRun: true));
+        await DriveManualClockUntilCompleteAsync(runTask, clock);
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"Expected Dry-Run to complete in < 1s wall clock, took {sw.Elapsed}.");
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.True(runner.LatestSnapshot.IsDryRun);
+
+        var summary = Assert.Single(history.GetSummaries());
+        var detail = await history.GetDetailAsync(summary.RunId);
+        Assert.NotNull(detail);
+
+        var talkSteps = detail!.Trace.Where(t => t.NodeId == "n_talk").ToList();
+        Assert.Equal(3, talkSteps.Count);
+        Assert.All(talkSteps, s => Assert.Equal(1L, s.Outputs["advances"].AsInt()));
+
+        var closeSteps = detail.Trace.Where(t => t.NodeId == "n_close").ToList();
+        Assert.Equal(3, closeSteps.Count);
+        Assert.All(closeSteps, s =>
+        {
+            Assert.Equal(1L, s.Outputs["passes"].AsInt());
+            Assert.Equal(1L, s.Outputs["closedCount"].AsInt());
+        });
+
+        Assert.Equal(0, gw.TalkAdvanceCalls);
+        Assert.Equal(0, gw.CloseAddonsCalls);
+        Assert.Equal(0, gw.AddonReadyPolls);
+    }
+
+    [Theory]
+    [InlineData("leve-turnin")]
+    [InlineData("repeat-npc-menu")]
+    [InlineData("dialog-yesno-guard")]
+    [InlineData("resilient-retry-pattern")]
+    [InlineData("subworkflow-caller")]
+    public async Task WorkflowRunner_DryRun_AllFiveBuiltInTemplatesCompleteCleanly(string templateId)
+    {
+        // Guard against future templates silently bypassing Dry-Run coverage
+        Assert.Equal(5, WorkflowTemplates.GetSummaries().Count);
+
+        var template = WorkflowTemplates.TryCreate(templateId);
+        Assert.NotNull(template);
+
+        var clock = new ManualTimeProvider();
+        var gw = new FakeGameGateway
+        {
+            LatestSnapshot = new GameStateSnapshot
+            {
+                IsLoggedIn = true,
+                TerritoryType = 962,
+                Gil = 500_000,
+                LeveAllowances = 3,
+                AcceptedLeveQuests = 1,
+                IsOccupied = false
+            }
+        };
+        gw.SetItemCount(36116, true, 9);
+
+        var resolver = new StubWorkflowResolver(WorkflowRepository.CreateStarterLeveTurnInWorkflow());
+        using var history = new ExecutionHistoryStore(Path.Combine(_tempDir, $"hist-{templateId}-{Guid.NewGuid():N}"), persistEnabled: false);
+        using var runner = new WorkflowRunner(new BuiltInNodeRegistry(), gw, time: clock, workflowResolver: resolver, historyStore: history);
+
+        var startVirtualTs = clock.GetTimestamp();
+        var sw = Stopwatch.StartNew();
+        var runTask = runner.StartAsync(template!, options: new RunStartOptions(DryRun: true));
+        await DriveManualClockUntilCompleteAsync(runTask, clock);
+        sw.Stop();
+        var virtualElapsed = clock.GetElapsedTime(startVirtualTs);
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"Template '{templateId}' Dry-Run took {sw.Elapsed} wall-clock.");
+        Assert.True(
+            runner.LatestSnapshot.Status == RunStatus.Completed,
+            $"Template '{templateId}' ended with {runner.LatestSnapshot.Status}: {runner.LatestSnapshot.StatusReason}");
+        Assert.True(runner.LatestSnapshot.IsDryRun);
+
+        // Zero live actuations on the underlying gateway
+        Assert.Equal(0, gw.InteractCalls);
+        Assert.Equal(0, gw.AddonReadyPolls);
+        Assert.Equal(0, gw.TalkAdvanceCalls);
+        Assert.Equal(0, gw.SelectMenuCalls);
+        Assert.Equal(0, gw.SelectYesNoCalls);
+        Assert.Equal(0, gw.LeveActionCalls);
+        Assert.Equal(0, gw.JournalActionCalls);
+        Assert.Equal(0, gw.HandOverCalls);
+        Assert.Equal(0, gw.CloseAddonsCalls);
+
+        var summary = Assert.Single(history.GetSummaries());
+        var detail = await history.GetDetailAsync(summary.RunId);
+        Assert.NotNull(detail);
+
+        if (templateId == "repeat-npc-menu")
+        {
+            var talkSteps = detail!.Trace.Where(t => t.NodeId == "n_talk").ToList();
+            Assert.Equal(5, talkSteps.Count);
+            Assert.All(talkSteps, s => Assert.Equal(1L, s.Outputs["advances"].AsInt()));
+
+            var closeSteps = detail.Trace.Where(t => t.NodeId == "n_close").ToList();
+            Assert.Equal(5, closeSteps.Count);
+            Assert.All(closeSteps, s =>
+            {
+                Assert.Equal(1L, s.Outputs["passes"].AsInt());
+                Assert.Equal(1L, s.Outputs["closedCount"].AsInt());
+            });
+        }
+        else if (templateId == "dialog-yesno-guard")
+        {
+            Assert.Equal(1L, runner.LatestSnapshot.NodePins["n_talk"].Outputs["advances"].AsInt());
+            Assert.Equal(TimeSpan.FromMilliseconds(850), virtualElapsed);
+        }
+    }
+
+    private static async Task DriveManualClockUntilCompleteAsync(
+        Task runTask,
+        ManualTimeProvider clock,
+        int maxAdvances = 2_000)
+    {
+        var maxExpectedActionDelay = TimeSpan.FromSeconds(2);
+        var waitOnlyStartTs = 0L;
+        var advances = 0;
+
+        while (advances < maxAdvances && !runTask.IsCompleted)
+        {
+            var nextDelay = clock.GetNextTimerDelay();
+            if (nextDelay is null)
+            {
+                waitOnlyStartTs = 0;
+                var timerWait = clock.WaitForActiveTimersAsync(1, TimeSpan.FromSeconds(2));
+                var completed = await Task.WhenAny(runTask, timerWait);
+                if (completed == runTask)
+                    break;
+                await timerWait;
+                continue;
+            }
+
+            // If only a long node timeout timer (>= 2s) is currently armed, the runner is executing
+            // synchronous CPU work (or about to arm its action delay / dispose timeoutCts). Yield
+            // briefly so we do not falsely trip TimeoutMs during a CPU transition.
+            if (nextDelay.Value > maxExpectedActionDelay)
+            {
+                if (waitOnlyStartTs == 0)
+                    waitOnlyStartTs = Stopwatch.GetTimestamp();
+
+                var waitedMs = (Stopwatch.GetTimestamp() - waitOnlyStartTs) * 1000.0 / Stopwatch.Frequency;
+                if (waitedMs < 250)
+                {
+                    await Task.Yield();
+                    continue;
+                }
+            }
+
+            waitOnlyStartTs = 0;
+            advances++;
+            // ManualTimeProvider ignores self-disposal of fired one-shot timers in TimerMutations,
+            // so this loop genuinely yields until the async continuation either finishes runTask
+            // or creates/disposes another timer (for example, disposing TimeoutMs or scheduling the next delay).
+            var mutationsBefore = clock.TimerMutations;
+            var fired = clock.AdvanceAndCountFired(nextDelay.Value);
+            if (fired > 0)
+            {
+                var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+                while (!runTask.IsCompleted &&
+                       clock.TimerMutations == mutationsBefore &&
+                       Stopwatch.GetTimestamp() < deadline)
+                {
+                    await Task.Yield();
+                }
+            }
+        }
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     private static async Task<string> ReceiveTextAsync(ClientWebSocket ws, CancellationToken ct)

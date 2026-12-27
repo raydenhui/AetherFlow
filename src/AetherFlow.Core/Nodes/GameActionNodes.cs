@@ -65,6 +65,8 @@ public sealed class InteractNpcNodeHandler : INodeHandler
 
 public sealed class TalkAdvanceNodeHandler : INodeHandler
 {
+    public const int MaxAdvances = 200;
+
     public string TypeId => "game.talkAdvance";
 
     public NodeDefinition Definition { get; } = new(
@@ -100,6 +102,17 @@ public sealed class TalkAdvanceNodeHandler : INodeHandler
                 if (clicks == 0 && !skipIfClosed)
                     return NodeResult.Fault("TALK_NOT_OPEN", "Talk addon was not visible.");
                 break;
+            }
+
+            if (clicks >= MaxAdvances)
+            {
+                return NodeResult.Fault(
+                    "TALK_LIMIT_EXCEEDED",
+                    $"Talk addon remained open after {MaxAdvances} advance attempts.",
+                    new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                    {
+                        ["advances"] = WorkflowValue.FromInt(clicks)
+                    });
             }
 
             await ctx.Game.AdvanceTalkAsync(skipIfClosed, ct).ConfigureAwait(false);
