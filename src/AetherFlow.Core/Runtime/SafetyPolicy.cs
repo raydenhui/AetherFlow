@@ -142,7 +142,6 @@ public sealed class SafetyPolicy
                 _deathLatch = true;
                 return SafetyAction.Pause("Safety Supervisor: player unconscious");
             }
-            return SafetyAction.None;
         }
 
         // Cutscene edge-latch: pauses once when entering a cutscene; stays latched on resume until cutscene ends.

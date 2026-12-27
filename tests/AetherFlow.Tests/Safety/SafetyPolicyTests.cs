@@ -363,4 +363,48 @@ public sealed class SafetyPolicyTests
         Assert.Equal(SafetyActionKind.Stop, action.Kind);
         Assert.Contains("GM chat", action.Reason, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Theory]
+    [InlineData("cutscene", "cutscene")]
+    [InlineData("dutyPop", "Duty Finder")]
+    [InlineData("tell", "Tell")]
+    [InlineData("zoneChange", "962 -> 129")]
+    public void LatchedDeath_StillEvaluatesSecondaryPauseGuardsWhenResumedWhileDead(string scenario, string expectedReasonFragment)
+    {
+        var policy = new SafetyPolicy();
+        var opts = new SafetyPolicyOptions(PauseOnTell: true);
+        var baselineSignals = new SafetySignals(TellSeq: 10);
+
+        // Seed run baseline in territory 962
+        Assert.Equal(
+            SafetyActionKind.None,
+            policy.Evaluate(RunStatus.Running, OnlineSnapshot(territory: 962), false, opts, "r1", baselineSignals).Kind);
+
+        // Initial death triggers Pause once and latches _deathLatch
+        var deadSnap = OnlineSnapshot(territory: 962, isDead: true);
+        var deathPause = policy.Evaluate(RunStatus.Running, deadSnap, false, opts, "r1", baselineSignals);
+        Assert.Equal(SafetyActionKind.Pause, deathPause.Kind);
+        Assert.Contains("unconscious", deathPause.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // Resuming while still dead with no new trigger stays latched (None)
+        Assert.Equal(
+            SafetyActionKind.None,
+            policy.Evaluate(RunStatus.Running, deadSnap, false, opts, "r1", baselineSignals).Kind);
+
+        // Secondary pause condition arriving while still dead MUST still trigger Pause
+        var nextSnap = scenario switch
+        {
+            "cutscene" => OnlineSnapshot(territory: 962, isDead: true, isInCutscene: true),
+            "dutyPop" => OnlineSnapshot(territory: 962, isDead: true, isDutyPopped: true),
+            "zoneChange" => OnlineSnapshot(territory: 129, isDead: true),
+            _ => deadSnap
+        };
+        var nextSignals = scenario == "tell"
+            ? new SafetySignals(TellSeq: 11)
+            : baselineSignals;
+
+        var secondaryPause = policy.Evaluate(RunStatus.Running, nextSnap, false, opts, "r1", nextSignals);
+        Assert.Equal(SafetyActionKind.Pause, secondaryPause.Kind);
+        Assert.Contains(expectedReasonFragment, secondaryPause.Reason, StringComparison.OrdinalIgnoreCase);
+    }
 }
