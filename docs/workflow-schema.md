@@ -142,7 +142,7 @@ All MVP nodes are standalone and require no external plugins. Parameters may inc
 | | `core.transform` | `exec.out`, `exec.error` | Reshapes JSON payloads off-thread (`setFields`, `parseJson`, `filterArray`, `mapArray`) and optionally stores into `targetVar`. |
 | | `core.log` | `exec.out` | Writes a structured log entry (`INFO`/`WARN`/`ERROR`). |
 | **NPC & UI** | `game.interactNpc` | `exec.out`, `exec.error` | Finds nearest targetable NPC by `BaseId` (`dataId`), interacts, optionally waits for `expectedAddon`, then settles (default `450 ms`). |
-| | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed; tolerates `TextAdvance` auto-skip (default `400 ms`). |
+| | `game.talkAdvance` | `exec.out`, `exec.error` | Advances `Talk` until closed (capped at `200` advances with `TALK_LIMIT_EXCEEDED`); tolerates `TextAdvance` auto-skip (default `400 ms`). |
 | | `game.selectMenu` | `exec.out`, `exec.error` | Auto-detects `SelectString` or `SelectIconString` (or targets one explicitly) and clicks by locale-safe `localePatterns` (per-locale newline `lang=pattern` or JSON map, auto-filled by `MenuPicker`), optional `luminaSheetRef` (`Sheet:RowId[:ColumnIndex]`, e.g. `Addon:1234`, regex-escaped from read-only Lumina data), `textPattern` fallback, or `fallbackIndex` (default `450 ms`, `schemaVersion: 1` backwards compatible). |
 | | `game.selectYesNo` | `exec.out`, `exec.error` | Clicks Yes/No on `SelectYesno` with optional prompt guard and `waitForOpenMs` poll; tolerates `YesAlready` (default `450 ms`). |
 | | `game.closeAddons` | `exec.out` | Closes all open NPC/UI windows (or specific comma-separated addons), catching nested parent menus like `GuildLeve` returning to `SelectString` (default `550 ms`). |

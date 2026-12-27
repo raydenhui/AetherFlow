@@ -1253,6 +1253,9 @@ public sealed class WorkflowRunner : IDisposable
         {
             runCt.ThrowIfCancellationRequested();
 
+            if (ctx.Game is DryRunGameGateway dryGateway)
+                dryGateway.BeginNodeStep();
+
             // Capture a fresh lock-free pre-action baseline per attempt when completion polling is enabled.
             WorkflowValue? beforeBaseline = !isDryRun && ctx.Node.Completion is { Enabled: true }
                 ? PreActionBaseline.Capture(_game.LatestSnapshot).ToWorkflowValue()
