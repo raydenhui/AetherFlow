@@ -36,7 +36,6 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         Overview
     }
 
-    private readonly Configuration _config;
     private readonly WorkflowRepository _repository;
     private readonly INodeRegistry _registry;
     private readonly IGameGateway _gateway;
@@ -46,6 +45,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private readonly ItemMetadataCache _itemMetadataCache;
     private readonly IExecutionHistoryStore _historyStore;
     private readonly ITriggerEngine _triggerEngine;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly IUiBuilder _uiBuilder;
     private readonly Action _toggleMiniHud;
     private readonly Func<bool> _isMiniHudOpen;
@@ -80,6 +80,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private int _refreshRunning;
     private int _refreshPending;
+    private int _startInFlight;
     private int _disposed;
     private string _cachedLanguageSetting;
     private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
@@ -131,7 +132,6 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     };
 
     public RunnerHudWindow(
-        Configuration config,
         WorkflowRepository repository,
         INodeRegistry registry,
         IGameGateway gateway,
@@ -141,6 +141,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         ItemMetadataCache itemMetadataCache,
         IExecutionHistoryStore historyStore,
         ITriggerEngine triggerEngine,
+        EmergencyStopCoordinator emergencyStop,
         IUiBuilder uiBuilder,
         Action toggleMiniHud,
         Func<bool> isMiniHudOpen,
@@ -148,7 +149,6 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         IFontHandle? cjkFont = null)
         : base("AetherFlow###AetherFlowMain", ImGuiWindowFlags.NoCollapse)
     {
-        _config = config;
         _repository = repository;
         _registry = registry;
         _gateway = gateway;
@@ -158,6 +158,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _itemMetadataCache = itemMetadataCache;
         _historyStore = historyStore;
         _triggerEngine = triggerEngine;
+        _emergencyStop = emergencyStop;
         _uiBuilder = uiBuilder;
         _toggleMiniHud = toggleMiniHud;
         _isMiniHudOpen = isMiniHudOpen;
@@ -266,7 +267,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         if (isRunning)
         {
             if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###sideStop", new Vector2(-1f, 0f)))
-                _runner.Stop("Stopped from sidebar Emergency Stop");
+                _emergencyStop.Trigger("Stopped from sidebar Emergency Stop");
             ImGui.Spacing();
         }
 
@@ -286,7 +287,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             {
                 RunBackgroundIo(() =>
                 {
-                    _webBridge.Start(_config.WebServerPort);
+                    _webBridge.Start(_settingsBridge.GetSettings().WebServerPort);
                     return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort}.";
                 }, onSuccessUi: () => OpenBrowser(_webBridge.EditorUrl));
             }
@@ -303,7 +304,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             {
                 RunBackgroundIo(() =>
                 {
-                    _webBridge.Start(_config.WebServerPort);
+                    _webBridge.Start(_settingsBridge.GetSettings().WebServerPort);
                     return $"Started Web Bridge on 127.0.0.1:{_webBridge.BoundPort} and copied URL.";
                 }, onSuccessUi: () => ImGui.SetClipboardText(_webBridge.EditorUrl));
             }
@@ -407,8 +408,6 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         });
     }
 
-    private void SaveConfigAsync() => _settingsBridge.SaveConfigAsync();
-
     private void OnRepositoryChanged(WorkflowRepositoryChangedEventArgs args)
     {
         _pendingRepoEvents.Enqueue(args);
@@ -440,7 +439,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
                 // Seed auto-discovered watched inventory items from the selected workflow on initial load.
                 if (_loadedWorkflowId is null && result.Workflows.Count > 0)
                 {
-                    var selectedId = _config.SelectedWorkflowId;
+                    var selectedId = _settingsBridge.SelectedWorkflowId;
                     var initial = result.Workflows.FirstOrDefault(w => string.Equals(w.Id, selectedId, StringComparison.Ordinal))
                                   ?? result.Workflows[0];
                     _webBridge.WatchWorkflow(initial);

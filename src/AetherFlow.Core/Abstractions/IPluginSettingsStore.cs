@@ -237,11 +237,7 @@ public sealed class InMemoryPluginSettingsStore : IPluginSettingsStore
 
     public event Action<PluginSettingsSnapshot>? SettingsChanged;
 
-    public PluginSettingsSnapshot GetSettings()
-    {
-        lock (_gate)
-            return _current;
-    }
+    public PluginSettingsSnapshot GetSettings() => Volatile.Read(ref _current);
 
     public PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update)
     {
@@ -250,7 +246,7 @@ public sealed class InMemoryPluginSettingsStore : IPluginSettingsStore
         lock (_gate)
         {
             next = update.ApplyTo(_current);
-            _current = next;
+            Volatile.Write(ref _current, next);
         }
 
         RaiseChanged(next);
@@ -263,7 +259,7 @@ public sealed class InMemoryPluginSettingsStore : IPluginSettingsStore
         lock (_gate)
         {
             next = PluginSettingsSnapshot.Default with { SessionLogPath = _current.SessionLogPath };
-            _current = next;
+            Volatile.Write(ref _current, next);
         }
 
         RaiseChanged(next);

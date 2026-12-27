@@ -1,35 +1,50 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Storage;
 
 namespace AetherFlow.Plugin;
 
 /// <summary>
 /// Thread-safe bridge between Dalamud's <see cref="Configuration"/> and <see cref="IPluginSettingsStore"/>
 /// so changes made in the in-game ImGui UI or the Web Studio apply immediately in memory,
-/// persist asynchronously off the game thread, and broadcast live.
+/// persist asynchronously off the game thread without blocking readers, and broadcast live.
 /// </summary>
 public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
 {
     private readonly Configuration _config;
     private readonly string _sessionLogPath;
-    private readonly Action _saveAction;
     private readonly object _gate = new();
-    private int _savePending;
-    private int _saveRunning;
-    private int _disposed;
+    private readonly CoalescedAsyncSaver _saver;
+    private PluginSettingsSnapshot _latestSnapshot;
+    private string? _selectedWorkflowId;
 
     public PluginSettingsBridge(Configuration config, string? sessionLogPath, Action? saveAction = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _sessionLogPath = sessionLogPath ?? string.Empty;
-        _saveAction = saveAction ?? config.Save;
+        _latestSnapshot = CaptureLocked();
+        _selectedWorkflowId = NormalizeSelectedWorkflowId(_config.SelectedWorkflowId);
+        _saver = new CoalescedAsyncSaver(saveAction ?? SaveClonedConfig);
     }
 
     public event Action<PluginSettingsSnapshot>? SettingsChanged;
 
-    public PluginSettingsSnapshot GetSettings()
+    public PluginSettingsSnapshot GetSettings() => Volatile.Read(ref _latestSnapshot);
+
+    public string? SelectedWorkflowId => Volatile.Read(ref _selectedWorkflowId);
+
+    public void SetSelectedWorkflowId(string? workflowId)
     {
+        var normalized = NormalizeSelectedWorkflowId(workflowId);
         lock (_gate)
-            return CaptureLocked();
+        {
+            if (string.Equals(_config.SelectedWorkflowId, normalized, StringComparison.Ordinal))
+                return;
+
+            _config.SelectedWorkflowId = normalized;
+            Volatile.Write(ref _selectedWorkflowId, normalized);
+        }
+
+        _saver.RequestSave();
     }
 
     public PluginSettingsSnapshot UpdateSettings(PluginSettingsUpdate update)
@@ -38,8 +53,9 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         PluginSettingsSnapshot next;
         lock (_gate)
         {
-            next = update.ApplyTo(CaptureLocked());
+            next = update.ApplyTo(_latestSnapshot);
             ApplyLocked(next);
+            Volatile.Write(ref _latestSnapshot, next);
         }
 
         SaveConfigAsync();
@@ -54,6 +70,7 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         {
             next = PluginSettingsSnapshot.Default with { SessionLogPath = _sessionLogPath };
             ApplyLocked(next);
+            Volatile.Write(ref _latestSnapshot, next);
         }
 
         SaveConfigAsync();
@@ -65,62 +82,9 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
     /// Queues a coalesced asynchronous persistence of <see cref="Configuration"/> off the game thread
     /// so UI Draw loops never perform synchronous disk I/O.
     /// </summary>
-    public void SaveConfigAsync()
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-            return;
+    public void SaveConfigAsync() => _saver.RequestSave();
 
-        Interlocked.Exchange(ref _savePending, 1);
-        if (Interlocked.CompareExchange(ref _saveRunning, 1, 0) != 0)
-            return;
-
-        _ = Task.Run(DrainConfigSavesLoop);
-    }
-
-    private void DrainConfigSavesLoop()
-    {
-        try
-        {
-            while (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _savePending, 0) != 0)
-            {
-                lock (_gate)
-                    _saveAction();
-            }
-        }
-        catch
-        {
-            // Never crash the background save pump on transient filesystem errors.
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _saveRunning, 0);
-            if (Volatile.Read(ref _disposed) == 0 &&
-                Volatile.Read(ref _savePending) != 0 &&
-                Interlocked.CompareExchange(ref _saveRunning, 1, 0) == 0)
-            {
-                _ = Task.Run(DrainConfigSavesLoop);
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
-        if (Interlocked.Exchange(ref _savePending, 0) != 0)
-        {
-            try
-            {
-                lock (_gate)
-                    _saveAction();
-            }
-            catch
-            {
-                // Best-effort final flush on plugin unload.
-            }
-        }
-    }
+    public void Dispose() => _saver.Dispose();
 
     /// <summary>
     /// Broadcasts the current Configuration state after an in-game ImGui edit.
@@ -129,10 +93,62 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
     {
         PluginSettingsSnapshot snap;
         lock (_gate)
+        {
             snap = CaptureLocked();
+            Volatile.Write(ref _latestSnapshot, snap);
+            Volatile.Write(ref _selectedWorkflowId, NormalizeSelectedWorkflowId(_config.SelectedWorkflowId));
+        }
 
         RaiseChanged(snap);
     }
+
+    private void SaveClonedConfig()
+    {
+        Configuration copy;
+        lock (_gate)
+            copy = CloneConfigLocked();
+
+        // Disk I/O runs strictly outside _gate so UI/main-thread readers and writers never stall.
+        copy.Save();
+    }
+
+    private Configuration CloneConfigLocked() => new()
+    {
+        Version = _config.Version,
+        WebServerPort = _config.WebServerPort,
+        AutoStartWebServer = _config.AutoStartWebServer,
+        AbortOnLogout = _config.AbortOnLogout,
+        PauseOnDeath = _config.PauseOnDeath,
+        PauseOnZoneChange = _config.PauseOnZoneChange,
+        PauseOnCutscene = _config.PauseOnCutscene,
+        PauseOnDutyPop = _config.PauseOnDutyPop,
+        PauseOnTell = _config.PauseOnTell,
+        PauseOnGmChat = _config.PauseOnGmChat,
+        StuckWatchdogThreshold = _config.StuckWatchdogThreshold,
+        ShowMiniHudWhenRunning = _config.ShowMiniHudWhenRunning,
+        DefaultNodeTimeoutMs = _config.DefaultNodeTimeoutMs,
+        DefaultMaxRetries = _config.DefaultMaxRetries,
+        StudioTheme = _config.StudioTheme,
+        Language = _config.Language,
+        DefaultEdgeStyle = _config.DefaultEdgeStyle,
+        FloatLoopEdgesAboveNodes = _config.FloatLoopEdgesAboveNodes,
+        ShowEdgeArrows = _config.ShowEdgeArrows,
+        SnapToGrid = _config.SnapToGrid,
+        AutoFitOnOpen = _config.AutoFitOnOpen,
+        ShowMinimap = _config.ShowMinimap,
+        CanvasWheelMode = _config.CanvasWheelMode,
+        LogLevel = _config.LogLevel,
+        PersistExecutionHistory = _config.PersistExecutionHistory,
+        MaxExecutionHistoryRecords = _config.MaxExecutionHistoryRecords,
+        MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord,
+        TriggersArmed = _config.TriggersArmed,
+        DisarmTriggersOnEmergencyStop = _config.DisarmTriggersOnEmergencyStop,
+        SelectedWorkflowId = _config.SelectedWorkflowId,
+        WatchedItemIds = _config.WatchedItemIds is null ? [] : [.. _config.WatchedItemIds]
+    };
+
+    private static string? NormalizeSelectedWorkflowId(string? workflowId)
+        => string.IsNullOrWhiteSpace(workflowId) ? null : workflowId.Trim();
 
     private PluginSettingsSnapshot CaptureLocked() => PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot
     {

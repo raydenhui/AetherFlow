@@ -136,8 +136,7 @@ public sealed class LocalWebBridgeFuzzPropertyTests : IDisposable
                 : $"{{\"id\":\"f-{i}\",\"method\":\"bad.{rng.Next(999)}\",\"params\":{(rng.Next(2) == 0 ? "null" : "\"str\"")}}}";
 
             await ws.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, true, CancellationToken.None);
-            var reply = await ReceiveTextAsync(ws);
-            using var doc = JsonDocument.Parse(reply);
+            using var doc = await ReceiveRpcReplyAsync(ws);
             Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
         }
 
@@ -147,12 +146,23 @@ public sealed class LocalWebBridgeFuzzPropertyTests : IDisposable
             WebSocketMessageType.Text,
             true,
             CancellationToken.None);
-        var aliveReply = await ReceiveTextAsync(ws);
-        using var aliveDoc = JsonDocument.Parse(aliveReply);
+        using var aliveDoc = await ReceiveRpcReplyAsync(ws);
         Assert.True(aliveDoc.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("alive", aliveDoc.RootElement.GetProperty("id").GetString());
 
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+
+    private static async Task<JsonDocument> ReceiveRpcReplyAsync(ClientWebSocket ws)
+    {
+        while (true)
+        {
+            var raw = await ReceiveTextAsync(ws);
+            var doc = JsonDocument.Parse(raw);
+            if (!doc.RootElement.TryGetProperty("event", out _))
+                return doc;
+            doc.Dispose();
+        }
     }
 
     [Theory]

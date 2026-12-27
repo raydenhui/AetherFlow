@@ -31,6 +31,8 @@ public sealed class LocalWebBridge : IDisposable
     public const int MaxWebSocketMessageBytes = 2 * 1024 * 1024;
     public const int ClientOutboundQueueCapacity = 128;
     public static readonly TimeSpan HeaderReadTimeout = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan DefaultGameStatusInterval = TimeSpan.FromMilliseconds(500);
+    private const int BroadcastQueueCapacity = 512;
 
     private readonly WorkflowRunner _runner;
     private readonly WorkflowRepository _repository;
@@ -42,6 +44,10 @@ public sealed class LocalWebBridge : IDisposable
     private readonly IExecutionHistoryStore? _historyStore;
     private readonly ITriggerEngine? _triggerEngine;
     private readonly IExtensionHost? _extensionHost;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _gameStatusInterval;
+    private readonly EmergencyStopCoordinator _emergencyStop;
+    private readonly bool _ownsEmergencyStop;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
@@ -51,7 +57,10 @@ public sealed class LocalWebBridge : IDisposable
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private Channel<ServerPushEvent>? _broadcastChannel;
     private Task? _acceptLoop;
+    private Task? _broadcastLoop;
+    private Task? _gameStatusLoop;
     private bool _disposed;
 
     public LocalWebBridge(
@@ -64,8 +73,14 @@ public sealed class LocalWebBridge : IDisposable
         ExpressionCatalog? expressionCatalog = null,
         IExecutionHistoryStore? historyStore = null,
         ITriggerEngine? triggerEngine = null,
-        IExtensionHost? extensionHost = null)
+        IExtensionHost? extensionHost = null,
+        TimeProvider? time = null,
+        EmergencyStopCoordinator? emergencyStop = null,
+        TimeSpan? gameStatusInterval = null)
     {
+        if (gameStatusInterval is { } interval && interval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(gameStatusInterval), "Game status interval must be greater than zero.");
+
         _runner = runner;
         _repository = repository;
         _registry = registry;
@@ -76,6 +91,10 @@ public sealed class LocalWebBridge : IDisposable
         _historyStore = historyStore;
         _triggerEngine = triggerEngine;
         _extensionHost = extensionHost;
+        _time = time ?? TimeProvider.System;
+        _gameStatusInterval = gameStatusInterval ?? DefaultGameStatusInterval;
+        _ownsEmergencyStop = emergencyStop is null;
+        _emergencyStop = emergencyStop ?? new EmergencyStopCoordinator(_runner, _settings, _triggerEngine);
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -126,7 +145,17 @@ public sealed class LocalWebBridge : IDisposable
             _listener = listener;
             BoundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
             _cts = new CancellationTokenSource();
-            _acceptLoop = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
+            var token = _cts.Token;
+            var broadcastChannel = Channel.CreateBounded<ServerPushEvent>(new BoundedChannelOptions(BroadcastQueueCapacity)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropOldest
+            });
+            Volatile.Write(ref _broadcastChannel, broadcastChannel);
+            _acceptLoop = Task.Run(() => AcceptLoopAsync(listener, token));
+            _broadcastLoop = Task.Run(() => BroadcastLoopAsync(broadcastChannel.Reader, token));
+            _gameStatusLoop = Task.Run(() => GameStatusLoopAsync(token));
         }
     }
 
@@ -135,16 +164,25 @@ public sealed class LocalWebBridge : IDisposable
         TcpListener? listener;
         CancellationTokenSource? cts;
         Task? acceptLoop;
+        Task? broadcastLoop;
+        Task? gameStatusLoop;
+        Channel<ServerPushEvent>? broadcastChannel;
         lock (_stateLock)
         {
             listener = _listener;
             cts = _cts;
             acceptLoop = _acceptLoop;
+            broadcastLoop = _broadcastLoop;
+            gameStatusLoop = _gameStatusLoop;
+            broadcastChannel = Interlocked.Exchange(ref _broadcastChannel, null);
             _listener = null;
             _cts = null;
             _acceptLoop = null;
+            _broadcastLoop = null;
+            _gameStatusLoop = null;
         }
 
+        broadcastChannel?.Writer.TryComplete();
         try { cts?.Cancel(); } catch { }
         try { listener?.Stop(); } catch { }
 
@@ -154,9 +192,13 @@ public sealed class LocalWebBridge : IDisposable
                 client.Dispose();
         }
 
-        if (acceptLoop is not null)
+        var loops = new List<Task>(3);
+        if (acceptLoop is not null) loops.Add(acceptLoop);
+        if (broadcastLoop is not null) loops.Add(broadcastLoop);
+        if (gameStatusLoop is not null) loops.Add(gameStatusLoop);
+        if (loops.Count > 0)
         {
-            try { acceptLoop.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            try { Task.WhenAll(loops).Wait(TimeSpan.FromSeconds(2)); } catch { }
         }
 
         cts?.Dispose();
@@ -934,7 +976,11 @@ public sealed class LocalWebBridge : IDisposable
     private object StepWorkflow() { _runner.StepOver(); return new { stepped = true, mode = "over" }; }
     private object StepIntoWorkflow() { _runner.StepInto(); return new { stepped = true, mode = "into" }; }
     private object StepOutWorkflow() { _runner.StepOut(); return new { stepped = true, mode = "out" }; }
-    private object StopWorkflow() { _runner.Stop("Stopped from Web Editor"); return new { stopped = true }; }
+    private object StopWorkflow()
+    {
+        var result = _emergencyStop.Trigger("Stopped from Web Editor");
+        return new { stopped = true, disarmedTriggers = result.DisarmedTriggers };
+    }
     private object ClearLogs() { _runner.ClearLogs(); return new { cleared = true }; }
 
     private async Task<NodePinSnapshot> TestSingleNodeAsync(JsonElement? p, CancellationToken ct)
@@ -1375,10 +1421,69 @@ public sealed class LocalWebBridge : IDisposable
     private void Broadcast(ServerPushEvent evt)
     {
         if (_clients.IsEmpty) return;
+        Volatile.Read(ref _broadcastChannel)?.Writer.TryWrite(evt);
+    }
 
-        var json = WorkflowJson.Serialize(evt);
-        foreach (var (_, client) in _clients)
-            client.TryEnqueueRaw(json);
+    private async Task BroadcastLoopAsync(ChannelReader<ServerPushEvent> reader, CancellationToken ct)
+    {
+        try
+        {
+            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out var evt))
+                {
+                    if (ct.IsCancellationRequested)
+                        return;
+
+                    if (_clients.IsEmpty)
+                        continue;
+
+                    string json;
+                    try
+                    {
+                        json = WorkflowJson.Serialize(evt);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    foreach (var (_, client) in _clients)
+                        client.TryEnqueueRaw(json);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on Stop()/Dispose().
+        }
+        catch
+        {
+            // Never allow unobserved exceptions out of the background broadcast pump.
+        }
+    }
+
+    private async Task GameStatusLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(_gameStatusInterval, _time);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (_clients.IsEmpty)
+                    continue;
+
+                BroadcastGameStatus(_game.LatestSnapshot);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on Stop()/Dispose().
+        }
+        catch
+        {
+            // Never allow unobserved exceptions out of the 2 Hz game status loop.
+        }
     }
 
     private enum HttpHeadStatus
@@ -1626,7 +1731,9 @@ public sealed class LocalWebBridge : IDisposable
     {
         private readonly TcpClient _tcp;
         private readonly WebSocket _ws;
-        private readonly Channel<string> _outbound;
+        private readonly Channel<string> _priorityOutbound;
+        private readonly Channel<string> _broadcastOutbound;
+        private readonly Channel<byte> _signal;
         private readonly CancellationTokenSource _cts;
         private readonly Task _writerTask;
         private int _disposed;
@@ -1636,7 +1743,19 @@ public sealed class LocalWebBridge : IDisposable
             _tcp = tcp;
             _ws = ws;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
-            _outbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            _priorityOutbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            _broadcastOutbound = Channel.CreateBounded<string>(new BoundedChannelOptions(ClientOutboundQueueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            _signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
@@ -1650,7 +1769,10 @@ public sealed class LocalWebBridge : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
-            TryEnqueueRaw(WorkflowJson.Serialize(payload));
+            // RPC replies and initial connect frames go to the priority lane so broadcast bursts
+            // can never evict an in-flight RPC response.
+            if (_priorityOutbound.Writer.TryWrite(WorkflowJson.Serialize(payload)))
+                _signal.Writer.TryWrite(0);
         }
 
         public void TryEnqueueRaw(string json)
@@ -1658,7 +1780,8 @@ public sealed class LocalWebBridge : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
 
-            _outbound.Writer.TryWrite(json);
+            if (_broadcastOutbound.Writer.TryWrite(json))
+                _signal.Writer.TryWrite(0);
         }
 
         /// <summary>
@@ -1671,7 +1794,9 @@ public sealed class LocalWebBridge : IDisposable
             bool drainAfterClose,
             CancellationToken ct)
         {
-            _outbound.Writer.TryComplete();
+            _priorityOutbound.Writer.TryComplete();
+            _broadcastOutbound.Writer.TryComplete();
+            _signal.Writer.TryComplete();
             try
             {
                 await _writerTask.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
@@ -1725,18 +1850,37 @@ public sealed class LocalWebBridge : IDisposable
         {
             try
             {
-                var reader = _outbound.Reader;
+                var signalReader = _signal.Reader;
+                var priorityReader = _priorityOutbound.Reader;
+                var broadcastReader = _broadcastOutbound.Reader;
                 var token = _cts.Token;
-                while (await reader.WaitToReadAsync(token).ConfigureAwait(false))
+                while (await signalReader.WaitToReadAsync(token).ConfigureAwait(false))
                 {
-                    while (reader.TryRead(out var json))
+                    while (signalReader.TryRead(out _)) { }
+
+                    while (true)
                     {
+                        string? json;
+                        if (!priorityReader.TryRead(out json) && !broadcastReader.TryRead(out json))
+                            break;
+
                         if (_ws.State != WebSocketState.Open || token.IsCancellationRequested)
                             return;
 
                         var bytes = Encoding.UTF8.GetBytes(json);
                         await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, token).ConfigureAwait(false);
                     }
+                }
+
+                // Drain any remaining queued frames after graceful TryComplete().
+                while (_ws.State == WebSocketState.Open && !token.IsCancellationRequested)
+                {
+                    string? json;
+                    if (!priorityReader.TryRead(out json) && !broadcastReader.TryRead(out json))
+                        break;
+
+                    var bytes = Encoding.UTF8.GetBytes(json);
+                    await _ws.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, token).ConfigureAwait(false);
                 }
             }
             catch
@@ -1758,7 +1902,9 @@ public sealed class LocalWebBridge : IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
-            _outbound.Writer.TryComplete();
+            _priorityOutbound.Writer.TryComplete();
+            _broadcastOutbound.Writer.TryComplete();
+            _signal.Writer.TryComplete();
             try { _cts.Cancel(); } catch { }
             try
             {
@@ -1796,5 +1942,7 @@ public sealed class LocalWebBridge : IDisposable
         if (_extensionHost is not null)
             _extensionHost.ExtensionsChanged -= OnExtensionsChanged;
         Stop();
+        if (_ownsEmergencyStop)
+            _emergencyStop.Dispose();
     }
 }

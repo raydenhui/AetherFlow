@@ -15,7 +15,7 @@ public sealed partial class RunnerHudWindow
         var workflows = Volatile.Read(ref _cachedWorkflows);
         var loadErrors = Volatile.Read(ref _loadErrors);
 
-        var selected = workflows.FirstOrDefault(w => w.Id == _config.SelectedWorkflowId)
+        var selected = workflows.FirstOrDefault(w => w.Id == _settingsBridge.SelectedWorkflowId)
                        ?? workflows.FirstOrDefault();
 
         if (loadErrors.Count > 0)
@@ -43,8 +43,7 @@ public sealed partial class RunnerHudWindow
                     var isSel = selected?.Id == wf.Id;
                     if (ImGui.Selectable($"{wf.Name}##{wf.Id}", isSel))
                     {
-                        _config.SelectedWorkflowId = wf.Id;
-                        SaveConfigAsync();
+                        _settingsBridge.SetSelectedWorkflowId(wf.Id);
                         selected = wf;
                         _lastValidationErrors.Clear();
                     }
@@ -111,7 +110,7 @@ public sealed partial class RunnerHudWindow
 
                 ImGui.SameLine();
                 if (UiTheme.DrawDangerButton($"{T("hud.emergencyStop")}###runnerStop"))
-                    _runner.Stop("Stopped from Runner HUD");
+                    _emergencyStop.Trigger("Stopped from Runner HUD");
             }
 
             ImGui.SameLine();
@@ -127,16 +126,23 @@ public sealed partial class RunnerHudWindow
             {
                 if (UiTheme.DrawDangerButton($"{T("triggers.disarmAll")}###hudDisarmTriggers"))
                 {
-                    _triggerEngine.Disarm("Disarmed from Runner HUD");
-                    SetFeedback("Disarmed automatic workflow triggers.", isError: false);
+                    var disarmToken = _triggerEngine.RequestDisarmImmediate();
+                    RunBackgroundIo(() =>
+                    {
+                        _triggerEngine.CompleteDisarm("Disarmed from Runner HUD", disarmToken);
+                        return "Disarmed automatic workflow triggers.";
+                    });
                 }
             }
             else
             {
                 if (UiTheme.DrawSuccessButton($"{T("triggers.arm")}###hudArmTriggers"))
                 {
-                    _triggerEngine.SetArmed(true);
-                    SetFeedback("Armed automatic workflow triggers.", isError: false);
+                    RunBackgroundIo(() =>
+                    {
+                        _triggerEngine.SetArmed(true);
+                        return "Armed automatic workflow triggers.";
+                    });
                 }
             }
 
@@ -1554,6 +1560,14 @@ public sealed partial class RunnerHudWindow
             return;
         }
 
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (Interlocked.CompareExchange(ref _startInFlight, 1, 0) != 0)
+            return;
+
+        IReadOnlyDictionary<string, WorkflowValue> overrides;
+        RunStartOptions options;
         try
         {
             if (!string.Equals(_loadedWorkflowId, selected.Id, StringComparison.Ordinal))
@@ -1561,18 +1575,40 @@ public sealed partial class RunnerHudWindow
             else
                 WatchWorkflowAsync(selected);
 
-            var overrides = BuildVariableOverrides(selected);
-            var options = new RunStartOptions(
+            overrides = BuildVariableOverrides(selected);
+            options = new RunStartOptions(
                 StartPaused: false,
                 StartFromNodeId: startFromNodeId,
                 DryRun: dryRun,
                 SeededNodeOutputs: seededNodeOutputs);
-            _ = _runner.StartAsync(selected, options, overrides);
         }
         catch (Exception ex)
         {
+            Interlocked.Exchange(ref _startInFlight, 0);
             SetFeedback(ex.Message, isError: true);
+            return;
         }
+
+        // Offload WorkflowRunner.StartAsync so sub-workflow validation (WorkflowRepository.Get)
+        // never performs synchronous disk I/O on the ImGui render thread.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
+                _ = _runner.StartAsync(selected, options, overrides);
+            }
+            catch (Exception ex)
+            {
+                PostUi(() => SetFeedback(ex.Message, isError: true));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _startInFlight, 0);
+            }
+        });
     }
 
     private void DrawWatchedInventoryPinBar(IReadOnlyList<WatchedItemSnapshot> watchedItems)

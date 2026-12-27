@@ -107,4 +107,116 @@ public sealed class TriggersRpcTests : IDisposable
             Assert.Equal("Test disarm", res.GetProperty("disarmReason").GetString());
         }
     }
+
+    [Fact]
+    public async Task RunStopRpc_DisarmsArmedTriggersWhenSettingEnabledAndStopsActiveRun()
+    {
+        var clock = new ManualTimeProvider();
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-runstop-on"));
+        var longWf = new WorkflowGraph
+        {
+            Id = "wf-long-rpc",
+            Name = "Long RPC WF",
+            TriggersEnabled = true,
+            Triggers = [new WorkflowTrigger { Id = "t1", Kind = WorkflowTriggerKind.Hotkey, Hotkey = "F9" }],
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "d",
+                    Type = "core.delay",
+                    Config = new Dictionary<string, WorkflowValue> { ["durationMs"] = WorkflowValue.FromInt(30_000) }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "d", ToPort = "exec.in" }]
+        };
+        repo.Save(longWf);
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
+        using var runner = new WorkflowRunner(registry, gw, time: clock, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, time: clock, settings: settings, autoStart: false);
+        using var disarmed = new ManualResetEventSlim(false);
+        engine.StateChanged += snap => { if (!snap.Armed) disarmed.Set(); };
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, static _ => null, settings, triggerEngine: engine);
+        bridge.Start(0);
+
+        engine.SetArmed(true);
+        var runTask = runner.StartAsync(longWf);
+
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+
+        using (var stopDoc = await SendRpcAsync(ws, "rs1", "run.stop"))
+        {
+            Assert.True(stopDoc.RootElement.GetProperty("ok").GetBoolean());
+            var res = stopDoc.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("stopped").GetBoolean());
+            Assert.True(res.GetProperty("disarmedTriggers").GetBoolean());
+        }
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(RunStatus.Aborted, runner.LatestSnapshot.Status);
+        Assert.True(disarmed.Wait(TimeSpan.FromSeconds(5)));
+        Assert.False(engine.IsArmed);
+        Assert.False(settings.GetSettings().TriggersArmed);
+    }
+
+    [Fact]
+    public async Task RunStopRpc_PreservesArmedTriggersWhenDisarmSettingDisabled()
+    {
+        var clock = new ManualTimeProvider();
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-runstop-off"));
+        var longWf = new WorkflowGraph
+        {
+            Id = "wf-long-rpc-off",
+            Name = "Long RPC WF Off",
+            TriggersEnabled = true,
+            Triggers = [new WorkflowTrigger { Id = "t1", Kind = WorkflowTriggerKind.Hotkey, Hotkey = "F9" }],
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "d",
+                    Type = "core.delay",
+                    Config = new Dictionary<string, WorkflowValue> { ["durationMs"] = WorkflowValue.FromInt(30_000) }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "d", ToPort = "exec.in" }]
+        };
+        repo.Save(longWf);
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true } };
+        var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = false });
+        using var runner = new WorkflowRunner(registry, gw, time: clock, workflowResolver: repo);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, time: clock, settings: settings, autoStart: false);
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, static _ => null, settings, triggerEngine: engine);
+        bridge.Start(0);
+
+        engine.SetArmed(true);
+        var runTask = runner.StartAsync(longWf);
+
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+
+        using (var stopDoc = await SendRpcAsync(ws, "rs2", "run.stop"))
+        {
+            Assert.True(stopDoc.RootElement.GetProperty("ok").GetBoolean());
+            var res = stopDoc.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("stopped").GetBoolean());
+            Assert.False(res.GetProperty("disarmedTriggers").GetBoolean());
+        }
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(50);
+        Assert.Equal(RunStatus.Aborted, runner.LatestSnapshot.Status);
+        Assert.True(engine.IsArmed);
+        Assert.True(settings.GetSettings().TriggersArmed);
+    }
 }

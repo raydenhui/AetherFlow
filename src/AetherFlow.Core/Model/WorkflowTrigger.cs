@@ -171,6 +171,8 @@ public interface ITriggerEngine
 
     TriggerStatusSnapshot SetArmed(bool armed, string? reason = null);
     void Disarm(string reason);
+    long RequestDisarmImmediate();
+    void CompleteDisarm(string reason, long disarmToken);
     TriggerStatusSnapshot SetWorkflowEnabled(string workflowId, bool enabled);
 
     void EnqueueChatEvent(ChatTriggerEvent evt);

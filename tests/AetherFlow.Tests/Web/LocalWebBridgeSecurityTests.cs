@@ -537,7 +537,14 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
         using var ws = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}");
 
         await ws.SendAsync(Encoding.UTF8.GetBytes("{not-json"), WebSocketMessageType.Text, true, CancellationToken.None);
-        var malformedReply = await ReceiveTextAsync(ws);
+        string malformedReply;
+        while (true)
+        {
+            malformedReply = await ReceiveTextAsync(ws);
+            using var probe = JsonDocument.Parse(malformedReply);
+            if (!probe.RootElement.TryGetProperty("event", out _))
+                break;
+        }
         using (var doc = JsonDocument.Parse(malformedReply))
         {
             Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
@@ -561,7 +568,14 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
 
         h.Registry.Register(new DelegateNodeHandler("pack.liveAdded", (_, _) => Task.FromResult(NodeResult.Next())));
 
-        var push = await ReceiveTextAsync(ws);
+        string push;
+        while (true)
+        {
+            push = await ReceiveTextAsync(ws);
+            using var probe = JsonDocument.Parse(push);
+            if (probe.RootElement.TryGetProperty("event", out var evt) && evt.GetString() == "registry.changed")
+                break;
+        }
         using var doc = JsonDocument.Parse(push);
         Assert.Equal("registry.changed", doc.RootElement.GetProperty("event").GetString());
         Assert.Contains("pack.liveAdded", doc.RootElement.GetProperty("payload").GetRawText());

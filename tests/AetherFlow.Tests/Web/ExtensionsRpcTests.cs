@@ -114,7 +114,9 @@ public sealed class ExtensionsRpcTests : IDisposable
             RepoPaths.PathFromRoot("docs", "examples", "packs", "vnavmesh.pack.json"),
             Path.Combine(packsDir, "vnavmesh.pack.json"));
 
-        var (reloadRes, events) = await SendRpcAndCollectEventsAsync(ws, "e2", "extensions.reloadPacks");
+        var allEvents = new List<string>();
+        var (reloadRes, reloadEvents) = await SendRpcAndCollectEventsAsync(ws, "e2", "extensions.reloadPacks");
+        allEvents.AddRange(reloadEvents);
         using (reloadRes)
         {
             Assert.True(reloadRes.RootElement.GetProperty("ok").GetBoolean());
@@ -126,14 +128,16 @@ public sealed class ExtensionsRpcTests : IDisposable
         }
 
         // Verify live schemas and expression catalog RPCs now expose pack.vnavmesh.* and ext.vnavmesh.*.
-        var (schemasRes, _) = await SendRpcAndCollectEventsAsync(ws, "e3", "registry.getNodeSchemas");
+        var (schemasRes, schemasEvents) = await SendRpcAndCollectEventsAsync(ws, "e3", "registry.getNodeSchemas");
+        allEvents.AddRange(schemasEvents);
         using (schemasRes)
         {
             var raw = schemasRes.RootElement.GetRawText();
             Assert.Contains("pack.vnavmesh.moveTo", raw, StringComparison.Ordinal);
         }
 
-        var (catalogRes, _) = await SendRpcAndCollectEventsAsync(ws, "e4", "expression.getCatalog");
+        var (catalogRes, catalogEvents) = await SendRpcAndCollectEventsAsync(ws, "e4", "expression.getCatalog");
+        allEvents.AddRange(catalogEvents);
         using (catalogRes)
         {
             var raw = catalogRes.RootElement.GetRawText();
@@ -142,7 +146,38 @@ public sealed class ExtensionsRpcTests : IDisposable
         }
 
         // At least one dynamic update push event fired during reload (registry.changed / expression.catalogChanged / extensions.changed).
-        Assert.NotEmpty(events);
+        await WaitForAnyEventAsync(ws, allEvents, "registry.changed", "expression.catalogChanged", "extensions.changed");
+    }
+
+    private static async Task WaitForAnyEventAsync(ClientWebSocket ws, List<string> alreadySeen, params string[] expectedEvents)
+    {
+        if (alreadySeen.Any(e => expectedEvents.Contains(e, StringComparer.Ordinal)))
+            return;
+
+        var buf = new byte[64 * 1024];
+        using var ms = new MemoryStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!cts.IsCancellationRequested)
+        {
+            ms.SetLength(0);
+            WebSocketReceiveResult r;
+            do
+            {
+                r = await ws.ReceiveAsync(buf, cts.Token);
+                ms.Write(buf, 0, r.Count);
+            } while (!r.EndOfMessage);
+
+            using var doc = JsonDocument.Parse(ms.ToArray());
+            if (doc.RootElement.TryGetProperty("event", out var evProp) &&
+                evProp.GetString() is { } evName)
+            {
+                alreadySeen.Add(evName);
+                if (expectedEvents.Contains(evName, StringComparer.Ordinal))
+                    return;
+            }
+        }
+
+        Assert.Fail($"Expected one of [{string.Join(", ", expectedEvents)}] push events.");
     }
 
     private sealed class StubTier3Transport : ITier3AddonTransport
@@ -230,7 +265,7 @@ public sealed class ExtensionsRpcTests : IDisposable
             Assert.Contains(exts, e => e.GetProperty("id").GetString() == "artisan" && e.GetProperty("tier").GetString() == "tier3-addon");
         }
 
-        Assert.NotEmpty(events);
+        await WaitForAnyEventAsync(ws, events, "registry.changed", "expression.catalogChanged", "extensions.changed");
 
         // Unregister Tier 3 addon -> disappears from extensions.list cleanly while Tier 1 pack stays Active.
         Assert.True(addonManager.UnregisterAddon("artisan"));

@@ -13,10 +13,10 @@ namespace AetherFlow.Plugin.UI;
 /// </summary>
 public sealed class MiniHudWindow : Window, IDisposable
 {
-    private readonly Configuration _config;
     private readonly WorkflowRunner _runner;
     private readonly IPluginSettingsStore _settings;
     private readonly IGameGateway _gateway;
+    private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly Action _openFullHud;
     private readonly IFontHandle? _cjkFont;
 
@@ -26,19 +26,19 @@ public sealed class MiniHudWindow : Window, IDisposable
     private string? _lastAutoShownRunId;
 
     public MiniHudWindow(
-        Configuration config,
         WorkflowRunner runner,
         IPluginSettingsStore settings,
         IGameGateway gateway,
+        EmergencyStopCoordinator emergencyStop,
         Action openFullHud,
         IFontHandle? cjkFont = null)
         : base("AetherFlow Mini###AetherFlowMiniHud",
             ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar)
     {
-        _config = config;
         _runner = runner;
         _settings = settings;
         _gateway = gateway;
+        _emergencyStop = emergencyStop;
         _openFullHud = openFullHud;
         _cjkFont = cjkFont;
         _cachedLanguageSetting = LocalizationCatalog.NormalizeSetting(_settings.GetSettings().Language);
@@ -87,7 +87,7 @@ public sealed class MiniHudWindow : Window, IDisposable
         var snap = _runner.LatestSnapshot;
         var isActive = snap.Status is RunStatus.Running or RunStatus.Paused;
 
-        if (!_config.ShowMiniHudWhenRunning)
+        if (!_settings.GetSettings().ShowMiniHudWhenRunning)
         {
             if (_openedByAutoShow && !isActive)
             {
@@ -202,7 +202,7 @@ public sealed class MiniHudWindow : Window, IDisposable
             {
                 ImGui.SameLine();
                 if (UiTheme.DrawDangerButton($"{T("run.stop")}###miniStop"))
-                    _runner.Stop("Stopped from Mini-HUD");
+                    _emergencyStop.Trigger("Stopped from Mini-HUD");
             }
 
             ImGui.SameLine();

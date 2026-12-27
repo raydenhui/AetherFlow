@@ -257,8 +257,135 @@ public sealed class PluginSettingsBridgeTests : IDisposable
             Assert.Equal("dark", resetDoc.RootElement.GetProperty("result").GetProperty("theme").GetString());
         }
 
-        var resetPush = await ReceiveEventAsync(ws1, "settings.changed");
+        // Because Broadcast runs asynchronously off-thread, ws1 may still receive its own earlier
+        // "light" settings.changed event after its s2 RPC reply before the "dark" reset event arrives.
+        var resetPush = await ReceiveEventMatchingAsync(
+            ws1,
+            "settings.changed",
+            static raw => raw.Contains("\"theme\": \"dark\"", StringComparison.Ordinal));
         Assert.Contains("\"theme\": \"dark\"", resetPush, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CoalescedAsyncSaver_AllowsImmediateConcurrentReadsAndWritesDuringBlockingSave()
+    {
+        using var saveEntered = new ManualResetEventSlim(false);
+        using var allowSaveFinish = new ManualResetEventSlim(false);
+        var saveCount = 0;
+
+        var store = new InMemoryPluginSettingsStore();
+        using var saver = new CoalescedAsyncSaver(() =>
+        {
+            if (Interlocked.Increment(ref saveCount) == 1)
+            {
+                saveEntered.Set();
+                allowSaveFinish.Wait(TimeSpan.FromSeconds(5));
+            }
+        });
+
+        store.UpdateSettings(new PluginSettingsUpdate { Theme = "light" });
+        saver.RequestSave();
+        Assert.True(saveEntered.Wait(TimeSpan.FromSeconds(5)), "First save should have entered background callback.");
+
+        // While save #1 is blocked on disk I/O, GetSettings() and RequestSave() must return immediately.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var snap = store.GetSettings();
+        Assert.Equal("light", snap.Theme);
+        store.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 41000 });
+        saver.RequestSave();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(250), $"Expected non-blocking read/write during save, took {sw.ElapsedMilliseconds} ms.");
+
+        allowSaveFinish.Set();
+        saver.Dispose();
+
+        // Both the initial save and the coalesced follow-up save must have run before Dispose returned.
+        Assert.Equal(2, Volatile.Read(ref saveCount));
+    }
+
+    [Fact]
+    public async Task CoalescedAsyncSaver_DisposeWaitsForInFlightSaveAndFlushesPendingSave()
+    {
+        using var saveEntered = new ManualResetEventSlim(false);
+        using var allowSaveFinish = new ManualResetEventSlim(false);
+        var completedSaves = 0;
+        var inFlight = 0;
+        var overlapped = false;
+
+        var saver = new CoalescedAsyncSaver(() =>
+        {
+            if (Interlocked.Exchange(ref inFlight, 1) != 0)
+                overlapped = true;
+
+            try
+            {
+                var callNum = Volatile.Read(ref completedSaves) + 1;
+                if (callNum == 1)
+                {
+                    saveEntered.Set();
+                    allowSaveFinish.Wait(TimeSpan.FromSeconds(5));
+                }
+                Interlocked.Increment(ref completedSaves);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref inFlight, 0);
+            }
+        });
+
+        saver.RequestSave();
+        Assert.True(saveEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Queue a second pending save while save #1 is still blocked inside _saveAction().
+        saver.RequestSave();
+
+        var disposeTask = Task.Run(saver.Dispose);
+        // Dispose must still be waiting while save #1 is blocked.
+        var winner = await Task.WhenAny(disposeTask, Task.Delay(80));
+        Assert.NotSame(disposeTask, winner);
+
+        allowSaveFinish.Set();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(overlapped, "Saves must never overlap.");
+        Assert.Equal(2, Volatile.Read(ref completedSaves));
+
+        // Requests after Dispose must be ignored and never invoke _saveAction again.
+        saver.RequestSave();
+        await Task.Delay(50);
+        Assert.Equal(2, Volatile.Read(ref completedSaves));
+    }
+
+    [Fact]
+    public void CoalescedAsyncSaver_CoalescesBurstSavesAndIsolatesSaveExceptions()
+    {
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var calls = 0;
+
+        using var saver = new CoalescedAsyncSaver(() =>
+        {
+            var n = Interlocked.Increment(ref calls);
+            if (n == 1)
+            {
+                firstEntered.Set();
+                releaseFirst.Wait(TimeSpan.FromSeconds(5));
+                throw new IOException("Simulated transient disk failure");
+            }
+        });
+
+        saver.RequestSave();
+        Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Hammer 50 burst requests while save #1 is blocked and will throw.
+        for (var i = 0; i < 50; i++)
+            saver.RequestSave();
+
+        releaseFirst.Set();
+        saver.Dispose();
+
+        // All 50 queued requests coalesce into 1 follow-up save, and save #1's exception is isolated.
+        Assert.Equal(2, Volatile.Read(ref calls));
     }
 
     private static async Task<ClientWebSocket> ConnectAsync(LocalWebBridge bridge)
@@ -288,15 +415,25 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         throw new TimeoutException($"Timed out waiting for RPC {method}");
     }
 
-    private static async Task<string> ReceiveEventAsync(ClientWebSocket ws, string eventName)
+    private static Task<string> ReceiveEventAsync(ClientWebSocket ws, string eventName)
+        => ReceiveEventMatchingAsync(ws, eventName, static _ => true);
+
+    private static async Task<string> ReceiveEventMatchingAsync(
+        ClientWebSocket ws,
+        string eventName,
+        Func<string, bool> predicate)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!cts.IsCancellationRequested)
         {
             var raw = await ReceiveTextAsync(ws);
             using var doc = JsonDocument.Parse(raw);
-            if (doc.RootElement.TryGetProperty("event", out var evt) && evt.GetString() == eventName)
+            if (doc.RootElement.TryGetProperty("event", out var evt) &&
+                evt.GetString() == eventName &&
+                predicate(raw))
+            {
                 return raw;
+            }
         }
         throw new TimeoutException($"Timed out waiting for event '{eventName}'");
     }
