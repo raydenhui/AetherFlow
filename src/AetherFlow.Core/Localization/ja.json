@@ -53,7 +53,7 @@
   "dock.gameState": "ゲーム状態",
   "dock.nodes": "ノード",
   "dock.hide": "隠す",
-  "dock.paletteSearch": "組み込みノードを検索...",
+  "dock.paletteSearch": "ノードを検索...",
   "dock.browseCatalog": "すべてのノード一覧を見る",
   "dock.copyExprHint": "チップをクリックして式をコピー",
   "dock.addVariable": "+ 変数追加",

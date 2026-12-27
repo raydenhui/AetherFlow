@@ -2,8 +2,8 @@
  * Pure, zero-dependency ES module for grouping, filtering, and enriching the
  * AetherFlow node catalog and built-in expression reference.
  *
- * Designed to scale dynamically as future Tier 1/2/3 node packs register new
- * categories and nodes over `registry.getNodeSchemas` / `registry.changed`.
+ * Designed to scale dynamically as Tier 1 packs, Tier 3 IPC addons, and future
+ * Tier 2 nodes register categories and nodes over `registry.getNodeSchemas` / `registry.changed`.
  * Zero DOM or browser global references so it runs in both browsers and `node --test`.
  */
 
@@ -44,7 +44,7 @@ const FALLBACK_CATEGORY_PALETTE = [
 ];
 
 /**
- * Concise supplemental documentation metadata for the 17 built-in MVP nodes.
+ * Concise supplemental documentation metadata for the 21 built-in MVP nodes.
  * Displayed progressively inside the Node Detail drawer rather than cluttering cards.
  */
 export const NODE_GUIDE_META = {
@@ -432,7 +432,7 @@ function sanitizeHexColor(value) {
 
 /**
  * Return consistent accent color, tagline, and icon key for any category name
- * (including future custom categories registered by Node Packs or IPC addons).
+ * (including custom categories registered by Tier 1 Node Packs or Tier 3 IPC addons).
  */
 export function getCategoryAppearance(categoryName, fallbackAccent = null) {
   const clean = typeof categoryName === 'string' && categoryName.trim() !== ''
@@ -490,7 +490,7 @@ function truncateClean(text, maxLen = 92) {
 
 /**
  * Merge a live `NodeDefinition` schema with optional curated guide metadata.
- * Works seamlessly for both the 17 built-in nodes and arbitrary future pack nodes.
+ * Works seamlessly for both the 21 built-in nodes and Tier 1 pack / Tier 3 addon nodes.
  */
 export function buildNodeCatalogItem(schema) {
   if (!schema || typeof schema !== 'object' || typeof schema.typeId !== 'string' || schema.typeId.trim() === '') {

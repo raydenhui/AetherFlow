@@ -10,7 +10,7 @@ Three ideas explain the whole plugin:
 
 1. **Workflows run off the game thread.** All graph traversal, loops, branches, sub-workflows, expressions, retries, and debugging run on a background async task (`WorkflowRunner`). `IFramework.Update` runs inside `FrameGuard`, publishes a lightweight lock-free `GameStateSnapshot` (`Volatile.Write`), and drains `MainThreadMicroDispatcher` (`<= 2` ops or `0.5 ms` per frame). A heavy loop or bad expression can never freeze FFXIV.
 2. **Hybrid UI: local web editor + thin in-game HUD.** Visual graph editing runs in the user's browser over an embedded loopback server (`LocalWebBridge`) using pure `.NET 10` `TcpListener` + `WebSocket.CreateFromStream` (never `HttpListener`, which fails on Wine). Inside the game, a thin ImGui Runner HUD (`/af`) handles Run, Pause, Step, Emergency Stop, and quick-tweak parameters without opening a browser.
-3. **Standalone MVP, extensible by design.** MVP ships 17 built-in nodes (including `core.subWorkflow`) with zero external plugin dependencies, isolating `ECommons` behind `IGameGateway` to limit FFXIV patch breakage. All node forms are generated from `NodeDefinition` schemas (including conditional `VisibleWhen` parameter visibility) so future Tier 1 JSON/IPC Node Packs, Tier 2 Jint JS nodes, and Tier 3 standalone Dalamud IPC addons plug into the same engine and inspector.
+3. **Standalone core, extensible by design.** AetherFlow ships 21 built-in nodes (including `core.subWorkflow`) with zero external plugin dependencies, isolating `ECommons` behind `IGameGateway` to limit FFXIV patch breakage. All node forms are generated from `NodeDefinition` schemas (including conditional `VisibleWhen` parameter visibility) so shipped Tier 1 JSON/IPC Node Packs, shipped Tier 3 standalone Dalamud IPC addons, and planned Tier 2 Jint JS nodes plug into the same engine and inspector.
 
 The project is in early development. Expect the workflow JSON schema, node catalog, and WebSocket RPC methods to grow as phases land.
 
@@ -19,9 +19,9 @@ The project is in early development. Expect the workflow JSON schema, node catal
 The solution splits into three projects plus offline web tests:
 
 - `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `WorkflowValidator`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, `MainThreadMicroDispatcher`, `SafetyPolicy`, `SessionLogFile`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
-- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, `FrameGuard`, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`).
+- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, `FrameGuard`, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `icon.png`, `favicon.svg`).
 - `tests/AetherFlow.Tests` — Pure `net10.0` offline xUnit suite covering unit tests, seeded property tests, contract/docs-sync tests, concurrency stress tests, and real `127.0.0.1` WebSocket security.
-- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES module `graph-store.js`.
+- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES modules `graph-store.js` and `node-catalog.js`.
 
 Read these docs before making architectural changes:
 
@@ -65,6 +65,7 @@ pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins
 
 # Syntax-check and test the embedded web editor modules directly
 node --check src/AetherFlow.Plugin/Resources/Web/graph-store.js
+node --check src/AetherFlow.Plugin/Resources/Web/node-catalog.js
 node --check src/AetherFlow.Plugin/Resources/Web/app.js
 node --test tests/web/*.test.mjs
 ```
@@ -116,7 +117,7 @@ Never force-push to `main`. Never commit to `main` directly.
 
 ### Releases
 
-Push a `vX.Y.Z` tag to release. `.github/workflows/release.yml` builds `latest.zip` with `DalamudPackager`, creates the GitHub release, and updates `pluginmaster.json` on `main` with the four-part assembly version and new `LastUpdate`.
+Push a `vX.Y.Z` tag to release. `.github/workflows/release.yml` runs a read-only `verify` job (semver validation, version-injected Release build with `-warnaserror`, full `.NET` and JS tests, and `latest.zip` manifest checks) before the tag-only `publish` job creates the GitHub release and updates `pluginmaster.json` on `main` with the four-part assembly version and new `LastUpdate`.
 
 **List every change since the last tag before writing a release:**
 
@@ -124,7 +125,7 @@ Push a `vX.Y.Z` tag to release. `.github/workflows/release.yml` builds `latest.z
 git log --oneline "$(git describe --tags --abbrev=0)..main"
 ```
 
-`pluginmaster.json` is the custom repository manifest users add in Dalamud. It must stay a JSON array even with one plugin, or Dalamud cannot load it. Keep download links pointing to `releases/latest/download/latest.zip`.
+`pluginmaster.json` is the custom repository manifest users add in Dalamud. It must stay a JSON array with an integer `DalamudApiLevel` even with one plugin, or Dalamud cannot load it. Keep download links pointing to `releases/latest/download/latest.zip`. If branch protection requiring pull requests is ever enabled on `main`, update `release.yml`'s `Update pluginmaster.json` step to use a bypass token or an automated pull request.
 
 ## Testing
 
@@ -196,7 +197,7 @@ Do not rename things, reformat unrelated code, or add abstractions for a problem
 ## Known limitations
 
 - **Custom repository only.** Official Dalamud policy bans plugins that automate server interactions. AetherFlow must ship through `pluginmaster.json`.
-- **Standalone MVP scope.** MVP has no pathfinding (`vnavmesh`) or teleport (`Lifestream`) nodes yet. Those belong in Phase 4 as Declarative JSON/IPC Node Packs.
+- **Optional external movement/teleport packs.** Pathfinding (`vnavmesh`) and teleport (`Lifestream`) are not built-in dependencies. Tier 1 Declarative JSON/IPC Packs are shipped with ready-to-copy samples under `docs/examples/packs/` (`vnavmesh.pack.json`, `lifestream.pack.json`).
 - **Levequest `Request` slot handover.** `ECommonsGameGateway.HandOverItemAsync` fills all `UIState.NpcTrade` slots through `AgentNpcTrade` using `TurnInSlotSelector` (respecting `itemId`, `hqOnly`, `WantHQ`, and stack quantity) before submitting via `AddonMaster.Request.HandOver()` / `AgentNpcTrade.ReceiveEvent`. Multi-stack splits across partial stacks still need live verification if a single stack cannot satisfy a slot.
 - **Patch-day downtime.** Major FFXIV patches bump the Dalamud API level and `FFXIVClientStructs` / `ECommons` layouts. Expect `ECommons` updates before automation works on patch day; `AetherFlow.Core` needs no patch-day changes.
 

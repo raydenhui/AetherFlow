@@ -53,7 +53,7 @@
   "dock.gameState": "Game State",
   "dock.nodes": "Nodes",
   "dock.hide": "Hide",
-  "dock.paletteSearch": "Search built-in nodes...",
+  "dock.paletteSearch": "Search nodes...",
   "dock.browseCatalog": "Browse Full Nodes Catalog",
   "dock.copyExprHint": "Click chip to copy expression",
   "dock.addVariable": "+ Variable",

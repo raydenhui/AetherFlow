@@ -563,7 +563,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 Position = new(240, 140),
                 Config = new(StringComparer.Ordinal)
                 {
-                    ["condition"] = WorkflowValue.FromString("leveAllowances() >= vars.minAllowances && itemCount(vars.itemId, true) >= 3"),
+                    ["condition"] = WorkflowValue.FromString("leves.allowances >= vars.minAllowances && inventory.hq(vars.itemId) >= 3"),
                     ["maxIterations"] = WorkflowValue.FromString("{{ vars.maxLoops }}")
                 }
             },
@@ -626,7 +626,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 Config = new(StringComparer.Ordinal)
                 {
                     ["level"] = WorkflowValue.FromString("INFO"),
-                    ["message"] = WorkflowValue.FromString("Leve loop complete! Remaining allowances: {{ leveAllowances() }}")
+                    ["message"] = WorkflowValue.FromString("Leve loop complete! Remaining allowances: {{ leves.allowances }}")
                 }
             }
         ],

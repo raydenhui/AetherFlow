@@ -166,7 +166,7 @@ public sealed class NodeRegistryContractTests
             while (!cts.IsCancellationRequested)
             {
                 var defs = registry.GetDefinitions();
-                Assert.True(defs.Count >= 17);
+                Assert.True(defs.Count >= 21);
                 foreach (var d in defs)
                     Assert.False(string.IsNullOrEmpty(d.TypeId));
                 Assert.True(registry.TryGet("core.start", out var _));
