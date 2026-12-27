@@ -15,7 +15,7 @@ public sealed partial class RunnerHudWindow
         var workflows = Volatile.Read(ref _cachedWorkflows);
         var loadErrors = Volatile.Read(ref _loadErrors);
 
-        var selected = workflows.FirstOrDefault(w => w.Id == _config.SelectedWorkflowId)
+        var selected = workflows.FirstOrDefault(w => w.Id == _settingsBridge.SelectedWorkflowId)
                        ?? workflows.FirstOrDefault();
 
         if (loadErrors.Count > 0)
@@ -43,8 +43,7 @@ public sealed partial class RunnerHudWindow
                     var isSel = selected?.Id == wf.Id;
                     if (ImGui.Selectable($"{wf.Name}##{wf.Id}", isSel))
                     {
-                        _config.SelectedWorkflowId = wf.Id;
-                        SaveConfigAsync();
+                        _settingsBridge.SetSelectedWorkflowId(wf.Id);
                         selected = wf;
                         _lastValidationErrors.Clear();
                     }

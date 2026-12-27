@@ -13,7 +13,6 @@ namespace AetherFlow.Plugin.UI;
 /// </summary>
 public sealed class MiniHudWindow : Window, IDisposable
 {
-    private readonly Configuration _config;
     private readonly WorkflowRunner _runner;
     private readonly IPluginSettingsStore _settings;
     private readonly IGameGateway _gateway;
@@ -26,7 +25,6 @@ public sealed class MiniHudWindow : Window, IDisposable
     private string? _lastAutoShownRunId;
 
     public MiniHudWindow(
-        Configuration config,
         WorkflowRunner runner,
         IPluginSettingsStore settings,
         IGameGateway gateway,
@@ -35,7 +33,6 @@ public sealed class MiniHudWindow : Window, IDisposable
         : base("AetherFlow Mini###AetherFlowMiniHud",
             ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar)
     {
-        _config = config;
         _runner = runner;
         _settings = settings;
         _gateway = gateway;
@@ -87,7 +84,7 @@ public sealed class MiniHudWindow : Window, IDisposable
         var snap = _runner.LatestSnapshot;
         var isActive = snap.Status is RunStatus.Running or RunStatus.Paused;
 
-        if (!_config.ShowMiniHudWhenRunning)
+        if (!_settings.GetSettings().ShowMiniHudWhenRunning)
         {
             if (_openedByAutoShow && !isActive)
             {

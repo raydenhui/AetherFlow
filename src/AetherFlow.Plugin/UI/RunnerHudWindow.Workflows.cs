@@ -468,8 +468,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.BeginDisabled(!health.CanRun);
                 if (UiTheme.DrawSuccessButton("Run###rowRun"))
                 {
-                    _config.SelectedWorkflowId = wf.Id;
-                    SaveConfigAsync();
+                    _settingsBridge.SetSelectedWorkflowId(wf.Id);
                     TryStartSelectedWorkflow(wf, workflows);
                     _selectedSection = NavSection.Runner;
                 }

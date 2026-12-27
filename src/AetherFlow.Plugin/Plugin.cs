@@ -174,9 +174,8 @@ public sealed class Plugin : IDalamudPlugin
             _log.Warning(ex, "Could not create native Axis CJK font handle; falling back to default Dalamud font.", "Localization");
         }
 
-        _miniHudWindow = new MiniHudWindow(_config, _runner, _settingsBridge, _gateway, OpenFullHud, _cjkFont);
+        _miniHudWindow = new MiniHudWindow(_runner, _settingsBridge, _gateway, OpenFullHud, _cjkFont);
         _hudWindow = new RunnerHudWindow(
-            _config,
             _repository,
             _registry,
             _gateway,
@@ -323,7 +322,7 @@ public sealed class Plugin : IDalamudPlugin
                 return;
 
             case SlashCommandKind.OpenWebStudio:
-                var configuredPort = _config.WebServerPort;
+                var configuredPort = _settingsBridge.GetSettings().WebServerPort;
                 _ = Task.Run(() =>
                 {
                     try
