@@ -56,9 +56,10 @@ public sealed class ImGuiDesignContractTests
 
             foreach (Match m in methodMatches)
             {
-                // Remove background task invocation bodies (`RunBackgroundIo(...)`) using balanced parentheses
-                // so multi-statement lambdas inside RunBackgroundIo do not trigger false positives.
+                // Remove background task invocation bodies (`RunBackgroundIo(...)` and `Task.Run(...)`)
+                // using balanced parentheses so lambdas off the render thread do not trigger false positives.
                 var body = StripBalancedCall(m.Groups["body"].Value, "RunBackgroundIo");
+                body = StripBalancedCall(body, "Task.Run");
 
                 Assert.DoesNotContain("_repository.ListAll", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ListWithDiagnostics", body, StringComparison.Ordinal);
@@ -74,6 +75,9 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_repository.ExportShareCode(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ImportInput(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.RenameWithReferences(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_runner.StartAsync(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_triggerEngine.Disarm(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_triggerEngine.SetArmed(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_config.Save(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
@@ -83,6 +87,54 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("Directory.", body, StringComparison.Ordinal);
             }
         }
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_TryStartSelectedWorkflow_DispatchesStartAsyncOffUiThread()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs");
+        var src = File.ReadAllText(path);
+
+        var methodMatch = Regex.Match(
+            src,
+            @"private\s+void\s+TryStartSelectedWorkflow\s*\([\s\S]*?\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(methodMatch.Success, "Could not locate TryStartSelectedWorkflow in RunnerHudWindow.Panels.cs");
+
+        var body = methodMatch.Groups["body"].Value;
+        Assert.Contains("_startInFlight", body, StringComparison.Ordinal);
+        Assert.Contains("Task.Run(", body, StringComparison.Ordinal);
+        Assert.Contains("_runner.StartAsync(", body, StringComparison.Ordinal);
+        Assert.Contains("PostUi(", body, StringComparison.Ordinal);
+
+        // Once Task.Run(...) is stripped, zero direct _runner.StartAsync calls may remain on the UI thread.
+        var uiThreadOnly = StripBalancedCall(body, "Task.Run");
+        Assert.DoesNotContain("_runner.StartAsync(", uiThreadOnly, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindowPartials_NeverTouchConfigSelectedWorkflowIdDirectly()
+    {
+        var uiDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI");
+        var hudFiles = Directory.GetFiles(uiDir, "RunnerHudWindow*.cs");
+        Assert.True(hudFiles.Length >= 3);
+
+        var usesBridgeSelectedRead = false;
+        var usesBridgeSelectedWrite = false;
+
+        foreach (var file in hudFiles)
+        {
+            var src = File.ReadAllText(file);
+            Assert.DoesNotContain("_config.SelectedWorkflowId", src, StringComparison.Ordinal);
+            Assert.DoesNotContain("_config.WebServerPort", src, StringComparison.Ordinal);
+            if (src.Contains("_settingsBridge.SelectedWorkflowId", StringComparison.Ordinal))
+                usesBridgeSelectedRead = true;
+            if (src.Contains("_settingsBridge.SetSelectedWorkflowId(", StringComparison.Ordinal))
+                usesBridgeSelectedWrite = true;
+        }
+
+        Assert.True(usesBridgeSelectedRead, "Expected RunnerHudWindow to read SelectedWorkflowId via PluginSettingsBridge.");
+        Assert.True(usesBridgeSelectedWrite, "Expected RunnerHudWindow to write SelectedWorkflowId via PluginSettingsBridge.");
     }
 
     private static string StripBalancedCall(string source, string methodName)

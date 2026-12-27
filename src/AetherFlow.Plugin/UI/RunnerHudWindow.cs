@@ -80,6 +80,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private int _refreshRunning;
     private int _refreshPending;
+    private int _startInFlight;
     private int _disposed;
     private string _cachedLanguageSetting;
     private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
