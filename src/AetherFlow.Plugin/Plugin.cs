@@ -57,6 +57,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly RunnerHudWindow _hudWindow;
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
     private readonly ConcurrentQueue<SlashCommandFeedback> _pendingChatFeedback = new();
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private int _disposed;
 
     public Plugin()
     {
@@ -143,8 +145,12 @@ public sealed class Plugin : IDalamudPlugin
             emergencyStop: _emergencyStop);
 
         // Load declarative Tier 1 packs off-thread so plugin startup never blocks the game thread.
+        var startupCt = _shutdownCts.Token;
         _ = Task.Run(() =>
         {
+            if (Volatile.Read(ref _disposed) != 0 || startupCt.IsCancellationRequested)
+                return;
+
             try { _packManager.ReloadPacks(); }
             catch (Exception ex) { _log.Warning(ex, "Initial extension pack scan failed.", "Extensions"); }
         });
@@ -314,8 +320,12 @@ public sealed class Plugin : IDalamudPlugin
 
             case SlashCommandKind.OpenWebStudio:
                 var configuredPort = _settingsBridge.GetSettings().WebServerPort;
+                var webCt = _shutdownCts.Token;
                 _ = Task.Run(() =>
                 {
+                    if (Volatile.Read(ref _disposed) != 0 || webCt.IsCancellationRequested)
+                        return;
+
                     try
                     {
                         if (!_webBridge.IsRunning)
@@ -337,8 +347,12 @@ public sealed class Plugin : IDalamudPlugin
             case SlashCommandKind.Run:
             case SlashCommandKind.Toggle:
             case SlashCommandKind.DryRun:
+                var cmdCt = _shutdownCts.Token;
                 _ = Task.Run(() =>
                 {
+                    if (Volatile.Read(ref _disposed) != 0 || cmdCt.IsCancellationRequested)
+                        return;
+
                     try
                     {
                         var result = SlashCommandExecutor.ExecuteBackgroundCommand(
@@ -405,6 +419,10 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        // 1. Unhook entry points and signal shutdown so no new work starts.
         SafeDispose(() => CommandManager.RemoveHandler(PrimaryCommand));
         SafeDispose(() => CommandManager.RemoveHandler(AliasCommand));
         SafeDispose(() => Framework.Update -= OnFrameworkUpdate);
@@ -412,24 +430,32 @@ public sealed class Plugin : IDalamudPlugin
         SafeDispose(() => PluginInterface.UiBuilder.OpenMainUi -= ToggleHud);
         SafeDispose(() => PluginInterface.UiBuilder.OpenConfigUi -= ToggleHud);
         SafeDispose(() => _settingsBridge.SettingsChanged -= OnSettingsChanged);
+        SafeDispose(_shutdownCts.Cancel);
 
+        // 2. Dispose gateway early so pending MainThreadMicroDispatcher calls cancel immediately.
+        SafeDispose(_gateway.Dispose);
+
+        // 3. Stop active producers.
+        SafeDispose(_triggerPump.Dispose);
+        SafeDispose(_supervisor.Dispose);
+        SafeDispose(_emergencyStop.Dispose);
+        SafeDispose(_runner.Dispose);
+        SafeDispose(_triggerEngine.Dispose);
+        SafeDispose(_statePoller.Dispose);
+        SafeDispose(_addonIpcHost.Dispose);
+        SafeDispose(_webBridge.Dispose);
+
+        // 4. Dispose backing stores and managers.
+        SafeDispose(_extensionHost.Dispose);
+        SafeDispose(_packManager.Dispose);
+        SafeDispose(_settingsBridge.Dispose);
+        SafeDispose(_historyStore.Dispose);
+
+        // 5. Dispose UI windows, Dalamud handles, ECommons, and log sink last.
         SafeDispose(_windowSystem.RemoveAllWindows);
         SafeDispose(_hudWindow.Dispose);
         SafeDispose(_miniHudWindow.Dispose);
         SafeDispose(() => _cjkFont?.Dispose());
-        SafeDispose(_webBridge.Dispose);
-        SafeDispose(_supervisor.Dispose);
-        SafeDispose(_emergencyStop.Dispose);
-        SafeDispose(_triggerPump.Dispose);
-        SafeDispose(_triggerEngine.Dispose);
-        SafeDispose(_settingsBridge.Dispose);
-        SafeDispose(_statePoller.Dispose);
-        SafeDispose(_addonIpcHost.Dispose);
-        SafeDispose(_extensionHost.Dispose);
-        SafeDispose(_packManager.Dispose);
-        SafeDispose(_runner.Dispose);
-        SafeDispose(_historyStore.Dispose);
-        SafeDispose(_gateway.Dispose);
         SafeDispose(ECommonsMain.Dispose);
         SafeDispose(_log.Dispose);
     }

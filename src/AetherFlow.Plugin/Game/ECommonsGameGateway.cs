@@ -20,7 +20,6 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private const int InventoryPollIntervalMs = 250; // 4 Hz
     private const int MaxOpsPerFrame = 2;
     private const double MaxFrameBudgetMs = 0.5;
-    private static readonly TimeSpan MenuRegexTimeout = TimeSpan.FromMilliseconds(250);
 
     private sealed record WatchedItemSpec(
         uint ItemId,
@@ -55,6 +54,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     private readonly MainThreadMicroDispatcher _dispatcher = new();
     private readonly HashSet<string> _visibleAddons = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _addonLock = new();
+    private bool _addonsSeeded;
 
     // Off-thread published watch specs + dirty flag
     private WatchedItemSpec[] _watchSpecs = [];
@@ -94,6 +94,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         foreach (var name in TrackedAddons)
         {
             _addonLifecycle.RegisterListener(AddonEvent.PostSetup, name, OnAddonSetup);
+            _addonLifecycle.RegisterListener(AddonEvent.PostShow, name, OnAddonSetup);
+            _addonLifecycle.RegisterListener(AddonEvent.PostHide, name, OnAddonFinalize);
             _addonLifecycle.RegisterListener(AddonEvent.PreFinalize, name, OnAddonFinalize);
         }
     }
@@ -193,6 +195,12 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         {
             leveAllowances = qm->NumLeveAllowances;
             acceptedLeves = qm->NumAcceptedLeveQuests;
+        }
+
+        if (!_addonsSeeded)
+        {
+            _addonsSeeded = true;
+            SeedVisibleAddonsOnMainThread();
         }
 
         HashSet<string> addonsCopy;
@@ -356,14 +364,17 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         => _dispatcher.DispatchAsync(mainThreadFunc, ct);
 
     public Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct)
-        => DispatchAsync(() =>
+    {
+        var normalizedId = WorkflowItemExtractor.NormalizeItemId(itemId);
+        return DispatchAsync(() =>
         {
             var inv = InventoryManager.Instance();
             if (inv == null) return 0;
             if (hqOnly)
-                return inv->GetInventoryItemCount(itemId, isHq: true);
-            return inv->GetInventoryItemCount(itemId, isHq: false) + inv->GetInventoryItemCount(itemId, isHq: true);
+                return inv->GetInventoryItemCount(normalizedId, isHq: true);
+            return inv->GetInventoryItemCount(normalizedId, isHq: false) + inv->GetInventoryItemCount(normalizedId, isHq: true);
         }, ct);
+    }
 
     private bool IsPlayerMounted()
         => _condition[ConditionFlag.Mounted] || _condition[ConditionFlag.RidingPillion];
@@ -409,7 +420,12 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         }, ct);
 
     public Task<MenuSelectResult> SelectMenuAsync(string addonName, string? textPattern, int? fallbackIndex, CancellationToken ct)
-        => DispatchAsync(() =>
+    {
+        // Compile regex strictly off-thread before queuing on IFramework.Update.
+        if (!MenuOptionMatcher.TryCompilePattern(textPattern, out var compiledRegex, out var compileError))
+            return Task.FromResult(new MenuSelectResult(false, Error: compileError));
+
+        return DispatchAsync(() =>
         {
             if (!TryGetReadyAddon(addonName, out var addon))
                 return new MenuSelectResult(false, Error: $"Addon '{addonName}' is not ready.");
@@ -418,54 +434,32 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             {
                 var master = new AddonMaster.SelectIconString(addon);
                 var entries = master.Entries;
-                return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
+                return SelectEntry(entries.Select(e => (e.Text ?? string.Empty, (Action)e.Select)).ToList(), compiledRegex, textPattern, fallbackIndex);
             }
             if (string.Equals(addonName, "SelectString", StringComparison.OrdinalIgnoreCase))
             {
                 var master = new AddonMaster.SelectString(addon);
                 var entries = master.Entries;
-                return SelectEntry(entries.Select((e, i) => (i, e.Text, (Action)e.Select)).ToList(), textPattern, fallbackIndex);
+                return SelectEntry(entries.Select(e => (e.Text ?? string.Empty, (Action)e.Select)).ToList(), compiledRegex, textPattern, fallbackIndex);
             }
             return new MenuSelectResult(false, Error: $"Unsupported menu addon '{addonName}'.");
         }, ct);
+    }
 
-    private static MenuSelectResult SelectEntry(List<(int Index, string Text, Action Select)> entries, string? pattern, int? fallbackIndex)
+    private static MenuSelectResult SelectEntry(
+        List<(string Text, Action Select)> entries,
+        Regex? compiledRegex,
+        string? rawPattern,
+        int? fallbackIndex)
     {
-        if (entries.Count == 0)
-            return new MenuSelectResult(false, Error: "Menu has no selectable entries.");
+        var texts = new string?[entries.Count];
+        for (var i = 0; i < entries.Count; i++)
+            texts[i] = entries[i].Text;
 
-        if (!string.IsNullOrWhiteSpace(pattern))
-        {
-            try
-            {
-                var regex = new Regex(pattern, RegexOptions.IgnoreCase, MenuRegexTimeout);
-                foreach (var entry in entries)
-                {
-                    if (regex.IsMatch(entry.Text))
-                    {
-                        entry.Select();
-                        return new MenuSelectResult(true, entry.Text, entry.Index);
-                    }
-                }
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                return new MenuSelectResult(false, Error: $"Menu pattern '{pattern}' timed out after {MenuRegexTimeout.TotalMilliseconds:0} ms.");
-            }
-            catch (ArgumentException ex)
-            {
-                return new MenuSelectResult(false, Error: $"Invalid menu regex '{pattern}': {ex.Message}");
-            }
-        }
-
-        if (fallbackIndex is >= 0 && fallbackIndex.Value < entries.Count)
-        {
-            var chosen = entries[fallbackIndex.Value];
-            chosen.Select();
-            return new MenuSelectResult(true, chosen.Text, chosen.Index);
-        }
-
-        return new MenuSelectResult(false, Error: $"No menu option matched '{pattern}' and no valid fallback index.");
+        var res = MenuOptionMatcher.MatchEntry(texts, compiledRegex, rawPattern, fallbackIndex, out var chosenIdx);
+        if (res.Success && chosenIdx >= 0 && chosenIdx < entries.Count)
+            entries[chosenIdx].Select();
+        return res;
     }
 
     public Task<bool> SelectYesNoAsync(bool accept, string? promptContains, bool skipIfAlreadyClosed, CancellationToken ct)
@@ -476,7 +470,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 
             var master = new AddonMaster.SelectYesno(addon);
             if (!string.IsNullOrWhiteSpace(promptContains) &&
-                !master.Text.Contains(promptContains, StringComparison.OrdinalIgnoreCase))
+                !(master.Text ?? string.Empty).Contains(promptContains, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -563,110 +557,170 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         }, ct);
 
     public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct)
-        => DispatchAsync(() =>
-        {
-            if (!TryGetReadyAddon("Request", out var addon))
-                return false;
+    {
+        var normalizedItemId = WorkflowItemExtractor.NormalizeItemId(itemId);
+        return GatewayAsyncHelper.HandOverItemAsync(this, normalizedItemId, hqOnly, quantity, ct);
+    }
 
-            var master = new AddonMaster.Request(addon);
-            if (master.IsHandOverEnabled)
+    internal Task<HandOverAttempt> FillAndTryHandOverAsync(uint normalizedItemId, bool hqOnly, int quantity, CancellationToken ct)
+        => DispatchAsync(() => FillAndTryHandOverOnMainThread(normalizedItemId, hqOnly, quantity), ct);
+
+    internal Task<bool> TrySubmitReadyHandOverAsync(CancellationToken ct)
+        => DispatchAsync(TrySubmitReadyHandOverOnMainThread, ct);
+
+    private bool TrySubmitReadyHandOverOnMainThread()
+    {
+        if (!TryGetReadyAddon("Request", out var addon))
+            return false;
+
+        var master = new AddonMaster.Request(addon);
+        if (!master.IsHandOverEnabled)
+            return false;
+
+        master.HandOver();
+        Interlocked.Exchange(ref _watchSpecDirty, 1);
+        return true;
+    }
+
+    private HandOverAttempt FillAndTryHandOverOnMainThread(uint normalizedItemId, bool hqOnly, int quantity)
+    {
+        if (!TryGetReadyAddon("Request", out var addon))
+            return HandOverAttempt.Failed;
+
+        var master = new AddonMaster.Request(addon);
+        // Only fast-path a pre-enabled Hand Over button when the caller did not constrain itemId or HQ.
+        if (master.IsHandOverEnabled && normalizedItemId == 0 && !hqOnly)
+        {
+            master.HandOver();
+            Interlocked.Exchange(ref _watchSpecDirty, 1);
+            return HandOverAttempt.Submitted;
+        }
+
+        var uiState = UIState.Instance();
+        var agent = AgentNpcTrade.Instance();
+        if (uiState == null || agent == null || !agent->IsAgentActive())
+            return HandOverAttempt.Failed;
+
+        var npcTrade = &uiState->NpcTrade;
+        if (npcTrade->Requests.Count == 0 || !npcTrade->CanSatisfyRequests())
+            return HandOverAttempt.Failed;
+
+        var res = new AtkValue();
+        Span<AtkValue> param = stackalloc AtkValue[4];
+        Span<TurnInOptionCandidate> candidateBuffer = stackalloc TurnInOptionCandidate[140];
+        Span<int> plannedIndices = stackalloc int[TurnInSlotSelector.DefaultMaxPicksPerSlot];
+        fixed (AtkValue* paramPtr = param)
+        {
+            // Clear any stale open slot popup before filling slots from scratch.
+            if (agent->SelectedTurnInSlot >= 0)
             {
-                master.HandOver();
-                Interlocked.Exchange(ref _watchSpecDirty, 1);
-                return true;
+                param[0].SetInt(-1);
+                agent->ReceiveEvent(&res, paramPtr, 4, 1);
             }
 
-            var uiState = UIState.Instance();
-            var agent = AgentNpcTrade.Instance();
-            if (uiState == null || agent == null || !agent->IsAgentActive())
-                return false;
-
-            var npcTrade = &uiState->NpcTrade;
-            if (npcTrade->Requests.Count == 0 || !npcTrade->CanSatisfyRequests())
-                return false;
-
-            var res = new AtkValue();
-            Span<AtkValue> param = stackalloc AtkValue[4];
-            Span<TurnInOptionCandidate> candidateBuffer = stackalloc TurnInOptionCandidate[140];
-            fixed (AtkValue* paramPtr = param)
+            var slotCount = npcTrade->Requests.Count;
+            for (ushort slot = 0; slot < slotCount; slot++)
             {
-                // Clear any stale open slot popup before filling slots from scratch.
-                if (agent->SelectedTurnInSlot >= 0)
+                var req = npcTrade->Requests.Items[slot];
+                var reqBaseItemId = WorkflowItemExtractor.NormalizeItemId(req.ItemId);
+                var effectiveItemId = normalizedItemId > 0 && (slotCount == 1 || reqBaseItemId == normalizedItemId)
+                    ? normalizedItemId
+                    : reqBaseItemId;
+                var effectiveHqOnly = hqOnly || req.WantHQ;
+                var effectiveQty = normalizedItemId > 0 && reqBaseItemId == normalizedItemId
+                    ? Math.Max(req.RequiredQuantity, quantity)
+                    : Math.Max(1, req.RequiredQuantity);
+
+                agent->SelectTurnInSlot(slot);
+                if (agent->SelectedTurnInSlot != slot || agent->SelectedTurnInSlotItemOptions <= 0)
+                    return HandOverAttempt.Failed;
+
+                var candidates = ReadTurnInCandidates(agent, candidateBuffer);
+                var plan = TurnInSlotSelector.PlanSlotSelections(
+                    candidates,
+                    effectiveItemId,
+                    effectiveHqOnly,
+                    effectiveQty,
+                    plannedIndices);
+                if (!plan.CanSatisfy)
                 {
                     param[0].SetInt(-1);
                     agent->ReceiveEvent(&res, paramPtr, 4, 1);
+                    return HandOverAttempt.Failed;
                 }
 
-                var slotCount = npcTrade->Requests.Count;
-                for (ushort slot = 0; slot < slotCount; slot++)
+                var remaining = Math.Max(1, effectiveQty);
+                var picks = 0;
+                while (remaining > 0 && picks < TurnInSlotSelector.DefaultMaxPicksPerSlot)
                 {
-                    var req = npcTrade->Requests.Items[slot];
-                    var effectiveItemId = itemId > 0 && (slotCount == 1 || req.ItemId == itemId)
-                        ? itemId
-                        : req.ItemId;
-                    var effectiveHqOnly = hqOnly || req.WantHQ;
-                    var effectiveQty = itemId > 0 && req.ItemId == itemId
-                        ? Math.Max(req.RequiredQuantity, quantity)
-                        : Math.Max(1, req.RequiredQuantity);
-
-                    agent->SelectTurnInSlot(slot);
-                    if (agent->SelectedTurnInSlot != slot || agent->SelectedTurnInSlotItemOptions <= 0)
-                        return false;
-
-                    var optCount = Math.Min(
-                        Math.Min((int)agent->SelectedTurnInSlotItemOptions, agent->SelectedTurnInSlotItemOptionValues.Length),
-                        candidateBuffer.Length);
-
-                    var candidates = candidateBuffer[..optCount];
-                    candidates.Clear();
-                    for (var opt = 0; opt < optCount; opt++)
+                    if (picks > 0)
                     {
-                        var invItem = agent->SelectedTurnInSlotItemOptionValues[opt].Value;
-                        if (invItem == null)
-                            continue;
-
-                        candidates[opt] = new TurnInOptionCandidate(
-                            BaseItemId: invItem->GetBaseItemId(),
-                            IsHighQuality: invItem->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality),
-                            Quantity: invItem->Quantity);
+                        agent->SelectTurnInSlot(slot);
+                        if (agent->SelectedTurnInSlot != slot || agent->SelectedTurnInSlotItemOptions <= 0)
+                            return HandOverAttempt.Failed;
+                        candidates = ReadTurnInCandidates(agent, candidateBuffer);
                     }
 
                     var chosenIndex = TurnInSlotSelector.SelectBestOptionIndex(
                         candidates,
                         effectiveItemId,
                         effectiveHqOnly,
-                        effectiveQty);
-
+                        remaining);
                     if (chosenIndex < 0)
                     {
                         param[0].SetInt(-1);
                         agent->ReceiveEvent(&res, paramPtr, 4, 1);
-                        return false;
+                        return HandOverAttempt.Failed;
                     }
 
+                    var chosenQty = candidates[chosenIndex].Quantity;
                     param[0].SetInt(0);
                     param[1].SetInt(chosenIndex);
                     agent->ReceiveEvent(&res, paramPtr, 4, 1);
+                    remaining -= chosenQty;
+                    picks++;
                 }
 
-                if (master.IsHandOverEnabled)
-                {
-                    master.HandOver();
-                    Interlocked.Exchange(ref _watchSpecDirty, 1);
-                    return true;
-                }
-
-                // Commit handover directly through AgentNpcTrade when the UI button updates on the next frame.
-                param[0].SetInt(0);
-                var addonId = agent->AddonId;
-                agent->ReceiveEvent(&res, paramPtr, 4, 0);
-                var tradeAddon = RaptureAtkUnitManager.Instance()->GetAddonById((ushort)addonId);
-                if (tradeAddon != null && tradeAddon->IsVisible)
-                    tradeAddon->Close(false);
-                Interlocked.Exchange(ref _watchSpecDirty, 1);
-                return true;
+                if (remaining > 0)
+                    return HandOverAttempt.Failed;
             }
-        }, ct);
+
+            if (master.IsHandOverEnabled)
+            {
+                master.HandOver();
+                Interlocked.Exchange(ref _watchSpecDirty, 1);
+                return HandOverAttempt.Submitted;
+            }
+
+            // Do not blindly force-close Request; re-check IsHandOverEnabled on the next frame off-thread.
+            return HandOverAttempt.NeedsNextFrameCheck;
+        }
+    }
+
+    private static Span<TurnInOptionCandidate> ReadTurnInCandidates(
+        AgentNpcTrade* agent,
+        Span<TurnInOptionCandidate> candidateBuffer)
+    {
+        var optCount = Math.Min(
+            Math.Min((int)agent->SelectedTurnInSlotItemOptions, agent->SelectedTurnInSlotItemOptionValues.Length),
+            candidateBuffer.Length);
+
+        var candidates = candidateBuffer[..optCount];
+        candidates.Clear();
+        for (var opt = 0; opt < optCount; opt++)
+        {
+            var invItem = agent->SelectedTurnInSlotItemOptionValues[opt].Value;
+            if (invItem == null)
+                continue;
+
+            candidates[opt] = new TurnInOptionCandidate(
+                BaseItemId: WorkflowItemExtractor.NormalizeItemId(invItem->GetBaseItemId()),
+                IsHighQuality: invItem->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality),
+                Quantity: invItem->Quantity);
+        }
+
+        return candidates;
+    }
 
     public Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct)
         => DispatchAsync(() =>
@@ -881,13 +935,26 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         return entries;
     }
 
+    private void SeedVisibleAddonsOnMainThread()
+    {
+        lock (_addonLock)
+        {
+            foreach (var name in TrackedAddons)
+            {
+                if (TryGetReadyAddon(name, out _))
+                    _visibleAddons.Add(name);
+            }
+        }
+    }
+
     private bool TryGetReadyAddon(string name, out AtkUnitBase* addon)
     {
         addon = null;
         var ptr = _gameGui.GetAddonByName(name, 1);
         if (ptr == nint.Zero) return false;
         var unit = (AtkUnitBase*)ptr.Address;
-        if (unit == null || !unit->IsVisible || unit->AtkValuesCount == 0) return false;
+        if (unit == null || !unit->IsReady || !unit->IsVisible || unit->AtkValues == null || unit->AtkValuesCount == 0)
+            return false;
         addon = unit;
         return true;
     }
@@ -912,11 +979,20 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
         foreach (var name in TrackedAddons)
         {
             _addonLifecycle.UnregisterListener(AddonEvent.PostSetup, name, OnAddonSetup);
+            _addonLifecycle.UnregisterListener(AddonEvent.PostShow, name, OnAddonSetup);
+            _addonLifecycle.UnregisterListener(AddonEvent.PostHide, name, OnAddonFinalize);
             _addonLifecycle.UnregisterListener(AddonEvent.PreFinalize, name, OnAddonFinalize);
         }
 
         _dispatcher.Dispose();
     }
+}
+
+internal enum HandOverAttempt
+{
+    Failed,
+    Submitted,
+    NeedsNextFrameCheck
 }
 
 /// <summary>
@@ -925,6 +1001,24 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
 /// </summary>
 file static class GatewayAsyncHelper
 {
+    public static async Task<bool> HandOverItemAsync(
+        ECommonsGameGateway gateway,
+        uint normalizedItemId,
+        bool hqOnly,
+        int quantity,
+        CancellationToken ct)
+    {
+        var attempt = await gateway.FillAndTryHandOverAsync(normalizedItemId, hqOnly, quantity, ct).ConfigureAwait(false);
+        if (attempt == HandOverAttempt.Submitted)
+            return true;
+        if (attempt == HandOverAttempt.Failed)
+            return false;
+
+        // Re-check once after ~1 frame when AgentNpcTrade finishes enabling Hand Over asynchronously.
+        await Task.Delay(34, ct).ConfigureAwait(false);
+        return await gateway.TrySubmitReadyHandOverAsync(ct).ConfigureAwait(false);
+    }
+
     public static async Task<bool> AcceptLeveByTitleAsync(
         ECommonsGameGateway gateway,
         string titleContains,

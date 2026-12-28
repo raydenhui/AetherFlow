@@ -25,6 +25,7 @@ global using Dalamud.Interface;
 global using Dalamud.Interface.GameFonts;
 global using Dalamud.Interface.ImGuiFileDialog;
 global using Dalamud.Interface.ManagedFontAtlas;
+global using Dalamud.Interface.Utility;
 global using Dalamud.Interface.Windowing;
 global using Dalamud.IoC;
 global using Dalamud.Plugin;

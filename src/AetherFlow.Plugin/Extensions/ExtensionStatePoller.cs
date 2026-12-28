@@ -1,4 +1,5 @@
 using AetherFlow.Core.Extensions;
+using AetherFlow.Core.Runtime;
 using AetherFlow.Plugin.Diagnostics;
 
 namespace AetherFlow.Plugin.Extensions;
@@ -15,8 +16,7 @@ public sealed class ExtensionStatePoller : IDisposable
 
     private readonly DeclarativePackManager _packManager;
     private readonly PackStatePollScheduler _scheduler;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _loopTask;
+    private readonly BackgroundPeriodicWorker _worker;
     private int _disposed;
 
     public ExtensionStatePoller(
@@ -31,23 +31,9 @@ public sealed class ExtensionStatePoller : IDisposable
             ipc,
             TimeProvider.System,
             onWarning: msg => log.Warning(msg, "Extensions"));
-        _loopTask = Task.Run(() => PollLoopAsync(_cts.Token));
-    }
-
-    private async Task PollLoopAsync(CancellationToken ct)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(BaseTickMs));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-            {
-                await _scheduler.TickAsync(_packManager.ActivePollSpecs, ct).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown on plugin unload.
-        }
+        _worker = new BackgroundPeriodicWorker(
+            TimeSpan.FromMilliseconds(BaseTickMs),
+            ct => _scheduler.TickAsync(_packManager.ActivePollSpecs, ct));
     }
 
     public void Dispose()
@@ -55,8 +41,6 @@ public sealed class ExtensionStatePoller : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        try { _cts.Cancel(); } catch { }
-        try { _loopTask.Wait(TimeSpan.FromMilliseconds(250)); } catch { }
-        try { _cts.Dispose(); } catch { }
+        _worker.Dispose();
     }
 }

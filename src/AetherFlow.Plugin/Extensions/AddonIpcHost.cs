@@ -46,8 +46,7 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
     private readonly ICallGateProvider<string, string, bool> _pushStateGate;
     private readonly ICallGateProvider<int, object> _onHostReadyGate;
 
-    private readonly CancellationTokenSource _cts = new();
-    private Task? _maintenanceTask;
+    private BackgroundPeriodicWorker? _maintenanceWorker;
     private HashSet<string> _loadedPluginNames = new(StringComparer.OrdinalIgnoreCase);
     private long _pluginCacheExpiresAt;
     private int _started;
@@ -94,11 +93,17 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
         _unregisterAddonGate.RegisterFunc(Manager.UnregisterAddon);
         _pushStateGate.RegisterFunc(Manager.PushState);
 
-        _maintenanceTask = Task.Run(() => MaintenanceLoopAsync(_cts.Token));
+        var worker = new BackgroundPeriodicWorker(
+            TimeSpan.FromMilliseconds(MaintenanceTickMs),
+            ct => Manager.TickMaintenanceAsync(ct));
+        _maintenanceWorker = worker;
 
         // Broadcast OnHostReady off-thread so slow third-party registration callbacks never block plugin load.
         _ = Task.Run(() =>
         {
+            if (Volatile.Read(ref _disposed) != 0 || worker.Token.IsCancellationRequested)
+                return;
+
             try
             {
                 _onHostReadyGate.SendMessage(Tier3AddonManifest.CurrentApiVersion);
@@ -281,30 +286,12 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
         }
     }
 
-    private async Task MaintenanceLoopAsync(CancellationToken ct)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(MaintenanceTickMs));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-            {
-                await Manager.TickMaintenanceAsync(ct).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown on plugin unload.
-        }
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        try { _cts.Cancel(); } catch { }
-        try { _maintenanceTask?.Wait(TimeSpan.FromMilliseconds(250)); } catch { }
-        try { _cts.Dispose(); } catch { }
+        try { _maintenanceWorker?.Dispose(); } catch { }
 
         try { _apiVersionGate.UnregisterFunc(); } catch { }
         try { _registerAddonGate.UnregisterFunc(); } catch { }
