@@ -480,4 +480,14 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("snap.ActiveVariables", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("HasScopedBreakpoint(", workflowsSrc, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_VariablesTableSeparatesHudAndContractColumnsWithGlobalScale()
+    {
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        Assert.Contains("ImGui.BeginTable(\"###varsTable\", 7,", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("ImGui.TableSetupColumn(\"HUD\", ImGuiTableColumnFlags.WidthFixed, 56f * scale)", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("ImGui.TableSetupColumn(\"Contract\", ImGuiTableColumnFlags.WidthFixed, 138f * scale)", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("ImGuiHelpers.GlobalScale", workflowsSrc, StringComparison.Ordinal);
+    }
 }

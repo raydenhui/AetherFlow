@@ -258,6 +258,33 @@ public sealed class MainThreadIsolationContractTests
         Assert.All(resolverThreads, tid => Assert.NotEqual(uiThreadId, tid));
     }
 
+    [Fact]
+    public void PluginDispose_OrdersGatewayBeforeProducersAndLogLast()
+    {
+        var pluginSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+        var match = Regex.Match(pluginSrc, @"public\s+void\s+Dispose\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(match.Success, "Could not locate Plugin.Dispose()");
+        var body = match.Groups["body"].Value;
+
+        var cancelIdx = body.IndexOf("_shutdownCts.Cancel", StringComparison.Ordinal);
+        var gatewayIdx = body.IndexOf("_gateway.Dispose", StringComparison.Ordinal);
+        var runnerIdx = body.IndexOf("_runner.Dispose", StringComparison.Ordinal);
+        var triggerIdx = body.IndexOf("_triggerEngine.Dispose", StringComparison.Ordinal);
+        var pollerIdx = body.IndexOf("_statePoller.Dispose", StringComparison.Ordinal);
+        var addonIdx = body.IndexOf("_addonIpcHost.Dispose", StringComparison.Ordinal);
+        var bridgeIdx = body.IndexOf("_webBridge.Dispose", StringComparison.Ordinal);
+        var logIdx = body.IndexOf("_log.Dispose", StringComparison.Ordinal);
+
+        Assert.True(cancelIdx >= 0 && cancelIdx < gatewayIdx);
+        Assert.True(gatewayIdx < runnerIdx);
+        Assert.True(gatewayIdx < triggerIdx);
+        Assert.True(gatewayIdx < pollerIdx);
+        Assert.True(gatewayIdx < addonIdx);
+        Assert.True(gatewayIdx < bridgeIdx);
+        Assert.True(bridgeIdx < logIdx);
+        Assert.True(logIdx > body.IndexOf("ECommonsMain.Dispose", StringComparison.Ordinal));
+    }
+
     private sealed class ThreadRecordingWorkflowResolver(
         WorkflowGraph child,
         System.Collections.Concurrent.ConcurrentBag<int> threadIds) : IWorkflowResolver

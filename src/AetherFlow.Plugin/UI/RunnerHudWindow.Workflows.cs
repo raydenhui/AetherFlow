@@ -1983,15 +1983,17 @@ public sealed partial class RunnerHudWindow
                 return;
             }
 
-            if (!ImGui.BeginTable("###varsTable", 6, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            var scale = ImGuiHelpers.GlobalScale;
+            if (!ImGui.BeginTable("###varsTable", 7, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
                 return;
 
-            ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthFixed, 120f);
-            ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 82f);
+            ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthFixed, 112f * scale);
+            ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 78f * scale);
             ImGui.TableSetupColumn("Default", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("HUD Label", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("HUD", ImGuiTableColumnFlags.WidthFixed, 44f);
-            ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 108f);
+            ImGui.TableSetupColumn("HUD", ImGuiTableColumnFlags.WidthFixed, 56f * scale);
+            ImGui.TableSetupColumn("Contract", ImGuiTableColumnFlags.WidthFixed, 138f * scale);
+            ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 108f * scale);
             ImGui.TableHeadersRow();
 
             foreach (var (key, def) in wf.Variables.ToList())
@@ -2058,9 +2060,10 @@ public sealed partial class RunnerHudWindow
                     var (next, _) = WorkflowGraphEditor.UpdateVariable(_editingWorkflow!, key, exposed: exp);
                     SetEditingWorkflow(next);
                 }
-                ImGui.SameLine();
+
+                ImGui.TableNextColumn();
                 var dir = WorkflowContractInfo.NormalizeDirection(def.Direction);
-                ImGui.SetNextItemWidth(68f);
+                ImGui.SetNextItemWidth(76f * scale);
                 if (ImGui.BeginCombo("###vdir", dir))
                 {
                     foreach (var d in new[] { "local", "input", "output", "inout" })

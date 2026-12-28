@@ -184,4 +184,83 @@ public sealed class TurnInSlotSelectorTests
         Assert.Equal("exec.out", res.ExecOutPort);
         Assert.Equal(1, gw.HandOverCalls);
     }
+
+    [Fact]
+    public void PlanSlotSelections_SplitsPartialStacks_ToSatisfyRequiredQuantity()
+    {
+        TurnInOptionCandidate[] options =
+        [
+            new(36116, IsHighQuality: true, Quantity: 2),
+            new(36116, IsHighQuality: true, Quantity: 2)
+        ];
+        Span<int> indices = stackalloc int[8];
+
+        var plan = TurnInSlotSelector.PlanSlotSelections(options, 36116, hqOnly: true, requiredQuantity: 3, indices);
+        Assert.True(plan.CanSatisfy);
+        Assert.Equal(2, plan.PickCount);
+        Assert.Equal(4, plan.TotalQuantity);
+    }
+
+    [Fact]
+    public void PlanSlotSelections_PrefersNqBeforeHq_WhenHqOnlyFalse()
+    {
+        TurnInOptionCandidate[] options =
+        [
+            new(36116, IsHighQuality: true, Quantity: 2),
+            new(36116, IsHighQuality: false, Quantity: 2),
+            new(36116, IsHighQuality: false, Quantity: 1)
+        ];
+        Span<int> indices = stackalloc int[8];
+
+        var plan = TurnInSlotSelector.PlanSlotSelections(options, 36116, hqOnly: false, requiredQuantity: 3, indices);
+        Assert.True(plan.CanSatisfy);
+        Assert.Equal(2, plan.PickCount);
+        Assert.Equal(1, indices[0]);
+        Assert.Equal(2, indices[1]);
+    }
+
+    [Fact]
+    public void PlanSlotSelections_RefusesHqOnly_WhenHqTotalInsufficient()
+    {
+        TurnInOptionCandidate[] options =
+        [
+            new(36116, IsHighQuality: true, Quantity: 2),
+            new(36116, IsHighQuality: false, Quantity: 50)
+        ];
+        Span<int> indices = stackalloc int[8];
+
+        var plan = TurnInSlotSelector.PlanSlotSelections(options, 36116, hqOnly: true, requiredQuantity: 3, indices);
+        Assert.False(plan.CanSatisfy);
+        Assert.Equal(1, plan.PickCount);
+        Assert.Equal(2, plan.TotalQuantity);
+    }
+
+    [Fact]
+    public void SelectAndPlan_NormalizeHqOffsetItemIds()
+    {
+        TurnInOptionCandidate[] options =
+        [
+            new(36116, IsHighQuality: true, Quantity: 3)
+        ];
+        Span<int> indices = stackalloc int[4];
+
+        Assert.Equal(0, TurnInSlotSelector.SelectBestOptionIndex(options, targetItemId: 1_036_116, hqOnly: true, requiredQuantity: 3));
+        var plan = TurnInSlotSelector.PlanSlotSelections(options, targetItemId: 1_036_116, hqOnly: true, requiredQuantity: 3, indices);
+        Assert.True(plan.CanSatisfy);
+        Assert.Equal(1, plan.PickCount);
+    }
+
+    [Fact]
+    public void PlanSlotSelections_EnforcesMaxPicksCap()
+    {
+        TurnInOptionCandidate[] options = Enumerable.Range(0, 10)
+            .Select(_ => new TurnInOptionCandidate(36116, IsHighQuality: true, Quantity: 1))
+            .ToArray();
+        Span<int> indices = stackalloc int[10];
+
+        var plan = TurnInSlotSelector.PlanSlotSelections(options, 36116, hqOnly: true, requiredQuantity: 9, indices, maxPicks: TurnInSlotSelector.DefaultMaxPicksPerSlot);
+        Assert.False(plan.CanSatisfy);
+        Assert.Equal(TurnInSlotSelector.DefaultMaxPicksPerSlot, plan.PickCount);
+        Assert.Equal(TurnInSlotSelector.DefaultMaxPicksPerSlot, plan.TotalQuantity);
+    }
 }
