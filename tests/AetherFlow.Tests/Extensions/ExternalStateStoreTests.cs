@@ -179,7 +179,7 @@ public sealed class ExternalStateStoreTests
             cts.Cancel();
         });
 
-        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
         {
             while (!cts.IsCancellationRequested)
             {
@@ -193,8 +193,10 @@ public sealed class ExternalStateStoreTests
                     foreach (var kv in map)
                         Assert.NotNull(kv.Value);
                 }
+
+                Thread.Yield();
             }
-        })).ToArray();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
         await Task.WhenAll([writer, .. readers]).WaitAsync(TimeSpan.FromSeconds(5));
     }

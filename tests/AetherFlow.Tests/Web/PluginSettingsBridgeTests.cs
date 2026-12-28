@@ -339,7 +339,11 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         // Queue a second pending save while save #1 is still blocked inside _saveAction().
         saver.RequestSave();
 
-        var disposeTask = Task.Run(saver.Dispose);
+        var disposeTask = Task.Factory.StartNew(
+            saver.Dispose,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
         // Dispose must still be waiting while save #1 is blocked.
         var winner = await Task.WhenAny(disposeTask, Task.Delay(80));
         Assert.NotSame(disposeTask, winner);

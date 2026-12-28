@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
@@ -643,19 +644,25 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
             using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
-            using var disarmSettled = new ManualResetEventSlim(false);
+            TaskCompletionSource<bool>? disarmSettled = null;
             engine.StateChanged += snap =>
             {
                 if (!snap.Armed)
-                    disarmSettled.Set();
+                    Volatile.Read(ref disarmSettled)?.TrySetResult(true);
             };
 
             using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
 
             using var stopWriters = new CancellationTokenSource();
-            var writers = Enumerable.Range(0, 4).Select(writerIdx => Task.Run(() =>
+            var startedWriters = 0;
+            var writerUpdates = 0L;
+            var writersReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writers = Enumerable.Range(0, 4).Select(writerIdx => Task.Factory.StartNew(() =>
             {
-                var step = 0;
+                if (Interlocked.Increment(ref startedWriters) == 4)
+                    writersReady.TrySetResult(true);
+
+                var step = writerIdx * 16;
                 while (!stopWriters.IsCancellationRequested)
                 {
                     step++;
@@ -663,20 +670,38 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                         settings.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 38000 + ((step + writerIdx * 100) % 500) });
                     else
                         settings.UpdateSettings(new PluginSettingsUpdate { SnapToGrid = (step & 1) == 0 });
+
+                    Interlocked.Increment(ref writerUpdates);
+
+                    // Yield outside InMemoryPluginSettingsStore._gate so writers do not starve
+                    // CompleteDisarm on an unfair Monitor lock convoy or pin low-vCPU CI cores.
+                    if ((step & 63) == 0)
+                        Thread.Sleep(1);
+                    else
+                        Thread.Yield();
                 }
-            })).ToArray();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
             try
             {
+                await writersReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
                 for (var round = 0; round < 300; round++)
                 {
                     engine.SetArmed(true);
-                    disarmSettled.Reset();
+                    var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Volatile.Write(ref disarmSettled, settled);
                     coordinator.Trigger($"Safety Supervisor: GM chat message detected ({round})", forceDisarmTriggers: true);
 
-                    Assert.True(
-                        disarmSettled.Wait(TimeSpan.FromSeconds(5)),
-                        $"Round {round}: GM-chat CompleteDisarm did not settle (IsArmed={engine.IsArmed}, SnapArmed={engine.GetStatusSnapshot().Armed}, StoreArmed={settings.GetSettings().TriggersArmed}, DisarmReason='{engine.GetStatusSnapshot().DisarmReason}').");
+                    try
+                    {
+                        await settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.Fail(
+                            $"Round {round}: GM-chat CompleteDisarm did not settle (IsArmed={engine.IsArmed}, SnapArmed={engine.GetStatusSnapshot().Armed}, StoreArmed={settings.GetSettings().TriggersArmed}, DisarmReason='{engine.GetStatusSnapshot().DisarmReason}').");
+                    }
 
                     // Let concurrent unrelated writers keep hammering after CompleteDisarm settles.
                     if ((round & 7) == 7)
@@ -694,6 +719,10 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 stopWriters.Cancel();
                 await Task.WhenAll(writers).WaitAsync(TimeSpan.FromSeconds(5));
             }
+
+            Assert.True(
+                Volatile.Read(ref writerUpdates) >= 300,
+                $"Expected sustained concurrent settings updates, observed only {Volatile.Read(ref writerUpdates)}.");
 
             // Final quiescence check + verify legitimate explicit TriggersArmed = true toggle via settings still works.
             await Task.Delay(30);
@@ -946,8 +975,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 {
                     if (update.TriggersArmed == false && Interlocked.Exchange(ref injected, 1) == 0)
                     {
-                        Task.Run(() => innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true }))
-                            .GetAwaiter().GetResult();
+                        RunOnDedicatedThread(() => innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true }));
                     }
                 });
 
@@ -982,7 +1010,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 {
                     if (update.TriggersArmed == true && Interlocked.Exchange(ref injected, 1) == 0)
                     {
-                        Task.Run(() => innerStore.ResetSettings()).GetAwaiter().GetResult();
+                        RunOnDedicatedThread(() => innerStore.ResetSettings());
                     }
                 });
 
@@ -1017,8 +1045,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                         !snap.TriggersArmed &&
                         Interlocked.Exchange(ref injected, 1) == 0)
                     {
-                        Task.Run(() => innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true }))
-                            .GetAwaiter().GetResult();
+                        RunOnDedicatedThread(() => innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true }));
                     }
 
                     return snap;
@@ -1293,8 +1320,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             EmergencyStopCoordinator? coordinatorRef = null;
             var injectNextRound = 0;
-            using var triggerFired = new ManualResetEventSlim(false);
-            using var disarmStateSeen = new ManualResetEventSlim(false);
+            TaskCompletionSource<bool>? triggerFired = null;
+            TaskCompletionSource<bool>? disarmStateSeen = null;
 
             var hookedStore = new HookedPluginSettingsStore(
                 innerStore,
@@ -1303,7 +1330,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                     if (snap.TriggersArmed && Interlocked.CompareExchange(ref injectNextRound, 0, 1) == 1)
                     {
                         coordinatorRef!.Trigger("Superseding emergency stop");
-                        triggerFired.Set();
+                        Volatile.Read(ref triggerFired)?.TrySetResult(true);
                     }
 
                     return snap;
@@ -1317,7 +1344,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
             engine.StateChanged += snap =>
             {
                 if (!snap.Armed)
-                    disarmStateSeen.Set();
+                    Volatile.Read(ref disarmStateSeen)?.TrySetResult(true);
             };
 
             for (var round = 0; round < 200; round++)
@@ -1326,21 +1353,42 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 Assert.True(engine.IsArmed);
                 Assert.True(innerStore.GetSettings().TriggersArmed);
 
-                triggerFired.Reset();
-                disarmStateSeen.Reset();
+                var roundTriggerFired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var roundDisarmStateSeen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref triggerFired, roundTriggerFired);
+                Volatile.Write(ref disarmStateSeen, roundDisarmStateSeen);
                 Volatile.Write(ref injectNextRound, 1);
 
                 var waitForDisarmEvent = (round & 1) == 1;
                 var spin = (round % 11) * 20;
 
                 var t1 = Task.Run(() => engine.SetArmed(false, $"Manual disarm {round}"));
-                var t3 = Task.Run(() =>
+                var t3 = Task.Run(async () =>
                 {
-                    Assert.True(triggerFired.Wait(TimeSpan.FromSeconds(5)), $"Round {round}: triggerFired did not signal.");
+                    try
+                    {
+                        await roundTriggerFired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.Fail($"Round {round}: triggerFired did not signal.");
+                    }
+
                     if (waitForDisarmEvent)
-                        Assert.True(disarmStateSeen.Wait(TimeSpan.FromSeconds(5)), $"Round {round}: CompleteDisarm StateChanged did not signal.");
+                    {
+                        try
+                        {
+                            await roundDisarmStateSeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        }
+                        catch (TimeoutException)
+                        {
+                            Assert.Fail($"Round {round}: CompleteDisarm StateChanged did not signal.");
+                        }
+                    }
                     else if (spin > 0)
+                    {
                         Thread.SpinWait(spin);
+                    }
 
                     innerStore.UpdateSettings(new PluginSettingsUpdate { TriggersArmed = true });
                 });
@@ -1448,8 +1496,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                     {
                         // Simulate a concurrent external settings notification setting _externalSettingsDirty = 1
                         // while _pendingSettingsSyncCount == 1 before the store write fails.
-                        Task.Run(() => innerStore.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39099 }))
-                            .GetAwaiter().GetResult();
+                        RunOnDedicatedThread(() => innerStore.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39099 }));
 
                         Volatile.Write(ref errorThrown, 1);
                         throw new InvalidOperationException("Simulated settings write failure");
@@ -1512,8 +1559,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                         var count = Interlocked.Increment(ref phase2ErrorThrown);
                         if (count == 2)
                         {
-                            Task.Run(() => innerStore2.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39100 }))
-                                .GetAwaiter().GetResult();
+                            RunOnDedicatedThread(() => innerStore2.UpdateSettings(new PluginSettingsUpdate { WebServerPort = 39100 }));
                         }
 
                         throw new InvalidOperationException("Simulated persistent settings write failure");
@@ -1615,6 +1661,31 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
             Assert.Single(events);
             Assert.True(events[0].Workflows.Single(w => w.WorkflowId == "wf-toggle").TriggersEnabled);
         }
+    }
+
+    private static void RunOnDedicatedThread(Action action)
+    {
+        ExceptionDispatchInfo? captured = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                captured = ExceptionDispatchInfo.Capture(ex);
+            }
+        })
+        {
+            IsBackground = true
+        };
+
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(5)))
+            throw new TimeoutException("Dedicated test helper thread did not complete within 5 seconds.");
+
+        captured?.Throw();
     }
 
     private sealed class HookedPluginSettingsStore(

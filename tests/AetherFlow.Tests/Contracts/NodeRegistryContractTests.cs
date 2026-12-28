@@ -147,7 +147,7 @@ public sealed class NodeRegistryContractTests
     public async Task ConcurrentSnapshotReadsAndProviderMutationsAreThreadSafe()
     {
         var registry = new BuiltInNodeRegistry();
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
 
         var writer = Task.Run(() =>
         {
@@ -161,7 +161,7 @@ public sealed class NodeRegistryContractTests
             cts.Cancel();
         });
 
-        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
         {
             while (!cts.IsCancellationRequested)
             {
@@ -170,8 +170,9 @@ public sealed class NodeRegistryContractTests
                 foreach (var d in defs)
                     Assert.False(string.IsNullOrEmpty(d.TypeId));
                 Assert.True(registry.TryGet("core.start", out var _));
+                Thread.Yield();
             }
-        })).ToArray();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
         await Task.WhenAll([writer, .. readers]).WaitAsync(TimeSpan.FromSeconds(5));
     }

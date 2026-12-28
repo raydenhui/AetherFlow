@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
@@ -65,17 +66,37 @@ public sealed class StuckWatchdogTests
         var registry = new BuiltInNodeRegistry();
         using var runner = new WorkflowRunner(registry, gw, stuckWatchdogThreshold: 5);
 
-        using var pausedSignal = new ManualResetEventSlim(false);
+        var firstPause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPause = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watchdogWarnCount = 0;
+        runner.LogAdded += entry =>
+        {
+            if (entry.Level == "WARN" && entry.Message.Contains("Safety Watchdog", StringComparison.Ordinal))
+                Interlocked.Increment(ref watchdogWarnCount);
+        };
         runner.SnapshotChanged += snap =>
         {
-            if (snap.Status == RunStatus.Paused)
-                pausedSignal.Set();
+            if (snap.Status != RunStatus.Paused)
+                return;
+
+            var count = Volatile.Read(ref watchdogWarnCount);
+            if (count >= 1)
+                firstPause.TrySetResult(true);
+            if (count >= 2)
+                secondPause.TrySetResult(true);
         };
 
         var graph = BuildWhileGameLoopGraph(maxIterations: 20, nodeLabel: "Interact Levemete");
         var runTask = runner.StartAsync(graph);
 
-        Assert.True(pausedSignal.Wait(TimeSpan.FromSeconds(5)), "Expected watchdog to pause stagnant game.* loop.");
+        try
+        {
+            await firstPause.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail("Expected watchdog to pause stagnant game.* loop.");
+        }
 
         var snap = runner.LatestSnapshot;
         Assert.Equal(RunStatus.Paused, snap.Status);
@@ -86,10 +107,17 @@ public sealed class StuckWatchdogTests
         Assert.Single(warnLogs);
 
         // Resuming resets the stagnation counter and allows another 5 stagnant repetitions before pausing again
-        pausedSignal.Reset();
         runner.Resume();
 
-        Assert.True(pausedSignal.Wait(TimeSpan.FromSeconds(5)), "Expected watchdog to pause again after next 5 stagnant repetitions.");
+        try
+        {
+            await secondPause.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail("Expected watchdog to pause again after next 5 stagnant repetitions.");
+        }
+
         Assert.Equal(10, gw.InteractCalls);
 
         runner.Stop("Test cleanup");
@@ -235,11 +263,11 @@ public sealed class StuckWatchdogTests
         var registry = new BuiltInNodeRegistry();
         using var runner = new WorkflowRunner(registry, gw, stuckWatchdogThreshold: 5);
 
-        using var pausedSignal = new ManualResetEventSlim(false);
+        var pausedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         runner.SnapshotChanged += snap =>
         {
             if (snap.Status == RunStatus.Paused)
-                pausedSignal.Set();
+                pausedSignal.TrySetResult(true);
         };
 
         var graph = new WorkflowGraph
@@ -270,7 +298,15 @@ public sealed class StuckWatchdogTests
 
         var runTask = runner.StartAsync(graph);
 
-        Assert.True(pausedSignal.Wait(TimeSpan.FromSeconds(5)), "Expected watchdog to pause stagnant error-recovery loop.");
+        try
+        {
+            await pausedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail("Expected watchdog to pause stagnant error-recovery loop.");
+        }
+
         Assert.Equal(RunStatus.Paused, runner.LatestSnapshot.Status);
         Assert.Contains("Retry NPC", runner.LatestSnapshot.StatusReason);
         Assert.Equal(5, gw.InteractCalls);
@@ -305,11 +341,11 @@ public sealed class StuckWatchdogTests
         var registry = new BuiltInNodeRegistry();
         using var runner = new WorkflowRunner(registry, gw);
 
-        var observedLabels = new List<string?>();
+        var observedLabels = new ConcurrentQueue<string?>();
         runner.SnapshotChanged += snap =>
         {
             if (snap.Status == RunStatus.Running)
-                observedLabels.Add(snap.ActiveNodeLabel);
+                observedLabels.Enqueue(snap.ActiveNodeLabel);
         };
 
         var graph = BuildWhileGameLoopGraph(maxIterations: 1, nodeLabel: "Talk to Grigge");
