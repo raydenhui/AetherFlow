@@ -65,6 +65,10 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private bool _wasLoggedIn;
     private bool _needsReseed;
     private int _disposed;
+    private long _rebuildSeq;
+    private long _appliedRebuildSeq;
+    private int _repoRebuildPending;
+    private int _repoRebuildRunning;
 
     private readonly CancellationTokenSource _loopCts = new();
     private readonly Task? _loopTask;
@@ -676,6 +680,10 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
     public void RebuildIndex()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        var gen = Interlocked.Increment(ref _rebuildSeq);
         var workflows = _repository.ListAll();
         var indexed = new List<IndexedWorkflowTriggers>(workflows.Count);
 
@@ -742,6 +750,10 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         long armState;
         lock (_gate)
         {
+            if (Volatile.Read(ref _disposed) != 0 || gen < _appliedRebuildSeq)
+                return;
+
+            _appliedRebuildSeq = gen;
             _index = indexed;
             status = RebuildActiveBindingsAndStatusLocked();
             armState = Volatile.Read(ref _armState);
@@ -751,8 +763,12 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         {
             lock (_stateNotifyGate)
             {
-                if (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _armState) == armState)
+                if (Volatile.Read(ref _disposed) == 0 &&
+                    Volatile.Read(ref _armState) == armState &&
+                    Volatile.Read(ref _appliedRebuildSeq) == gen)
+                {
                     RaiseStateChanged(status);
+                }
             }
         }
     }
@@ -1483,11 +1499,28 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         if (Volatile.Read(ref _disposed) != 0 || ReferenceEquals(_repoSaveSuppressEngine, this))
             return;
 
-        _ = Task.Run(() =>
+        Interlocked.Exchange(ref _repoRebuildPending, 1);
+        if (Interlocked.CompareExchange(ref _repoRebuildRunning, 1, 0) == 0)
+            _ = Task.Run(DrainRepositoryRebuilds);
+    }
+
+    private void DrainRepositoryRebuilds()
+    {
+        while (true)
         {
-            try { RebuildIndex(); }
-            catch { }
-        });
+            while (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _repoRebuildPending, 0) != 0)
+            {
+                try { RebuildIndex(); }
+                catch { }
+            }
+
+            Volatile.Write(ref _repoRebuildRunning, 0);
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _repoRebuildPending) == 0)
+                return;
+
+            if (Interlocked.CompareExchange(ref _repoRebuildRunning, 1, 0) != 0)
+                return;
+        }
     }
 
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)

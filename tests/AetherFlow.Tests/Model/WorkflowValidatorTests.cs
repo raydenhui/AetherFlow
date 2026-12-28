@@ -298,4 +298,119 @@ public sealed class WorkflowValidatorTests
         Assert.Contains(issues, i => i.NodeId == "sm" && i.Code == "INVALID_MENU_ADDON" && i.Severity == ValidationSeverity.Error);
         Assert.DoesNotContain(issues, i => i.NodeId == "sm_ok");
     }
+
+    [Fact]
+    public async Task StructuredJsonParams_WithEscapedQuotesInTemplate_SaveValidateAndRun()
+    {
+        var child = new WorkflowGraph
+        {
+            Id = "wf-esc-child",
+            Name = "Escaped Child",
+            Variables = new() { ["msg"] = new() { Type = "string", Direction = "input", Default = WorkflowValue.FromString("") } },
+            Nodes =
+            [
+                new WorkflowNode { Id = "cs", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "cret",
+                    Type = "core.return",
+                    Config = new() { ["returnFields"] = WorkflowValue.FromString("""{"msg": "{{ \"hi\" }}"}""") }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "ce1", FromNode = "cs", FromPort = "exec.out", ToNode = "cret", ToPort = "exec.in" }]
+        };
+
+        var parent = new WorkflowGraph
+        {
+            Id = "wf-esc-parent",
+            Name = "Escaped Parent",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "tx",
+                    Type = "core.transform",
+                    Config = new()
+                    {
+                        ["mode"] = WorkflowValue.FromString("setFields"),
+                        ["fields"] = WorkflowValue.FromString("""{"msg": "{{ \"hi\" }}"}""")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "call",
+                    Type = "core.subWorkflow",
+                    Config = new()
+                    {
+                        ["workflowId"] = WorkflowValue.FromString("wf-esc-child"),
+                        ["inputBindings"] = WorkflowValue.FromString("""{"msg": "{{ \"hi\" }}"}""")
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "tx", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "tx", FromPort = "exec.out", ToNode = "call", ToPort = "exec.in" }
+            ]
+        };
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"af-val-esc-{Guid.NewGuid():N}");
+        try
+        {
+            var repo = new AetherFlow.Core.Storage.WorkflowRepository(tempDir);
+            // Registry-less validation via Save() must succeed.
+            Assert.DoesNotContain(WorkflowValidator.ValidateForSave(child, registry: null), i => i.Severity == ValidationSeverity.Error);
+            Assert.DoesNotContain(WorkflowValidator.ValidateForSave(parent, registry: null), i => i.Severity == ValidationSeverity.Error);
+            repo.Save(child);
+            repo.Save(parent);
+
+            Assert.DoesNotContain(WorkflowValidator.ValidateForRun(parent, _registry, repo), i => i.Severity == ValidationSeverity.Error);
+
+            using var runner = new AetherFlow.Core.Runtime.WorkflowRunner(_registry, new FakeGameGateway(), workflowResolver: repo);
+            await runner.StartAsync(parent).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(AetherFlow.Core.Runtime.RunStatus.Completed, runner.LatestSnapshot.Status);
+            Assert.Equal("hi", runner.LatestSnapshot.NodePins["tx"].Outputs["msg"].AsString());
+            Assert.Equal("hi", runner.LatestSnapshot.NodePins["call"].Outputs["msg"].AsString());
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TransformFields_ReportsInvalidExpressionAndTemplateWithParamKey_AndSelectMenuMatchesRuntime()
+    {
+        var wf = new WorkflowGraph
+        {
+            Id = "wf-bad-transform-fields",
+            Name = "Bad Transform Fields",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "t1",
+                    Type = "core.transform",
+                    Config = new()
+                    {
+                        ["mode"] = WorkflowValue.FromString("setFields"),
+                        ["fields"] = WorkflowValue.FromString("""{"badExpr": "1 + ", "badTmpl": "{{ 2 + }}"}""")
+                    }
+                }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "t1", ToPort = "exec.in" }]
+        };
+
+        var issues = WorkflowValidator.ValidateForRun(wf, _registry);
+        Assert.Contains(issues, i => i.NodeId == "t1" && i.Code == "INVALID_EXPRESSION" && i.ParamKey == "fields");
+        Assert.Contains(issues, i => i.NodeId == "t1" && i.Code == "INVALID_TEMPLATE" && i.ParamKey == "fields");
+
+        Assert.True(_registry.TryGet("game.selectMenu", out var selectMenu));
+        var localeParam = selectMenu.Definition.Parameters.Single(p => p.Key == "localePatterns");
+        var luminaParam = selectMenu.Definition.Parameters.Single(p => p.Key == "luminaSheetRef");
+        Assert.True(localeParam.AllowExpression);
+        Assert.True(luminaParam.AllowExpression);
+    }
 }

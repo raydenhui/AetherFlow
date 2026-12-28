@@ -156,8 +156,8 @@ public sealed class SelectMenuNodeHandler : INodeHandler
                     new("SelectIconString", "SelectIconString")
                 ]),
             new ParameterDefinition("textPattern", "Text / Regex Match", ParameterFieldType.MenuPicker, WorkflowValue.FromString(string.Empty), true, "Preferred: matches button label text."),
-            new ParameterDefinition("localePatterns", "Locale Patterns (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional per-locale overrides (newline 'lang=pattern' or JSON map, e.g. en=Tradecraft Leves\\nzh-TW=製作理符\\nja=製作稼業)."),
-            new ParameterDefinition("luminaSheetRef", "Lumina Sheet Ref (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional 'Sheet:RowId[:ColumnIndex]' (e.g. Addon:1234 or CustomSheet:100:2) resolved to the active client's localized string."),
+            new ParameterDefinition("localePatterns", "Locale Patterns (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional per-locale overrides (newline 'lang=pattern' or JSON map, e.g. en=Tradecraft Leves\\nzh-TW=製作理符\\nja=製作稼業)."),
+            new ParameterDefinition("luminaSheetRef", "Lumina Sheet Ref (optional)", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional 'Sheet:RowId[:ColumnIndex]' (e.g. Addon:1234 or CustomSheet:100:2) resolved to the active client's localized string."),
             new ParameterDefinition("fallbackIndex", "Fallback Index (-1 disables)", ParameterFieldType.Int, WorkflowValue.FromInt(0)),
             new ParameterDefinition("settleMs", "Post-Click Settle (ms)", ParameterFieldType.Int, WorkflowValue.FromInt(450))
         ],
@@ -833,7 +833,11 @@ public sealed class CloseAddonsNodeHandler : INodeHandler
         Description: "Closes open NPC/UI windows, including nested parent prompts (such as GuildLeve returning to SelectString).",
         AccentColor: "#ec4899",
         ExecInputs: [new PortDefinition("exec.in", "In")],
-        ExecOutputs: [new PortDefinition("exec.out", "Out")],
+        ExecOutputs:
+        [
+            new PortDefinition("exec.out", "Out"),
+            new PortDefinition("exec.error", "OnError")
+        ],
         Parameters:
         [
             new ParameterDefinition("mode", "Close Mode", ParameterFieldType.Select, WorkflowValue.FromString("all"), false, "Close every open NPC/UI window or only specific addon names.",

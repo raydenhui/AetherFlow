@@ -726,4 +726,79 @@ public sealed class BuiltInNodesTests
         Assert.True(guildLeveIdx < selectStringIdx);
         Assert.True(selectStringIdx < talkIdx);
     }
+
+    [Fact]
+    public async Task CloseAddons_ExposesExecErrorAndRoutesCompletionTimeoutToOnError()
+    {
+        var registry = new BuiltInNodeRegistry();
+        Assert.True(registry.TryGet("game.closeAddons", out var handler));
+        Assert.Contains(handler.Definition.ExecOutputs, p => p.Id == "exec.error");
+
+        var gw = new FakeGameGateway
+        {
+            LatestSnapshot = new GameStateSnapshot
+            {
+                IsLoggedIn = true,
+                IsOccupied = true
+            }
+        };
+        var clock = new ManualTimeProvider();
+        using var runner = new WorkflowRunner(registry, gw, time: clock);
+
+        var graph = new WorkflowGraph
+        {
+            Id = "wf-close-err",
+            Name = "Close Addons Error Route",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "ca",
+                    Type = "game.closeAddons",
+                    Config = new()
+                    {
+                        ["mode"] = WorkflowValue.FromString("specific"),
+                        ["addonNames"] = WorkflowValue.FromString("Talk"),
+                        ["settleMs"] = WorkflowValue.FromInt(0)
+                    },
+                    Completion = new NodeCompletionConfig
+                    {
+                        Enabled = true,
+                        Preset = "notOccupied",
+                        PollIntervalMs = 50,
+                        TimeoutMs = 150,
+                        StableForMs = 0,
+                        OnTimeout = "fault"
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "onErr",
+                    Type = "core.log",
+                    Config = new() { ["message"] = WorkflowValue.FromString("recovered {{ vars.lastErrorCode }}") }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "ca", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "ca", FromPort = "exec.error", ToNode = "onErr", ToPort = "exec.in" }
+            ]
+        };
+
+        var runTask = runner.StartAsync(graph);
+        for (var i = 0; i < 20 && !runTask.IsCompleted; i++)
+        {
+            var timerWait = clock.WaitForActiveTimersAsync(3);
+            if (await Task.WhenAny(runTask, timerWait) == runTask)
+                break;
+            await timerWait;
+            clock.AdvanceMilliseconds(50);
+        }
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.Equal("COMPLETION_TIMEOUT", runner.LatestSnapshot.Variables["lastErrorCode"].AsString());
+        Assert.Equal("completed", runner.LatestSnapshot.NodePins["onErr"].Status);
+    }
 }

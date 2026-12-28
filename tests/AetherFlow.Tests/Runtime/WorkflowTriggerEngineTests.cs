@@ -460,6 +460,90 @@ public sealed class WorkflowTriggerEngineTests : IDisposable
         Assert.Null(legacy.Triggers);
     }
 
+    [Fact]
+    public async Task GameStateTrigger_WithTernaryGatewayDispatch_ClampsPollIntervalToOneSecond()
+    {
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-tern"));
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var gw = new CountingFakeGateway
+        {
+            LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, TerritoryType = 962 }
+        };
+        gw.SetItemCount(36116, hq: false, count: 0);
+
+        repo.Save(MakeSimpleWorkflow("wf-tern-dispatch", true,
+        [
+            new WorkflowTrigger
+            {
+                Id = "t_tern",
+                Kind = WorkflowTriggerKind.GameState,
+                Condition = "character.isLoggedIn ? inventory.count(36116) > 0 : false",
+                PollIntervalMs = 50,
+                HoldMs = 0,
+                CooldownMs = 500
+            }
+        ]));
+
+        using var runner = new WorkflowRunner(_registry, gw, workflowResolver: repo, time: clock);
+        using var engine = new WorkflowTriggerEngine(runner, repo, _registry, gw, time: clock, autoStart: false);
+        engine.SetArmed(true);
+
+        await engine.TickOnceAsync();
+        Assert.Equal(1, gw.ItemCountCalls);
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await engine.TickOnceAsync();
+        Assert.Equal(1, gw.ItemCountCalls); // Clamped to >= 1000ms
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await engine.TickOnceAsync();
+        Assert.Equal(2, gw.ItemCountCalls);
+    }
+
+    [Fact]
+    public async Task BurstRepositorySavesAndDeletes_AlwaysConvergeTriggerIndexToLatestState()
+    {
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-burst"));
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var gw = new FakeGameGateway();
+
+        using var runner = new WorkflowRunner(_registry, gw, workflowResolver: repo, time: clock);
+        using var engine = new WorkflowTriggerEngine(runner, repo, _registry, gw, time: clock, autoStart: false);
+        engine.SetArmed(true);
+
+        for (var i = 0; i < 20; i++)
+        {
+            var id = $"wf-burst-{i}";
+            repo.Save(MakeSimpleWorkflow(id, true,
+            [
+                new WorkflowTrigger { Id = $"hk_{i}", Kind = WorkflowTriggerKind.Hotkey, Hotkey = "Ctrl+Alt+F9" }
+            ]));
+            if (i > 0)
+                repo.Delete($"wf-burst-{i - 1}");
+        }
+
+        // Wait for coalesced background rebuilds to converge on the single surviving workflow.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            var snap = engine.GetStatusSnapshot();
+            var hotkeys = engine.GetActiveHotkeys();
+            if (snap.ArmedWorkflowCount == 1 &&
+                hotkeys.Length == 1 &&
+                hotkeys[0].WorkflowId == "wf-burst-19")
+            {
+                break;
+            }
+            await Task.Delay(10);
+        }
+
+        var finalSnap = engine.GetStatusSnapshot();
+        var finalHotkeys = engine.GetActiveHotkeys();
+        Assert.Equal(1, finalSnap.ArmedWorkflowCount);
+        Assert.Single(finalHotkeys);
+        Assert.Equal("wf-burst-19", finalHotkeys[0].WorkflowId);
+    }
+
     private sealed class CountingFakeGateway : IGameGateway
     {
         private readonly FakeGameGateway _inner = new();
