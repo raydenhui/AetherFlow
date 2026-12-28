@@ -354,4 +354,19 @@ public sealed class StuckWatchdogTests
         Assert.Contains("Start", observedLabels);
         Assert.Contains("Talk to Grigge", observedLabels);
     }
+
+    [Fact]
+    public async Task Watchdog_DoesNotTriggerDuringDryRunLoop()
+    {
+        var gw = new FakeGameGateway();
+        var registry = new BuiltInNodeRegistry();
+        using var runner = new WorkflowRunner(registry, gw, stuckWatchdogThreshold: 5);
+
+        var graph = BuildWhileGameLoopGraph(maxIterations: 10);
+        await runner.StartAsync(graph, new RunStartOptions(DryRun: true)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
+        Assert.Equal(0, gw.InteractCalls);
+        Assert.DoesNotContain(runner.RecentLogs, static l => l.Message.Contains("Safety Watchdog", StringComparison.Ordinal));
+    }
 }

@@ -679,6 +679,8 @@ public static class WorkflowValidator
                     continue;
 
                 checkedKeys.Add(param.Key);
+                if (IsStructuredJsonConfigParam(node.Type, param.Key))
+                    continue;
                 if (!WorkflowGraphEditor.IsParameterVisible(param, node, handler.Definition))
                     continue;
                 if (rawVal.Kind != WorkflowValueKind.String || rawVal.StringValue is null)
@@ -701,7 +703,8 @@ public static class WorkflowValidator
                                 ValidationSeverity.Error,
                                 "INVALID_TEMPLATE",
                                 $"Node '{node.Id}' parameter '{param.Key}' has invalid template syntax: {tmplErr}",
-                                NodeId: node.Id));
+                                NodeId: node.Id,
+                                ParamKey: param.Key));
                         }
                         continue;
                     }
@@ -790,7 +793,7 @@ public static class WorkflowValidator
         // Validate {{ }} template syntax on any remaining string config entries.
         foreach (var (key, val) in node.Config)
         {
-            if (checkedKeys.Contains(key)) continue;
+            if (checkedKeys.Contains(key) || IsStructuredJsonConfigParam(node.Type, key)) continue;
             if (val.Kind == WorkflowValueKind.String && val.StringValue is not null &&
                 val.StringValue.Contains("{{", StringComparison.Ordinal))
             {
@@ -840,7 +843,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_BATCH_SIZE",
                     $"Node '{node.Id}' ForEach 'batchSize' must be between 1 and 1000 (got {batchSize}).",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "batchSize"));
             }
             if (TryGetLiteralInt(node.Config, "maxIterations", out var feMaxIter) && (feMaxIter < 1 || feMaxIter > 10_000))
             {
@@ -848,7 +852,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_MAX_ITERATIONS",
                     $"Node '{node.Id}' ForEach 'maxIterations' must be between 1 and 10000 (got {feMaxIter}).",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "maxIterations"));
             }
         }
 
@@ -866,7 +871,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_SWITCH_MODE",
                     $"Node '{node.Id}' has invalid switch mode '{mode}'. Use 'value' or 'rules'.",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
 
             if (TryGetLiteralInt(node.Config, "caseCount", out var caseCount) && (caseCount < 2 || caseCount > 4))
@@ -875,7 +881,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_SWITCH_CASES",
                     $"Node '{node.Id}' Switch 'caseCount' must be between 2 and 4 (got {caseCount}).",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "caseCount"));
             }
         }
 
@@ -891,7 +898,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_TRANSFORM_MODE",
                     $"Node '{node.Id}' has invalid transform mode '{mode}'. Use 'setFields', 'parseJson', 'filterArray', or 'mapArray'.",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
             }
 
             if (mode is "setFields" or "mapArray" &&
@@ -905,11 +913,15 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_TRANSFORM_CONFIG",
                         $"Node '{node.Id}' parameter 'fields' is not a valid JSON object: {parseErr}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "fields"));
                 }
                 else
                 {
-                    fieldsDoc.Dispose();
+                    using (fieldsDoc)
+                    {
+                        ValidateJsonObjectFieldExpressions(node.Id, "fields", "transform field", fieldsDoc.RootElement, issues);
+                    }
                 }
             }
         }
@@ -925,43 +937,14 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_RETURN_CONFIG",
                     $"Node '{node.Id}' parameter 'returnFields' is not a valid JSON object: {retErr}",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "returnFields"));
             }
             else
             {
                 using (retDoc)
                 {
-                    foreach (var prop in retDoc.RootElement.EnumerateObject())
-                    {
-                        if (prop.Value.ValueKind != JsonValueKind.String)
-                            continue;
-
-                        var text = prop.Value.GetString() ?? string.Empty;
-                        if (text.Contains("{{", StringComparison.Ordinal))
-                        {
-                            var tmplErr = ExpressionEvaluator.ValidateTemplate(text);
-                            if (tmplErr is not null)
-                            {
-                                issues.Add(new ValidationIssue(
-                                    ValidationSeverity.Error,
-                                    "INVALID_TEMPLATE",
-                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid template syntax: {tmplErr}",
-                                    NodeId: node.Id));
-                            }
-                        }
-                        else
-                        {
-                            var exprErr = ExpressionEvaluator.ValidateSyntax(text);
-                            if (exprErr is not null)
-                            {
-                                issues.Add(new ValidationIssue(
-                                    ValidationSeverity.Error,
-                                    "INVALID_EXPRESSION",
-                                    $"Node '{node.Id}' return field '{prop.Name}' has invalid expression syntax: {exprErr}",
-                                    NodeId: node.Id));
-                            }
-                        }
-                    }
+                    ValidateJsonObjectFieldExpressions(node.Id, "returnFields", "return field", retDoc.RootElement, issues);
                 }
             }
         }
@@ -1152,6 +1135,53 @@ public static class WorkflowValidator
         }
     }
 
+    private static bool IsStructuredJsonConfigParam(string nodeType, string paramKey)
+        => (string.Equals(nodeType, "core.subWorkflow", StringComparison.Ordinal) && string.Equals(paramKey, "inputBindings", StringComparison.Ordinal))
+        || (string.Equals(nodeType, "core.transform", StringComparison.Ordinal) && string.Equals(paramKey, "fields", StringComparison.Ordinal))
+        || (string.Equals(nodeType, "core.return", StringComparison.Ordinal) && string.Equals(paramKey, "returnFields", StringComparison.Ordinal));
+
+    private static void ValidateJsonObjectFieldExpressions(
+        string nodeId,
+        string paramKey,
+        string fieldLabel,
+        JsonElement rootObject,
+        List<ValidationIssue> issues)
+    {
+        foreach (var prop in rootObject.EnumerateObject())
+        {
+            if (prop.Value.ValueKind != JsonValueKind.String)
+                continue;
+
+            var text = prop.Value.GetString() ?? string.Empty;
+            if (text.Contains("{{", StringComparison.Ordinal))
+            {
+                var tmplErr = ExpressionEvaluator.ValidateTemplate(text);
+                if (tmplErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_TEMPLATE",
+                        $"Node '{nodeId}' {fieldLabel} '{prop.Name}' has invalid template syntax: {tmplErr}",
+                        NodeId: nodeId,
+                        ParamKey: paramKey));
+                }
+            }
+            else
+            {
+                var exprErr = ExpressionEvaluator.ValidateSyntax(text);
+                if (exprErr is not null)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_EXPRESSION",
+                        $"Node '{nodeId}' {fieldLabel} '{prop.Name}' has invalid expression syntax: {exprErr}",
+                        NodeId: nodeId,
+                        ParamKey: paramKey));
+                }
+            }
+        }
+    }
+
     private static void ValidateSubWorkflowNode(
         WorkflowGraph rootGraph,
         WorkflowNode node,
@@ -1169,7 +1199,8 @@ public static class WorkflowValidator
                     ValidationSeverity.Error,
                     "INVALID_INPUT_BINDINGS",
                     $"Sub-workflow node '{node.Id}' has invalid inputBindings: {inErr}",
-                    NodeId: node.Id));
+                    NodeId: node.Id,
+                    ParamKey: "inputBindings"));
             }
             else
             {
@@ -1187,7 +1218,8 @@ public static class WorkflowValidator
                                 ValidationSeverity.Error,
                                 "INVALID_TEMPLATE",
                                 $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid template syntax: {tmplErr}",
-                                NodeId: node.Id));
+                                NodeId: node.Id,
+                                ParamKey: "inputBindings"));
                         }
                     }
                     else
@@ -1199,7 +1231,8 @@ public static class WorkflowValidator
                                 ValidationSeverity.Error,
                                 "INVALID_EXPRESSION",
                                 $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid expression syntax: {exprErr}",
-                                NodeId: node.Id));
+                                NodeId: node.Id,
+                                ParamKey: "inputBindings"));
                         }
                     }
                 }

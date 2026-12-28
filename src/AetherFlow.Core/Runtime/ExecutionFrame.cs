@@ -8,6 +8,12 @@ namespace AetherFlow.Core.Runtime;
 /// </summary>
 public sealed class ExecutionFrame
 {
+    private readonly List<(string NodeId, WorkflowValue Item, long Index)> _itemStack = [];
+    private readonly List<string> _activeLoops = [];
+    private readonly Dictionary<string, HashSet<string>> _loopPostDone;
+    private readonly Dictionary<string, HashSet<string>> _loopBodyReachable;
+    private readonly Dictionary<string, HashSet<string>> _dominators;
+
     public ExecutionFrame(
         WorkflowGraph graph,
         Dictionary<string, WorkflowValue> variables,
@@ -34,6 +40,8 @@ public sealed class ExecutionFrame
         NodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
         LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
         LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        (_loopPostDone, _loopBodyReachable, _dominators) = BuildLoopMetadata(nodesById, edgesBySource, currentNode?.Id);
     }
 
     public WorkflowGraph Graph { get; }
@@ -46,15 +54,302 @@ public sealed class ExecutionFrame
     public Dictionary<(string FromNode, string FromPort), WorkflowEdge> EdgesBySource { get; }
     public WorkflowNode? CurrentNode { get; set; }
     public string? LastEdgeId { get; set; }
+    public string? LastSourceNodeId { get; set; }
+    public string? LastSourcePort { get; set; }
     public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs { get; set; }
     public IReadOnlyDictionary<string, WorkflowValue>? ReturnOutputs { get; set; }
-    public WorkflowValue? CurrentItem { get; set; }
-    public long? CurrentIndex { get; set; }
+    public WorkflowValue? CurrentItem => _itemStack.Count > 0 ? _itemStack[^1].Item : null;
+    public long? CurrentIndex => _itemStack.Count > 0 ? _itemStack[^1].Index : null;
     public int Depth { get; }
     public long StartedTimestamp { get; }
     public string? CallingNodeId { get; }
     public IReadOnlyDictionary<string, string> OutputBindings { get; }
     public WorkflowValue? TriggerValue { get; }
+
+    public static bool IsLoopNodeType(string? typeId)
+        => string.Equals(typeId, "core.for", StringComparison.Ordinal)
+        || string.Equals(typeId, "core.while", StringComparison.Ordinal)
+        || string.Equals(typeId, "core.forEach", StringComparison.Ordinal);
+
+    public void SetCurrentItem(string nodeId, WorkflowValue item, long index)
+    {
+        for (var i = 0; i < _itemStack.Count; i++)
+        {
+            if (string.Equals(_itemStack[i].NodeId, nodeId, StringComparison.Ordinal))
+            {
+                _itemStack[i] = (nodeId, item, index);
+                if (i + 1 < _itemStack.Count)
+                    _itemStack.RemoveRange(i + 1, _itemStack.Count - (i + 1));
+                return;
+            }
+        }
+
+        _itemStack.Add((nodeId, item, index));
+    }
+
+    public void ClearCurrentItem(string nodeId)
+    {
+        for (var i = 0; i < _itemStack.Count; i++)
+        {
+            if (string.Equals(_itemStack[i].NodeId, nodeId, StringComparison.Ordinal))
+            {
+                _itemStack.RemoveRange(i, _itemStack.Count - i);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cleans up abandoned or exited loop state before executing <paramref name="nodeId"/>.
+    /// Back-edges inside an active loop body preserve its counter and snapshot; re-entry from
+    /// outside the body or arrival in a loop's post-done continuation resets it cleanly.
+    /// </summary>
+    public void PrepareNodeEntry(string nodeId, string? fromNodeId, string? fromPort)
+    {
+        if (_activeLoops.Count > 0)
+        {
+            for (var i = 0; i < _activeLoops.Count; i++)
+            {
+                var activeLoopId = _activeLoops[i];
+                if (_loopPostDone.TryGetValue(activeLoopId, out var postDone) && postDone.Contains(nodeId))
+                {
+                    PopAndResetActiveLoopsFrom(i);
+                    break;
+                }
+            }
+        }
+
+        if (!NodesById.TryGetValue(nodeId, out var node) || !IsLoopNodeType(node.Type))
+            return;
+
+        var activeIdx = FindActiveLoopIndex(nodeId);
+        if (activeIdx >= 0)
+        {
+            PopAndResetActiveLoopsFrom(activeIdx + 1);
+            if (!IsBackEdge(nodeId, fromNodeId, fromPort))
+                PopAndResetActiveLoopsFrom(activeIdx);
+            return;
+        }
+
+        if ((LoopCounters.ContainsKey(nodeId) || LoopState.ContainsKey(nodeId)) &&
+            !IsBackEdge(nodeId, fromNodeId, fromPort))
+        {
+            ResetLoopNode(nodeId);
+        }
+    }
+
+    public void RecordLoopOutcome(string loopNodeId, string? outPort, bool faulted)
+    {
+        var activeIdx = FindActiveLoopIndex(loopNodeId);
+        if (!faulted && string.Equals(outPort, "exec.body", StringComparison.Ordinal))
+        {
+            if (activeIdx >= 0)
+                PopAndResetActiveLoopsFrom(activeIdx + 1);
+            else
+                _activeLoops.Add(loopNodeId);
+            return;
+        }
+
+        if (activeIdx >= 0)
+            PopAndResetActiveLoopsFrom(activeIdx);
+        else
+            ResetLoopNode(loopNodeId);
+    }
+
+    private int FindActiveLoopIndex(string nodeId)
+    {
+        for (var i = 0; i < _activeLoops.Count; i++)
+        {
+            if (string.Equals(_activeLoops[i], nodeId, StringComparison.Ordinal))
+                return i;
+        }
+        return -1;
+    }
+
+    private void PopAndResetActiveLoopsFrom(int startIndex)
+    {
+        for (var i = _activeLoops.Count - 1; i >= startIndex; i--)
+        {
+            var loopId = _activeLoops[i];
+            _activeLoops.RemoveAt(i);
+            ResetLoopNode(loopId);
+        }
+    }
+
+    private void ResetLoopNode(string loopId)
+    {
+        LoopCounters.Remove(loopId);
+        LoopState.Remove(loopId);
+        ClearCurrentItem(loopId);
+    }
+
+    private bool IsBackEdge(string loopNodeId, string? fromNodeId, string? fromPort)
+    {
+        if (string.IsNullOrEmpty(fromNodeId))
+            return false;
+
+        if (string.Equals(fromNodeId, loopNodeId, StringComparison.Ordinal) &&
+            string.Equals(fromPort, "exec.body", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!_dominators.TryGetValue(fromNodeId, out var doms) || !doms.Contains(loopNodeId))
+            return false;
+
+        if (!_loopBodyReachable.TryGetValue(loopNodeId, out var bodyReach) || !bodyReach.Contains(fromNodeId))
+            return false;
+
+        if (_loopPostDone.TryGetValue(loopNodeId, out var postDone) && postDone.Contains(fromNodeId))
+            return false;
+
+        return true;
+    }
+
+    private static (
+        Dictionary<string, HashSet<string>> PostDone,
+        Dictionary<string, HashSet<string>> BodyReachable,
+        Dictionary<string, HashSet<string>> Dominators) BuildLoopMetadata(
+        Dictionary<string, WorkflowNode> nodesById,
+        Dictionary<(string FromNode, string FromPort), WorkflowEdge> edgesBySource,
+        string? entryNodeId)
+    {
+        var postDone = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var bodyReachable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var dominators = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        var loopIds = nodesById.Values
+            .Where(static n => IsLoopNodeType(n.Type))
+            .Select(static n => n.Id)
+            .ToList();
+        if (loopIds.Count == 0)
+            return (postDone, bodyReachable, dominators);
+
+        var allOutgoing = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var edge in edgesBySource.Values)
+        {
+            if (!nodesById.ContainsKey(edge.ToNode))
+                continue;
+
+            if (!allOutgoing.TryGetValue(edge.FromNode, out var list))
+            {
+                list = [];
+                allOutgoing[edge.FromNode] = list;
+            }
+            list.Add(edge.ToNode);
+        }
+
+        // Compute dominators from the frame entry node.
+        if (!string.IsNullOrEmpty(entryNodeId) && nodesById.ContainsKey(entryNodeId))
+        {
+            var reachable = new HashSet<string>(StringComparer.Ordinal) { entryNodeId };
+            var bfs = new Queue<string>();
+            bfs.Enqueue(entryNodeId);
+            while (bfs.Count > 0)
+            {
+                var cur = bfs.Dequeue();
+                if (!allOutgoing.TryGetValue(cur, out var outs))
+                    continue;
+                foreach (var next in outs)
+                {
+                    if (reachable.Add(next))
+                        bfs.Enqueue(next);
+                }
+            }
+
+            var preds = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var r in reachable)
+                preds[r] = [];
+            foreach (var r in reachable)
+            {
+                if (!allOutgoing.TryGetValue(r, out var outs))
+                    continue;
+                foreach (var next in outs)
+                {
+                    if (reachable.Contains(next))
+                        preds[next].Add(r);
+                }
+            }
+
+            foreach (var r in reachable)
+            {
+                dominators[r] = string.Equals(r, entryNodeId, StringComparison.Ordinal)
+                    ? new HashSet<string>(StringComparer.Ordinal) { r }
+                    : new HashSet<string>(reachable, StringComparer.Ordinal);
+            }
+
+            var changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (var r in reachable)
+                {
+                    if (string.Equals(r, entryNodeId, StringComparison.Ordinal))
+                        continue;
+
+                    var rPreds = preds[r];
+                    if (rPreds.Count == 0)
+                        continue;
+
+                    var updated = new HashSet<string>(dominators[rPreds[0]], StringComparer.Ordinal);
+                    for (var i = 1; i < rPreds.Count; i++)
+                        updated.IntersectWith(dominators[rPreds[i]]);
+                    updated.Add(r);
+
+                    if (!updated.SetEquals(dominators[r]))
+                    {
+                        dominators[r] = updated;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        foreach (var loopId in loopIds)
+        {
+            if (edgesBySource.TryGetValue((loopId, "exec.done"), out var doneEdge) && nodesById.ContainsKey(doneEdge.ToNode))
+                postDone[loopId] = CollectReachableStoppingAt(doneEdge.ToNode, loopId, allOutgoing);
+            else
+                postDone[loopId] = new HashSet<string>(StringComparer.Ordinal);
+
+            if (edgesBySource.TryGetValue((loopId, "exec.body"), out var bodyEdge) && nodesById.ContainsKey(bodyEdge.ToNode))
+                bodyReachable[loopId] = CollectReachableStoppingAt(bodyEdge.ToNode, loopId, allOutgoing);
+            else
+                bodyReachable[loopId] = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        return (postDone, bodyReachable, dominators);
+    }
+
+    private static HashSet<string> CollectReachableStoppingAt(
+        string startNodeId,
+        string stopNodeId,
+        Dictionary<string, List<string>> outgoing)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        if (string.Equals(startNodeId, stopNodeId, StringComparison.Ordinal))
+            return visited;
+
+        var queue = new Queue<string>();
+        visited.Add(startNodeId);
+        queue.Enqueue(startNodeId);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!outgoing.TryGetValue(cur, out var nexts))
+                continue;
+
+            foreach (var next in nexts)
+            {
+                if (string.Equals(next, stopNodeId, StringComparison.Ordinal))
+                    continue;
+                if (visited.Add(next))
+                    queue.Enqueue(next);
+            }
+        }
+
+        return visited;
+    }
 
     public ExecutionFrameSnapshot ToSnapshot()
         => new(

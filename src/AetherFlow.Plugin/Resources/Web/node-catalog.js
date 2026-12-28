@@ -332,7 +332,8 @@ export const NODE_GUIDE_META = {
     tip: 'Default mode="all" closes GuildLeve and catches the parent SelectString too.',
     portNotes: {
       'exec.in': 'Closes open windows and waits for nested menus to stay closed.',
-      'exec.out': 'Always continues with closedCount and passes.'
+      'exec.out': 'Always continues with closedCount and passes.',
+      'exec.error': 'Fires if expression evaluation or completion condition times out.'
     },
     outputs: [
       { key: 'closedCount', type: 'int', desc: 'Total open windows closed across all passes.' },

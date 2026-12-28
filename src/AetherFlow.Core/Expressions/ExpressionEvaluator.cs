@@ -418,6 +418,9 @@ public sealed class ExpressionEvaluator
             || invoke.Args.Any(AstContainsGatewayDispatch),
         UnaryExpr unary => AstContainsGatewayDispatch(unary.Operand),
         BinaryExpr binary => AstContainsGatewayDispatch(binary.Left) || AstContainsGatewayDispatch(binary.Right),
+        TernaryExpr ternary => AstContainsGatewayDispatch(ternary.Condition)
+            || AstContainsGatewayDispatch(ternary.WhenTrue)
+            || AstContainsGatewayDispatch(ternary.WhenFalse),
         MemberExpr member => AstContainsGatewayDispatch(member.Target),
         IndexExpr idx => AstContainsGatewayDispatch(idx.Target) || AstContainsGatewayDispatch(idx.Index),
         _ => false

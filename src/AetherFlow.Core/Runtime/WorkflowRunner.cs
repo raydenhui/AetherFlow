@@ -28,6 +28,9 @@ public sealed class WorkflowRunner : IDisposable
     private int _maxLogsPerRun;
 
     private readonly object _gate = new();
+    private readonly object _snapshotNotifyGate = new();
+    private long _snapshotSeq;
+    private long _lastNotifiedSnapshotSeq;
     private readonly HashSet<string> _breakpoints = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<RunLogEntry> _logs = new();
     private readonly ConcurrentQueue<RunSummary> _recentRuns = new();
@@ -349,6 +352,7 @@ public sealed class WorkflowRunner : IDisposable
     public void SetBreakpoints(IEnumerable<string> nodeIds)
     {
         RunSnapshot next;
+        long seq;
         lock (_gate)
         {
             _breakpoints.Clear();
@@ -359,10 +363,11 @@ public sealed class WorkflowRunner : IDisposable
             }
 
             next = _latestSnapshot with { Breakpoints = GetBreakpointsSnapshotLocked() };
+            seq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, next);
         }
 
-        NotifySnapshotChanged(next);
+        NotifySnapshotChanged(next, seq);
     }
 
     public Task StartAsync(
@@ -425,6 +430,7 @@ public sealed class WorkflowRunner : IDisposable
 
         Task runTask;
         RunSnapshot initialSnapshot;
+        long initialSeq;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -483,6 +489,7 @@ public sealed class WorkflowRunner : IDisposable
                 ElapsedMs: 0,
                 ActiveNodeLabel: FormatNodeLabel(startNode),
                 IsDryRun: options.DryRun);
+            initialSeq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, initialSnapshot);
 
             // Do not pass cts.Token to Task.Run so ExecuteGraphLoopAsync always executes its
@@ -503,7 +510,7 @@ public sealed class WorkflowRunner : IDisposable
             _runTask = runTask;
         }
 
-        NotifySnapshotChanged(initialSnapshot);
+        NotifySnapshotChanged(initialSnapshot, initialSeq);
         return runTask;
     }
 
@@ -527,6 +534,7 @@ public sealed class WorkflowRunner : IDisposable
     public void Pause(string reason = "Paused by user", string logLevel = "INFO")
     {
         RunSnapshot? next = null;
+        long seq = 0;
         string? activeNodeId = null;
         string? runId = null;
 
@@ -541,6 +549,7 @@ public sealed class WorkflowRunner : IDisposable
             _stepArmOnAdvance = false;
 
             next = _latestSnapshot with { Status = RunStatus.Paused, StatusReason = reason };
+            seq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, next);
             activeNodeId = next.ActiveNodeId;
             runId = _activeRunId;
@@ -549,7 +558,7 @@ public sealed class WorkflowRunner : IDisposable
         if (next is not null)
         {
             AppendLog(logLevel, activeNodeId, reason, runId);
-            NotifySnapshotChanged(next);
+            NotifySnapshotChanged(next, seq);
         }
     }
 
@@ -557,6 +566,7 @@ public sealed class WorkflowRunner : IDisposable
     {
         TaskCompletionSource<bool>? toRelease;
         RunSnapshot? next = null;
+        long seq = 0;
 
         lock (_gate)
         {
@@ -569,12 +579,13 @@ public sealed class WorkflowRunner : IDisposable
             if (toRelease is not null && _latestSnapshot.Status == RunStatus.Paused)
             {
                 next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = null };
+                seq = ++_snapshotSeq;
                 Volatile.Write(ref _latestSnapshot, next);
             }
         }
 
         if (next is not null)
-            NotifySnapshotChanged(next);
+            NotifySnapshotChanged(next, seq);
 
         toRelease?.TrySetResult(true);
     }
@@ -600,6 +611,7 @@ public sealed class WorkflowRunner : IDisposable
     {
         TaskCompletionSource<bool>? toRelease;
         RunSnapshot? next = null;
+        long seq = 0;
 
         lock (_gate)
         {
@@ -616,12 +628,13 @@ public sealed class WorkflowRunner : IDisposable
             if (toRelease is not null && _latestSnapshot.Status == RunStatus.Paused)
             {
                 next = _latestSnapshot with { Status = RunStatus.Running, StatusReason = statusReason };
+                seq = ++_snapshotSeq;
                 Volatile.Write(ref _latestSnapshot, next);
             }
         }
 
         if (next is not null)
-            NotifySnapshotChanged(next);
+            NotifySnapshotChanged(next, seq);
 
         toRelease?.TrySetResult(true);
     }
@@ -792,6 +805,7 @@ public sealed class WorkflowRunner : IDisposable
                 // Honor breakpoint or pause/step gate before executing this node.
                 await WaitIfPausedOrBreakpointAsync(runId, rootGraph, frame, currentNode.Id, lastEdgeId, steps, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun, ct).ConfigureAwait(false);
 
+                frame.PrepareNodeEntry(currentNode.Id, frame.LastSourceNodeId, frame.LastSourcePort);
                 executedNodes.Add($"{frame.Graph.Id}:{currentNode.Id}");
 
                 // Bypass muted/disabled nodes without running their handler or post-action completion waits.
@@ -859,7 +873,7 @@ public sealed class WorkflowRunner : IDisposable
                 PublishRunningSnapshot(runId, rootGraph, RunStatus.Running, currentNode.Id, lastEdgeId, steps, null, rootFrame.Variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun);
 
                 var nodeStartUtc = _time.GetUtcNow();
-                var isGameActionNode = currentNode.Type.StartsWith("game.", StringComparison.OrdinalIgnoreCase);
+                var isGameActionNode = !isDryRun && currentNode.Type.StartsWith("game.", StringComparison.OrdinalIgnoreCase);
                 var preGameSig = isGameActionNode ? new WatchdogStateSignature(_game.LatestSnapshot) : default;
                 var nodeStartTs = _time.GetTimestamp();
                 var result = await ExecuteWithResilienceAsync(
@@ -877,12 +891,10 @@ public sealed class WorkflowRunner : IDisposable
                         frame.LastNodeOutputs,
                         frame.CurrentItem,
                         frame.CurrentIndex,
-                        (item, idx) =>
-                        {
-                            frame.CurrentItem = item;
-                            frame.CurrentIndex = idx;
-                        },
-                        frame.TriggerValue),
+                        setCurrentItem: null,
+                        frame.TriggerValue,
+                        setScopedCurrentItem: frame.SetCurrentItem,
+                        clearScopedCurrentItem: frame.ClearCurrentItem),
                     currentNode.Resilience,
                     LogForRun,
                     ct,
@@ -925,6 +937,9 @@ public sealed class WorkflowRunner : IDisposable
                 var outputs = result.Outputs ?? new Dictionary<string, WorkflowValue>();
                 frame.NodeOutputs[currentNode.Id] = outputs;
                 frame.LastNodeOutputs = outputs;
+
+                if (ExecutionFrame.IsLoopNodeType(currentNode.Type))
+                    frame.RecordLoopOutcome(currentNode.Id, result.ExecOutPort, result.Kind == NodeOutcomeKind.Fault);
 
                 // Handle sub-workflow frame push
                 if (result.Kind == NodeOutcomeKind.Next && result.SubWorkflowCall is { } subCall)
@@ -1113,12 +1128,16 @@ public sealed class WorkflowRunner : IDisposable
             frame.NodesById.TryGetValue(nextEdge.ToNode, out var nextNode))
         {
             frame.LastEdgeId = nextEdge.Id;
+            frame.LastSourceNodeId = nextEdge.FromNode;
+            frame.LastSourcePort = nextEdge.FromPort;
             if (frame.Depth == 0)
                 lastEdgeId = nextEdge.Id;
             frame.CurrentNode = nextNode;
             return true;
         }
 
+        frame.LastSourceNodeId = null;
+        frame.LastSourcePort = null;
         frame.CurrentNode = null;
         return false;
     }
@@ -1202,6 +1221,8 @@ public sealed class WorkflowRunner : IDisposable
         catchingFrame.Variables["lastErrorCode"] = WorkflowValue.FromString(errorCode);
         catchingFrame.Variables["lastErrorMessage"] = WorkflowValue.FromString(errorMessage);
         catchingFrame.LastEdgeId = catchEdge!.Id;
+        catchingFrame.LastSourceNodeId = catchEdge.FromNode;
+        catchingFrame.LastSourcePort = catchEdge.FromPort;
         if (catchingFrame.Depth == 0)
             lastEdgeId = catchEdge.Id;
         catchingFrame.CurrentNode = catchNext!;
@@ -1479,7 +1500,8 @@ public sealed class WorkflowRunner : IDisposable
         CancellationToken ct)
     {
         Task<bool>? waitTask = null;
-        string? pauseReason = null;
+        RunSnapshot? pausedSnapshot = null;
+        long pausedSeq = 0;
 
         lock (_gate)
         {
@@ -1512,15 +1534,30 @@ public sealed class WorkflowRunner : IDisposable
             if (_pauseTcs is not null)
             {
                 waitTask = _pauseTcs.Task;
-                pauseReason = _pauseReason;
+                pausedSnapshot = CreateRunningSnapshotLocked(
+                    runId,
+                    rootGraph,
+                    RunStatus.Paused,
+                    nodeId,
+                    lastEdgeId,
+                    steps,
+                    _pauseReason ?? "Paused",
+                    variables,
+                    nodePins,
+                    callStack,
+                    startedAtUtc,
+                    runStartTs,
+                    isDryRun);
+                pausedSeq = ++_snapshotSeq;
+                Volatile.Write(ref _latestSnapshot, pausedSnapshot);
             }
         }
 
+        if (pausedSnapshot is not null)
+            NotifySnapshotChanged(pausedSnapshot, pausedSeq);
+
         if (waitTask is not null)
-        {
-            PublishRunningSnapshot(runId, rootGraph, RunStatus.Paused, nodeId, lastEdgeId, steps, pauseReason ?? "Paused", variables, nodePins, callStack, startedAtUtc, runStartTs, isDryRun);
             await waitTask.WaitAsync(ct).ConfigureAwait(false);
-        }
     }
 
     private bool MatchesBreakpointLocked(ExecutionFrame frame, string nodeId)
@@ -1551,6 +1588,46 @@ public sealed class WorkflowRunner : IDisposable
         }
     }
 
+    private RunSnapshot CreateRunningSnapshotLocked(
+        string runId,
+        WorkflowGraph rootGraph,
+        RunStatus status,
+        string? activeNodeId,
+        string? lastEdgeId,
+        int steps,
+        string? reason,
+        Dictionary<string, WorkflowValue> variables,
+        Dictionary<string, NodePinSnapshot> nodePins,
+        Stack<ExecutionFrame> callStack,
+        DateTimeOffset startedAtUtc,
+        long runStartTs,
+        bool isDryRun)
+    {
+        var elapsedMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
+        var stackSnapshot = BuildCallStackSnapshot(callStack);
+        var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
+        _currentDepth = callStack.Count > 0 ? callStack.Peek().Depth : 0;
+
+        return new RunSnapshot(
+            RunId: runId,
+            WorkflowId: rootGraph.Id,
+            WorkflowName: rootGraph.Name,
+            Status: status,
+            ActiveNodeId: activeNodeId,
+            LastEdgeId: lastEdgeId,
+            StepsExecuted: steps,
+            StatusReason: reason,
+            Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
+            NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
+            Breakpoints: GetBreakpointsSnapshotLocked(),
+            CallStack: stackSnapshot,
+            StartedAtUtc: startedAtUtc,
+            FinishedAtUtc: null,
+            ElapsedMs: elapsedMs,
+            ActiveNodeLabel: activeNodeLabel,
+            IsDryRun: isDryRun);
+    }
+
     private void PublishRunningSnapshot(
         string runId,
         WorkflowGraph rootGraph,
@@ -1566,37 +1643,36 @@ public sealed class WorkflowRunner : IDisposable
         long runStartTs,
         bool isDryRun = false)
     {
-        var elapsedMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
-        var stackSnapshot = BuildCallStackSnapshot(callStack);
-        var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         RunSnapshot snapshot;
+        long seq;
 
         lock (_gate)
         {
-            _currentDepth = callStack.Count > 0 ? callStack.Peek().Depth : 0;
-            snapshot = new RunSnapshot(
-                RunId: runId,
-                WorkflowId: rootGraph.Id,
-                WorkflowName: rootGraph.Name,
-                Status: status,
-                ActiveNodeId: activeNodeId,
-                LastEdgeId: lastEdgeId,
-                StepsExecuted: steps,
-                StatusReason: reason,
-                Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
-                NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
-                Breakpoints: GetBreakpointsSnapshotLocked(),
-                CallStack: stackSnapshot,
-                StartedAtUtc: startedAtUtc,
-                FinishedAtUtc: null,
-                ElapsedMs: elapsedMs,
-                ActiveNodeLabel: activeNodeLabel,
-                IsDryRun: isDryRun);
+            if (status == RunStatus.Running && _pauseTcs is not null)
+            {
+                status = RunStatus.Paused;
+                reason = _pauseReason ?? reason;
+            }
 
+            snapshot = CreateRunningSnapshotLocked(
+                runId,
+                rootGraph,
+                status,
+                activeNodeId,
+                lastEdgeId,
+                steps,
+                reason,
+                variables,
+                nodePins,
+                callStack,
+                startedAtUtc,
+                runStartTs,
+                isDryRun);
+            seq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, snapshot);
         }
 
-        NotifySnapshotChanged(snapshot);
+        NotifySnapshotChanged(snapshot, seq);
     }
 
     private void PublishTerminalSnapshot(
@@ -1628,6 +1704,7 @@ public sealed class WorkflowRunner : IDisposable
         var pinsSnapshot = new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
         var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         RunSnapshot snapshot;
+        long seq;
 
         lock (_gate)
         {
@@ -1650,6 +1727,7 @@ public sealed class WorkflowRunner : IDisposable
                 ActiveNodeLabel: activeNodeLabel,
                 IsDryRun: isDryRun);
 
+            seq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, snapshot);
         }
 
@@ -1698,7 +1776,7 @@ public sealed class WorkflowRunner : IDisposable
         }
 
         NotifyRunCompleted(detail);
-        NotifySnapshotChanged(snapshot);
+        NotifySnapshotChanged(snapshot, seq);
     }
 
     private void NotifyRunCompleted(RunHistoryDetail detail)
@@ -1803,20 +1881,28 @@ public sealed class WorkflowRunner : IDisposable
     private IReadOnlyList<string> GetBreakpointsSnapshotLocked()
         => _breakpoints.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
 
-    private void NotifySnapshotChanged(RunSnapshot snapshot)
+    private void NotifySnapshotChanged(RunSnapshot snapshot, long seq)
     {
-        var handlers = SnapshotChanged;
-        if (handlers is null) return;
-
-        foreach (var d in handlers.GetInvocationList())
+        lock (_snapshotNotifyGate)
         {
-            try
+            if (seq < _lastNotifiedSnapshotSeq)
+                return;
+
+            _lastNotifiedSnapshotSeq = seq;
+
+            var handlers = SnapshotChanged;
+            if (handlers is null) return;
+
+            foreach (var d in handlers.GetInvocationList())
             {
-                ((Action<RunSnapshot>)d)(snapshot);
-            }
-            catch
-            {
-                // Isolate subscriber exceptions so UI/bridge bugs never crash the runner loop.
+                try
+                {
+                    ((Action<RunSnapshot>)d)(snapshot);
+                }
+                catch
+                {
+                    // Isolate subscriber exceptions so UI/bridge bugs never crash the runner loop.
+                }
             }
         }
     }

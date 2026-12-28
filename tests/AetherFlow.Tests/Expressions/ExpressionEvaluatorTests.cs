@@ -307,4 +307,14 @@ public sealed class ExpressionEvaluatorTests
 
         Assert.InRange(eval.CacheCount, 1, ExpressionEvaluator.MaxCacheEntries);
     }
+
+    [Theory]
+    [InlineData("inventory.count(36116) > 0 ? true : false", true)]
+    [InlineData("character.isLoggedIn ? inventory.count(36116) > 0 : false", true)]
+    [InlineData("character.isLoggedIn ? false : itemCount(36116) > 0", true)]
+    [InlineData("character.isLoggedIn ? world.territoryId == 962 : false", false)]
+    public void UsesGatewayDispatch_InspectsAllTernaryBranches(string expr, bool expected)
+    {
+        Assert.Equal(expected, ExpressionEvaluator.UsesGatewayDispatch(expr));
+    }
 }

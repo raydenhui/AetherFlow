@@ -13,6 +13,8 @@ public sealed class NodeExecutionContext
     private readonly Action<string, string?, string> _log;
     private readonly IReadOnlyDictionary<string, WorkflowValue>? _lastNodeOutputs;
     private readonly Action<WorkflowValue?, long?>? _setCurrentItem;
+    private readonly Action<string, WorkflowValue, long>? _setScopedCurrentItem;
+    private readonly Action<string>? _clearScopedCurrentItem;
     private WorkflowValue? _currentItem;
     private long? _currentIndex;
     private readonly WorkflowValue? _triggerValue;
@@ -31,7 +33,9 @@ public sealed class NodeExecutionContext
         WorkflowValue? currentItem = null,
         long? currentIndex = null,
         Action<WorkflowValue?, long?>? setCurrentItem = null,
-        WorkflowValue? triggerValue = null)
+        WorkflowValue? triggerValue = null,
+        Action<string, WorkflowValue, long>? setScopedCurrentItem = null,
+        Action<string>? clearScopedCurrentItem = null)
     {
         Node = node;
         Game = game;
@@ -47,6 +51,8 @@ public sealed class NodeExecutionContext
         _currentIndex = currentIndex;
         _setCurrentItem = setCurrentItem;
         _triggerValue = triggerValue;
+        _setScopedCurrentItem = setScopedCurrentItem;
+        _clearScopedCurrentItem = clearScopedCurrentItem;
     }
 
     public WorkflowNode Node { get; }
@@ -118,14 +124,20 @@ public sealed class NodeExecutionContext
     {
         _currentItem = item;
         _currentIndex = index;
-        _setCurrentItem?.Invoke(item, index);
+        if (_setScopedCurrentItem is not null)
+            _setScopedCurrentItem(Node.Id, item, index);
+        else
+            _setCurrentItem?.Invoke(item, index);
     }
 
     public void ClearCurrentItem()
     {
         _currentItem = null;
         _currentIndex = null;
-        _setCurrentItem?.Invoke(null, null);
+        if (_clearScopedCurrentItem is not null)
+            _clearScopedCurrentItem(Node.Id);
+        else
+            _setCurrentItem?.Invoke(null, null);
     }
 
     public void Log(string level, string message) => _log(level, Node.Id, message);
