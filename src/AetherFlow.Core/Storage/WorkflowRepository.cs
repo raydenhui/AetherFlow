@@ -122,7 +122,11 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
-        var stamped = workflow with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
+        var stamped = workflow with
+        {
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(workflow)
+        };
         var path = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
@@ -148,7 +152,11 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (errors.Count > 0)
             throw new InvalidOperationException("Cannot create invalid workflow: " + string.Join("; ", errors));
 
-        var stamped = workflow with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
+        var stamped = workflow with
+        {
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(workflow)
+        };
         var path = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
@@ -179,7 +187,11 @@ public sealed class WorkflowRepository : IWorkflowResolver
             throw new InvalidOperationException("Cannot save invalid workflow: " + string.Join("; ", errors));
 
         var oldPath = GetSafePath(oldId);
-        var stamped = updated with { UpdatedAtUtc = _timeProvider.GetUtcNow() };
+        var stamped = updated with
+        {
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(updated)
+        };
         var newPath = GetSafePath(stamped.Id);
         var json = WorkflowJson.Serialize(stamped);
 
@@ -240,8 +252,9 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (!result.Success || result.Workflow is null)
             throw new InvalidOperationException(result.Error ?? "Failed to import workflow JSON.");
 
-        Save(result.Workflow);
-        return Get(result.Workflow.Id) ?? result.Workflow;
+        var disarmed = result.Workflow with { TriggersEnabled = false };
+        Save(disarmed);
+        return Get(disarmed.Id) ?? disarmed;
     }
 
     public WorkflowGraph ImportInput(string input, string? targetId = null, bool overwrite = false)
@@ -249,7 +262,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         if (!WorkflowShareCodec.TryDecodeInput(input, out var decoded, out _, out var decodeError) || decoded is null)
             throw new InvalidOperationException(decodeError ?? "Failed to decode workflow input.");
 
-        var normalized = decoded;
+        var normalized = decoded with { TriggersEnabled = false };
         if (!string.IsNullOrWhiteSpace(targetId))
         {
             var trimmedTarget = targetId.Trim();
@@ -296,16 +309,19 @@ public sealed class WorkflowRepository : IWorkflowResolver
         return CreateNew(created);
     }
 
-    public string ExportJson(string id)
+    public string ExportJson(string id, bool sanitize = false)
     {
         var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
-        return WorkflowJson.Serialize(wf);
+        var exportWf = sanitize
+            ? WorkflowShareCodec.SanitizeForSharing(wf, stripSenderFilters: true)
+            : wf with { RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(wf) };
+        return WorkflowJson.Serialize(exportWf);
     }
 
-    public string ExportShareCode(string id)
+    public string ExportShareCode(string id, bool sanitize = false)
     {
         var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
-        return WorkflowShareCodec.Encode(wf);
+        return WorkflowShareCodec.Encode(wf, sanitize);
     }
 
     public WorkflowGraph Rename(string oldId, string newId, string? newName = null)

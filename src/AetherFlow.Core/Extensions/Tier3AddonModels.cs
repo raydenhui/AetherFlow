@@ -16,11 +16,14 @@ public sealed record Tier3AddonManifest
     public const int MaxStateFieldsPerAddon = ExternalStateStore.MaxFieldsPerNamespace;
     public const int MaxManifestBytes = 512 * 1024;
     public const int MaxPushStateBytes = 64 * 1024;
+    public const int MaxExecuteResponseBytes = 256 * 1024;
+    public const int MaxOutputKeys = 64;
     public const int DefaultPollIntervalMs = 75;
     public const int MinPollIntervalMs = 50;
     public const int MaxPollIntervalMs = 5000;
     public const int MinQueryStateIntervalMs = 500;
 
+    public int ApiVersion { get; init; } = CurrentApiVersion;
     public string AddonId { get; init; } = string.Empty;
     public string PluginInternalName { get; init; } = string.Empty;
     public string DisplayName { get; init; } = string.Empty;
@@ -39,6 +42,7 @@ public sealed record Tier3AddonManifest
     public List<Tier3AddonStateFieldManifest>? StateFields { get; init; }
 
     public bool SupportsQueryState { get; init; }
+    public bool QueryStateMainThread { get; init; }
     public int QueryStateIntervalMs { get; init; } = MinQueryStateIntervalMs;
 }
 
@@ -55,6 +59,12 @@ public sealed record Tier3AddonNodeManifest
     /// Set to <c>true</c> to opt into <c>MainThreadMicroDispatcher</c> routing with <c>RunContinuationsAsynchronously</c>.
     /// </summary>
     public bool MainThread { get; init; }
+
+    /// <summary>
+    /// Opt-in flag to include a snapshot of workflow variables in <c>{ipcPrefix}.Start</c> requests.
+    /// Defaults to <c>false</c> to avoid leaking unrelated workflow state or inflating IPC payloads.
+    /// </summary>
+    public bool IncludeVariables { get; init; }
 
     public int PollIntervalMs { get; init; } = Tier3AddonManifest.DefaultPollIntervalMs;
     public List<PackPortManifest> ExecInputs { get; init; } = [];
@@ -341,6 +351,9 @@ public static partial class Tier3AddonManifestValidator
     {
         ArgumentNullException.ThrowIfNull(manifest);
         var errors = new List<string>();
+
+        if (manifest.ApiVersion < 1 || manifest.ApiVersion > Tier3AddonManifest.CurrentApiVersion)
+            errors.Add($"Unsupported apiVersion '{manifest.ApiVersion}' (supported: 1..{Tier3AddonManifest.CurrentApiVersion}).");
 
         var addonId = (manifest.AddonId ?? string.Empty).Trim();
         if (addonId.Length == 0 || !AddonIdRegex().IsMatch(addonId))

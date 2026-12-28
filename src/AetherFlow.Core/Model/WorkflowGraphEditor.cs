@@ -781,14 +781,17 @@ public static partial class WorkflowGraphEditor
             FirstIssueSeverity: first?.Severity.ToString().ToLowerInvariant());
     }
 
-    public static WorkflowTransferResult ExportToJson(WorkflowGraph graph)
+    public static WorkflowTransferResult ExportToJson(WorkflowGraph graph, bool sanitize = false)
     {
         if (graph is null)
             return new WorkflowTransferResult(false, Error: "Workflow is null.");
 
         try
         {
-            return new WorkflowTransferResult(true, Workflow: graph, Json: WorkflowJson.Serialize(graph));
+            var exported = sanitize
+                ? Storage.WorkflowShareCodec.SanitizeForSharing(graph, stripSenderFilters: true)
+                : graph with { RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(graph) };
+            return new WorkflowTransferResult(true, Workflow: exported, Json: WorkflowJson.Serialize(exported));
         }
         catch (Exception ex)
         {
@@ -817,6 +820,8 @@ public static partial class WorkflowGraphEditor
 
         if (parsed is null)
             return new WorkflowTransferResult(false, Error: "Deserialized workflow was null.");
+
+        parsed = parsed with { TriggersEnabled = false };
 
         if (!overwrite && existingIds is not null)
         {

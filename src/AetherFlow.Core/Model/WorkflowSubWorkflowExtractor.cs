@@ -346,10 +346,14 @@ public static class WorkflowSubWorkflowExtractor
             Id = trimmedId,
             Name = trimmedName,
             Description = $"Extracted from '{parent.Name}' ({parent.Id}).",
-            RequiredPacks = [.. parent.RequiredPacks],
+            RequiredPacks = [],
             Variables = childVars,
             Nodes = childNodes,
             Edges = childEdges
+        };
+        childWorkflow = childWorkflow with
+        {
+            RequiredPacks = WorkflowDependencyIndex.InferRequiredPacks(childWorkflow)
         };
 
         // Build updated parent workflow with a single core.subWorkflow call node at the selection centroid.
@@ -465,10 +469,14 @@ public static class WorkflowSubWorkflowExtractor
 
         var parentWorkflow = parent with
         {
-            RequiredPacks = [.. parent.RequiredPacks],
+            RequiredPacks = [],
             Variables = parentVarsClone,
             Nodes = remainingNodes,
             Edges = parentEdges
+        };
+        parentWorkflow = parentWorkflow with
+        {
+            RequiredPacks = WorkflowDependencyIndex.InferRequiredPacks(parentWorkflow)
         };
 
         // Validate both resulting graphs before succeeding.

@@ -35,6 +35,7 @@ public sealed class Tier3AddonManager : IDisposable
         public string? StateNamespaceId { get; init; }
         public int StateFieldCount { get; init; }
         public bool SupportsQueryState { get; init; }
+        public bool QueryStateMainThread { get; init; }
         public int QueryStateIntervalMs { get; init; }
         public DateTimeOffset NextQueryStateUtc;
         public int QueryStateConsecutiveErrors;
@@ -98,6 +99,7 @@ public sealed class Tier3AddonManager : IDisposable
             return SerializeResponse(false, string.Join(" ", validationErrors));
 
         var addonId = manifest.AddonId.Trim();
+        var incomingPlugin = manifest.PluginInternalName.Trim();
         var providerId = $"ext.{addonId}";
         var nodes = manifest.Nodes ?? [];
         var stateSpec = Tier3AddonManifestValidator.ResolveEffectiveStateManifest(manifest);
@@ -107,9 +109,18 @@ public sealed class Tier3AddonManager : IDisposable
             if (_disposed)
                 return SerializeResponse(false, "AetherFlow addon host is shutting down.");
 
-            // If this addonId is re-registering (for example after OnHostReady), cleanly tear down its previous registration first.
+            // If this addonId is re-registering (for example after OnHostReady), reject hijack by a different active plugin.
             if (_addons.TryGetValue(addonId, out var previous))
+            {
+                if (!string.Equals(previous.Manifest.PluginInternalName, incomingPlugin, StringComparison.OrdinalIgnoreCase) &&
+                    _transport.IsPluginLoaded(previous.Manifest.PluginInternalName))
+                {
+                    return SerializeResponse(
+                        false,
+                        $"Addon id '{addonId}' is already registered by active plugin '{previous.Manifest.PluginInternalName}'.");
+                }
                 UnregisterEntryLocked(previous);
+            }
 
             string? registeredNamespace = null;
             var stateFieldCount = 0;
@@ -131,7 +142,7 @@ public sealed class Tier3AddonManager : IDisposable
                     Label: string.IsNullOrWhiteSpace(stateSpec.Label) ? stateSpec.Namespace.Trim() : stateSpec.Label.Trim(),
                     OwnerId: providerId,
                     Fields: fieldDescriptors,
-                    RequiredPlugin: manifest.PluginInternalName.Trim(),
+                    RequiredPlugin: incomingPlugin,
                     PollIntervalMs: Math.Max(Tier3AddonManifest.MinQueryStateIntervalMs, stateSpec.PollIntervalMs));
 
                 if (!_stateStore.TryRegisterNamespace(nsManifest, out var nsErr))
@@ -166,7 +177,7 @@ public sealed class Tier3AddonManager : IDisposable
                 Manifest = manifest with
                 {
                     AddonId = addonId,
-                    PluginInternalName = manifest.PluginInternalName.Trim(),
+                    PluginInternalName = incomingPlugin,
                     DisplayName = manifest.DisplayName.Trim(),
                     Version = string.IsNullOrWhiteSpace(manifest.Version) ? "1.0.0" : manifest.Version.Trim(),
                     IpcPrefix = manifest.IpcPrefix.Trim()
@@ -176,6 +187,7 @@ public sealed class Tier3AddonManager : IDisposable
                 StateNamespaceId = registeredNamespace,
                 StateFieldCount = stateFieldCount,
                 SupportsQueryState = supportsQueryState,
+                QueryStateMainThread = manifest.QueryStateMainThread,
                 QueryStateIntervalMs = queryStateIntervalMs,
                 NextQueryStateUtc = _time.GetUtcNow()
             };
@@ -347,7 +359,7 @@ public sealed class Tier3AddonManager : IDisposable
 
             try
             {
-                var raw = await _transport.InvokeQueryStateAsync(entry.Manifest.IpcPrefix, runOnMainThread: false, ct).ConfigureAwait(false);
+                var raw = await _transport.InvokeQueryStateAsync(entry.Manifest.IpcPrefix, runOnMainThread: entry.QueryStateMainThread, ct).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(raw))
                     continue;
 

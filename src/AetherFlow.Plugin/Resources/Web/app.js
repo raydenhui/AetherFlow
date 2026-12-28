@@ -1906,7 +1906,8 @@ async function duplicateWorkflowById(id) {
 
 async function copyWorkflowShareCode(id) {
   try {
-    const res = await rpc('workflow.exportShareCode', { id });
+    const sanitize = Boolean($('act-sanitize-share')?.checked);
+    const res = await rpc('workflow.exportShareCode', { id, sanitize });
     if (!res || !res.code) throw new Error('Empty share code returned.');
     await copyText(res.code, `Copied AF1 Share Code (${res.byteLength || res.code.length} B)`);
   } catch (err) {
@@ -8431,6 +8432,29 @@ function renderImportPreflightReview(pf) {
     `);
   }
 
+  const triggerCount = Number(pf.triggerCount || 0);
+  if (triggerCount > 0 || pf.hadTriggersEnabled) {
+    const kindChips = (Array.isArray(pf.triggerKinds) ? pf.triggerKinds : [])
+      .map((k) => `<span class="preflight-chip">${escapeHtml(String(k))}</span>`)
+      .join('');
+    const hotkeyChips = (Array.isArray(pf.hotkeyChords) ? pf.hotkeyChords : [])
+      .map((h) => `<span class="preflight-chip is-warn">Hotkey: ${escapeHtml(String(h))}</span>`)
+      .join('');
+    const enabledChip = pf.hadTriggersEnabled
+      ? `<span class="preflight-chip is-warn">${escapeHtml(t('preflight.hadTriggersEnabled', null, 'Source had triggers enabled'))}</span>`
+      : '';
+    const senderChip = pf.hasChatSenderFilter
+      ? `<span class="preflight-chip is-warn">${escapeHtml(t('preflight.hasChatSenderFilter', null, 'Contains chat sender filter'))}</span>`
+      : '';
+    sections.push(`
+      <div class="preflight-section" style="border-color:var(--warning-border);">
+        <div class="preflight-section-title" style="color:var(--warning-text);">${escapeHtml(t('preflight.triggers', null, 'Triggers'))} (${triggerCount})</div>
+        <div class="preflight-chips">${kindChips}${hotkeyChips}${enabledChip}${senderChip}</div>
+        <div style="margin-top:6px;font-size:11.5px;color:var(--text-secondary);">${escapeHtml(t('preflight.triggersDisarmedNote', null, 'Imported workflows always save with triggers disabled until you explicitly enable them.'))}</div>
+      </div>
+    `);
+  }
+
   const issues = pf.validationIssues || [];
   if (issues.length > 0) {
     const issueHtml = issues.slice(0, 6).map((iss) => {
@@ -8643,9 +8667,25 @@ function downloadJsonFile(id, jsonText) {
   showToast(`Exported ${a.download}`);
 }
 
+function sanitizeWorkflowForExport(workflow, sanitize) {
+  if (!workflow || typeof workflow !== 'object') return workflow;
+  const copy = { ...workflow, triggersEnabled: false };
+  delete copy.updatedAtUtc;
+  if (sanitize && Array.isArray(workflow.triggers)) {
+    copy.triggers = workflow.triggers.map((t) => {
+      if (!t || typeof t !== 'object') return t;
+      const next = { ...t };
+      delete next.senderFilter;
+      return next;
+    });
+  }
+  return copy;
+}
+
 async function exportWorkflowById(id) {
   try {
-    const res = await rpc('workflow.export', { id });
+    const sanitize = Boolean($('act-sanitize-share')?.checked);
+    const res = await rpc('workflow.export', { id, sanitize });
     downloadJsonFile(res.id, res.json);
   } catch (err) {
     showToast(`Export failed: ${err.message}`);
@@ -8654,7 +8694,8 @@ async function exportWorkflowById(id) {
 
 async function copyWorkflowJsonById(id) {
   try {
-    const res = await rpc('workflow.export', { id });
+    const sanitize = Boolean($('act-sanitize-share')?.checked);
+    const res = await rpc('workflow.export', { id, sanitize });
     copyText(res.json, `Copied JSON for "${id}"`);
   } catch (err) {
     showToast(`Copy failed: ${err.message}`);
@@ -8971,12 +9012,22 @@ window.addEventListener('click', (e) => {
     closeQuickNodePicker();
   }
 });
+const actSanitizeWrap = $('act-sanitize-share-wrap');
+if (actSanitizeWrap) actSanitizeWrap.addEventListener('click', (e) => e.stopPropagation());
 $('act-new').addEventListener('click', openNewWorkflowDialog);
 $('act-rename').addEventListener('click', openRenameWorkflowDialog);
 $('act-duplicate-wf').addEventListener('click', () => { if (store.workflow) duplicateWorkflowById(store.workflow.id); });
 $('act-import').addEventListener('click', openImportDialog);
-$('act-export').addEventListener('click', () => { if (store.workflow) downloadJsonFile(store.workflow.id, JSON.stringify(store.workflow, null, 2)); });
-$('act-copy-json').addEventListener('click', () => { if (store.workflow) copyText(JSON.stringify(store.workflow, null, 2), 'Copied workflow JSON'); });
+$('act-export').addEventListener('click', () => {
+  if (!store.workflow) return;
+  const sanitize = Boolean($('act-sanitize-share')?.checked);
+  downloadJsonFile(store.workflow.id, JSON.stringify(sanitizeWorkflowForExport(store.workflow, sanitize), null, 2));
+});
+$('act-copy-json').addEventListener('click', () => {
+  if (!store.workflow) return;
+  const sanitize = Boolean($('act-sanitize-share')?.checked);
+  copyText(JSON.stringify(sanitizeWorkflowForExport(store.workflow, sanitize), null, 2), 'Copied workflow JSON');
+});
 $('act-copy-share-code').addEventListener('click', () => { if (store.workflow) copyWorkflowShareCode(store.workflow.id); });
 $('act-backups').addEventListener('click', () => openVersionBackupsModal());
 $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });

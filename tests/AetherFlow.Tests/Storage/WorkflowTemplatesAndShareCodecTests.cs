@@ -660,6 +660,317 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
         Assert.StartsWith("my-guard-", autoUnique.Id, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void InferRequiredPacks_ExtractsPackExtAndExpressionNamespacesAcrossAllSources()
+    {
+        var wf = new WorkflowGraph
+        {
+            Id = "pack-infer",
+            Name = "Pack Inference",
+            RequiredPacks = ["core.builtin"],
+            Nodes =
+            [
+                new WorkflowNode { Id = "n1", Type = "core.start" },
+                new WorkflowNode { Id = "n2", Type = "pack.vnavmesh.pathfind" },
+                new WorkflowNode { Id = "n3", Type = "ext.artisan.craft" },
+                new WorkflowNode
+                {
+                    Id = "n4",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["condition"] = WorkflowValue.FromString("ext.vnavmesh.isMoving == false")
+                    },
+                    Completion = new NodeCompletionConfig { Condition = "ext.comp.ready == true" }
+                },
+                new WorkflowNode
+                {
+                    Id = "n5",
+                    Type = "core.transform",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["fields"] = WorkflowValue.FromString("""{"busy":"{{ ext[\"lifestream\"].isBusy }}"}""")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n6",
+                    Type = "core.subWorkflow",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["workflowId"] = WorkflowValue.FromString("child"),
+                        ["inputBindings"] = WorkflowValue.FromString("""{"x":"ext.binder.value"}""")
+                    }
+                }
+            ],
+            Edges = [],
+            Triggers =
+            [
+                new WorkflowTrigger
+                {
+                    Id = "t1",
+                    Kind = WorkflowTriggerKind.GameState,
+                    Condition = "ext.trig.active == true"
+                }
+            ]
+        };
+
+        var inferred = WorkflowDependencyIndex.InferRequiredPacks(wf);
+        Assert.Equal(
+            [
+                "core.builtin",
+                "ext.artisan",
+                "ext.binder",
+                "ext.comp",
+                "ext.lifestream",
+                "ext.trig",
+                "ext.vnavmesh",
+                "pack.vnavmesh"
+            ],
+            inferred);
+    }
+
+    [Fact]
+    public void RepositoryAndCodecAndSubWorkflowExtract_AutoSyncRequiredPacks()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var wf = new WorkflowGraph
+        {
+            Id = "sync-wf",
+            Name = "Sync Workflow",
+            RequiredPacks = ["core.builtin"],
+            Nodes =
+            [
+                new WorkflowNode { Id = "n_start", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_move",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["condition"] = WorkflowValue.FromString("ext.vnavmesh.isMoving")
+                    }
+                },
+                new WorkflowNode { Id = "n_pack", Type = "pack.lifestream.tp" }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_move", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n_move", FromPort = "exec.true", ToNode = "n_pack", ToPort = "exec.in" }
+            ]
+        };
+
+        var created = repo.CreateNew(wf);
+        Assert.Contains("ext.vnavmesh", created.RequiredPacks);
+        Assert.Contains("pack.lifestream", created.RequiredPacks);
+
+        repo.Save(wf);
+        var saved = repo.Get("sync-wf")!;
+        Assert.Equal(["core.builtin", "ext.vnavmesh", "pack.lifestream"], saved.RequiredPacks);
+
+        var renamed = repo.SaveAndRename("sync-wf", wf with { Id = "sync-wf-2", RequiredPacks = ["core.builtin", "manual.keep"] });
+        Assert.Equal(["core.builtin", "ext.vnavmesh", "manual.keep", "pack.lifestream"], renamed.RequiredPacks);
+
+        var encoded = WorkflowShareCodec.Encode(wf with { RequiredPacks = ["core.builtin"] });
+        Assert.True(WorkflowShareCodec.TryDecodeShareCode(encoded, out var decoded, out var err), err);
+        Assert.Equal(["core.builtin", "ext.vnavmesh", "pack.lifestream"], decoded!.RequiredPacks);
+
+        var exportedJson = repo.ExportJson("sync-wf-2");
+        var exportedGraph = WorkflowJson.Deserialize<WorkflowGraph>(exportedJson)!;
+        Assert.Contains("ext.vnavmesh", exportedGraph.RequiredPacks);
+        Assert.Contains("pack.lifestream", exportedGraph.RequiredPacks);
+
+        var registry = new BuiltInNodeRegistry();
+        registry.RegisterProvider(new StubPackProvider("pack.lifestream", "pack.lifestream.tp"));
+        var extracted = WorkflowSubWorkflowExtractor.Extract(
+            wf with { RequiredPacks = ["core.builtin", "ext.vnavmesh", "pack.lifestream"] },
+            ["n_pack"],
+            "child-tp",
+            "Child Teleport",
+            registry);
+        Assert.True(extracted.Success, extracted.Error);
+        Assert.Equal(["core.builtin", "pack.lifestream"], extracted.ChildWorkflow!.RequiredPacks);
+        Assert.Equal(["core.builtin", "ext.vnavmesh"], extracted.ParentWorkflow!.RequiredPacks);
+    }
+
+    [Fact]
+    public void AnalyzePreflight_DetectsMissingInferredPacksAndClearsLoadedExtensionNamespaces()
+    {
+        var registry = new BuiltInNodeRegistry();
+        var stale = new WorkflowGraph
+        {
+            Id = "stale-packs",
+            Name = "Stale Packs",
+            RequiredPacks = ["core.builtin"],
+            Nodes =
+            [
+                new WorkflowNode { Id = "n1", Type = "core.start" },
+                new WorkflowNode { Id = "n2", Type = "pack.vnavmesh.go" },
+                new WorkflowNode
+                {
+                    Id = "n3",
+                    Type = "core.if",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["condition"] = WorkflowValue.FromString("ext.vnavmesh.isMoving == false")
+                    }
+                }
+            ],
+            Edges = []
+        };
+
+        var pfMissing = WorkflowShareCodec.AnalyzePreflight(
+            stale, "json", registry, null, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        Assert.Contains("pack.vnavmesh", pfMissing.RequiredPacks);
+        Assert.Contains("ext.vnavmesh", pfMissing.RequiredPacks);
+        Assert.Contains("pack.vnavmesh", pfMissing.MissingPacks);
+        Assert.Contains("ext.vnavmesh", pfMissing.MissingPacks);
+
+        var pfLoaded = WorkflowShareCodec.AnalyzePreflight(
+            stale,
+            "json",
+            registry,
+            null,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            loadedExtensionNamespaces: ["vnavmesh"]);
+        Assert.DoesNotContain("ext.vnavmesh", pfLoaded.MissingPacks);
+        Assert.Contains("pack.vnavmesh", pfLoaded.MissingPacks);
+    }
+
+    [Fact]
+    public async Task ImportPaths_ForceTriggersEnabledFalse_AndArmedTriggerEngineDoesNotFire()
+    {
+        var armedSource = new WorkflowGraph
+        {
+            Id = "armed-import",
+            Name = "Armed Import",
+            TriggersEnabled = true,
+            Nodes = [new WorkflowNode { Id = "n_start", Type = "core.start" }],
+            Edges = [],
+            Triggers =
+            [
+                new WorkflowTrigger
+                {
+                    Id = "t_chat",
+                    Kind = WorkflowTriggerKind.Chat,
+                    Enabled = true,
+                    ChatTypes = ["say"],
+                    ChatPattern = "ping",
+                    SenderFilter = "Private Character"
+                }
+            ]
+        };
+
+        var rawJson = WorkflowJson.Serialize(armedSource);
+        var editorRes = WorkflowGraphEditor.ImportFromJson(rawJson);
+        Assert.True(editorRes.Success, editorRes.Error);
+        Assert.False(editorRes.Workflow!.TriggersEnabled);
+
+        var repo = new WorkflowRepository(_tempDir);
+        var fromImportJson = repo.ImportJson(rawJson, overwrite: true);
+        Assert.False(fromImportJson.TriggersEnabled);
+
+        var fromImportInputJson = repo.ImportInput(rawJson, targetId: "armed-input-json", overwrite: true);
+        Assert.False(fromImportInputJson.TriggersEnabled);
+
+        // Build a raw AF1: payload that still has triggersEnabled: true to simulate a legacy or crafted share code.
+        var craftedShare = CompressToShareCode(Encoding.UTF8.GetBytes(rawJson));
+        var fromImportInputShare = repo.ImportInput(craftedShare, targetId: "armed-input-share", overwrite: true);
+        Assert.False(fromImportInputShare.TriggersEnabled);
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway();
+        var time = new ManualTimeProvider();
+        using var runner = new WorkflowRunner(registry, gw, time: time);
+        using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, time: time);
+        engine.SetArmed(true);
+
+        var firedCount = 0;
+        engine.TriggerFired += _ => Interlocked.Increment(ref firedCount);
+        engine.EnqueueChatEvent(new ChatTriggerEvent(time.GetUtcNow(), "say", "Private Character", "ping"));
+        await Task.Delay(80);
+        Assert.Equal(0, Volatile.Read(ref firedCount));
+    }
+
+    [Fact]
+    public void EncodeAndExportJson_DisarmTriggersAndStripSenderFilterWhenSanitized()
+    {
+        var wf = new WorkflowGraph
+        {
+            Id = "share-sanitize",
+            Name = "Share Sanitize",
+            TriggersEnabled = true,
+            Nodes = [new WorkflowNode { Id = "n_start", Type = "core.start" }],
+            Edges = [],
+            Triggers =
+            [
+                new WorkflowTrigger
+                {
+                    Id = "t_chat",
+                    Kind = WorkflowTriggerKind.Chat,
+                    Enabled = true,
+                    ChatPattern = "ready",
+                    SenderFilter = "Secret Player"
+                }
+            ]
+        };
+
+        var plainCode = WorkflowShareCodec.Encode(wf, sanitize: false);
+        Assert.True(WorkflowShareCodec.TryDecodeShareCode(plainCode, out var plainDecoded, out var err1), err1);
+        Assert.False(plainDecoded!.TriggersEnabled);
+        Assert.Equal("Secret Player", plainDecoded.Triggers![0].SenderFilter);
+
+        var cleanCode = WorkflowShareCodec.Encode(wf, sanitize: true);
+        Assert.True(WorkflowShareCodec.TryDecodeShareCode(cleanCode, out var cleanDecoded, out var err2), err2);
+        Assert.False(cleanDecoded!.TriggersEnabled);
+        Assert.Null(cleanDecoded.Triggers![0].SenderFilter);
+
+        var repo = new WorkflowRepository(_tempDir);
+        repo.Save(wf);
+        var cleanJson = repo.ExportJson("share-sanitize", sanitize: true);
+        var exported = WorkflowJson.Deserialize<WorkflowGraph>(cleanJson)!;
+        Assert.False(exported.TriggersEnabled);
+        Assert.Null(exported.Triggers![0].SenderFilter);
+    }
+
+    [Fact]
+    public void AnalyzePreflight_PopulatesTriggerAuditFields()
+    {
+        var wf = new WorkflowGraph
+        {
+            Id = "audit-triggers",
+            Name = "Audit Triggers",
+            TriggersEnabled = true,
+            Nodes = [new WorkflowNode { Id = "n_start", Type = "core.start" }],
+            Edges = [],
+            Triggers =
+            [
+                new WorkflowTrigger
+                {
+                    Id = "t1",
+                    Kind = WorkflowTriggerKind.Hotkey,
+                    Hotkey = "shift+ctrl+k"
+                },
+                new WorkflowTrigger
+                {
+                    Id = "t2",
+                    Kind = WorkflowTriggerKind.Chat,
+                    ChatPattern = "go",
+                    SenderFilter = "Raid Lead"
+                }
+            ]
+        };
+
+        var pf = WorkflowShareCodec.AnalyzePreflight(
+            wf, "shareCode", new BuiltInNodeRegistry(), null, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        Assert.Equal(2, pf.TriggerCount);
+        Assert.Equal(["chat", "hotkey"], pf.TriggerKinds);
+        Assert.Equal(["Ctrl+Shift+K"], pf.HotkeyChords);
+        Assert.True(pf.HadTriggersEnabled);
+        Assert.True(pf.HasChatSenderFilter);
+    }
+
     public void Dispose()
     {
         try

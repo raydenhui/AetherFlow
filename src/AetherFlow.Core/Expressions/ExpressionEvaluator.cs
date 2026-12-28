@@ -266,6 +266,110 @@ public sealed class ExpressionEvaluator
         }
     }
 
+    internal static void ExtractExtensionNamespaces(string? expression, HashSet<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return;
+
+        try
+        {
+            var ast = new Parser(expression).Parse();
+            WalkForExtensionNamespaces(ast, target);
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft expressions during static analysis.
+        }
+    }
+
+    internal static void ExtractExtensionNamespacesFromTemplate(string? template, HashSet<string> target)
+    {
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal))
+            return;
+
+        try
+        {
+            var segments = ScanTemplate(template);
+            foreach (var seg in segments)
+            {
+                if (seg.IsExpression)
+                    ExtractExtensionNamespaces(seg.Text, target);
+            }
+        }
+        catch (ExpressionException)
+        {
+            // Ignore malformed draft templates during static analysis.
+        }
+    }
+
+    private static void WalkForExtensionNamespaces(ExprNode node, HashSet<string> target)
+    {
+        switch (node)
+        {
+            case IdentifierExpr or MemberExpr or IndexExpr:
+                var (root, steps) = UnwindAccessChain(node);
+                for (var i = 0; i < steps.Count; i++)
+                {
+                    if (steps[i].IndexExpr is not null)
+                        WalkForExtensionNamespaces(steps[i].IndexExpr!, target);
+                }
+
+                if (root is IdentifierExpr id)
+                {
+                    if (string.Equals(id.Name, "ext", StringComparison.OrdinalIgnoreCase) && steps.Count >= 1)
+                    {
+                        var ns = steps[0].PropertyName;
+                        if (ns is null && steps[0].IndexExpr is LiteralExpr { Value.Kind: WorkflowValueKind.String } nsLit)
+                            ns = nsLit.Value.StringValue;
+
+                        if (!string.IsNullOrWhiteSpace(ns))
+                            target.Add(ns.Trim());
+                    }
+                }
+                else
+                {
+                    WalkForExtensionNamespaces(root, target);
+                }
+                break;
+
+            case InvokeExpr invoke:
+                for (var i = 0; i < invoke.Args.Count; i++)
+                    WalkForExtensionNamespaces(invoke.Args[i], target);
+
+                if (invoke.Target is MemberExpr or IndexExpr)
+                {
+                    var (callRoot, callSteps) = UnwindAccessChain(invoke.Target);
+                    for (var i = 0; i < callSteps.Count; i++)
+                    {
+                        if (callSteps[i].IndexExpr is not null)
+                            WalkForExtensionNamespaces(callSteps[i].IndexExpr!, target);
+                    }
+                    if (callRoot is not IdentifierExpr)
+                        WalkForExtensionNamespaces(callRoot, target);
+                }
+                else if (invoke.Target is not IdentifierExpr)
+                {
+                    WalkForExtensionNamespaces(invoke.Target, target);
+                }
+                break;
+
+            case UnaryExpr unary:
+                WalkForExtensionNamespaces(unary.Operand, target);
+                break;
+
+            case BinaryExpr binary:
+                WalkForExtensionNamespaces(binary.Left, target);
+                WalkForExtensionNamespaces(binary.Right, target);
+                break;
+
+            case TernaryExpr ternary:
+                WalkForExtensionNamespaces(ternary.Condition, target);
+                WalkForExtensionNamespaces(ternary.WhenTrue, target);
+                WalkForExtensionNamespaces(ternary.WhenFalse, target);
+                break;
+        }
+    }
+
     private static void WalkForVariables(ExprNode node, HashSet<string> target)
     {
         switch (node)
