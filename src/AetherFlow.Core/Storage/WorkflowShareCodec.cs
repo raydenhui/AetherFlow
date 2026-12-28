@@ -37,7 +37,12 @@ public sealed record WorkflowImportPreflight(
     IReadOnlyList<string> MissingSubWorkflowIds,
     IReadOnlyList<WorkflowPreflightVariable> ExposedVariables,
     IReadOnlyList<ValidationIssue> ValidationIssues,
-    bool CanRun);
+    bool CanRun,
+    int TriggerCount = 0,
+    IReadOnlyList<string>? TriggerKinds = null,
+    IReadOnlyList<string>? HotkeyChords = null,
+    bool HadTriggersEnabled = false,
+    bool HasChatSenderFilter = false);
 
 /// <summary>
 /// Compact share-code codec (`AF1:&lt;base64url(deflate(minifiedJson))&gt;`) with strict
@@ -77,14 +82,40 @@ public static class WorkflowShareCodec
     }
 
     /// <summary>
-    /// Encodes a workflow into a compact `AF1:&lt;base64url&gt;` share code, stripping transient timestamps.
+    /// Returns a share-safe copy of <paramref name="workflow"/> with triggers disarmed,
+    /// transient timestamps cleared, required packs synced, and optional chat sender filters stripped.
     /// </summary>
-    public static string Encode(WorkflowGraph workflow)
+    public static WorkflowGraph SanitizeForSharing(WorkflowGraph workflow, bool stripSenderFilters = true)
     {
         ArgumentNullException.ThrowIfNull(workflow);
 
-        // Strip transient UpdatedAtUtc so identical graphs produce compact deterministic share codes.
-        var normalized = workflow with { UpdatedAtUtc = null };
+        List<WorkflowTrigger>? triggers = workflow.Triggers;
+        if (stripSenderFilters && workflow.Triggers is { Count: > 0 })
+        {
+            triggers = workflow.Triggers
+                .Select(static t => t is null ? null! : t with { SenderFilter = null })
+                .ToList();
+        }
+
+        return workflow with
+        {
+            UpdatedAtUtc = null,
+            TriggersEnabled = false,
+            Triggers = triggers,
+            RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(workflow)
+        };
+    }
+
+    /// <summary>
+    /// Encodes a workflow into a compact `AF1:&lt;base64url&gt;` share code, disarming triggers,
+    /// syncing required packs, stripping transient timestamps, and optionally stripping chat sender filters.
+    /// </summary>
+    public static string Encode(WorkflowGraph workflow, bool sanitize = false)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+
+        // Strip transient UpdatedAtUtc and always disarm triggers so shared codes are canonical and safe.
+        var normalized = SanitizeForSharing(workflow, stripSenderFilters: sanitize);
         var utf8 = JsonSerializer.SerializeToUtf8Bytes(normalized, CompactJsonOptions);
         if (utf8.Length > MaxDecompressedBytes)
             throw new InvalidOperationException($"Workflow JSON exceeds the {MaxDecompressedBytes / 1024} KiB share-code limit.");
@@ -260,7 +291,8 @@ public static class WorkflowShareCodec
         INodeRegistry? registry,
         IWorkflowResolver? resolver,
         IReadOnlySet<string>? existingWorkflowIds,
-        IReadOnlyDictionary<uint, string>? itemNames = null)
+        IReadOnlyDictionary<uint, string>? itemNames = null,
+        IEnumerable<string>? loadedExtensionNamespaces = null)
     {
         ArgumentNullException.ThrowIfNull(workflow);
 
@@ -327,9 +359,7 @@ public static class WorkflowShareCodec
             : WorkflowGraphEditor.SlugifyId(rawId);
         var idConflict = existingWorkflowIds is not null && existingWorkflowIds.Contains(suggestedId);
 
-        var requiredPacks = safePacks
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var requiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(normalizedWorkflow);
 
         var ghostNodeTypes = new List<string>();
         var ghostSeen = new HashSet<string>(StringComparer.Ordinal);
@@ -366,6 +396,18 @@ public static class WorkflowShareCodec
                     if (secondDot > firstDot + 1)
                         loadedPacks.Add(def.TypeId[..secondDot]);
                 }
+            }
+        }
+
+        if (loadedExtensionNamespaces is not null)
+        {
+            foreach (var rawNs in loadedExtensionNamespaces)
+            {
+                if (string.IsNullOrWhiteSpace(rawNs))
+                    continue;
+                var ns = rawNs.Trim();
+                loadedPacks.Add(ns);
+                loadedPacks.Add(ns.StartsWith("ext.", StringComparison.OrdinalIgnoreCase) ? ns : $"ext.{ns}");
             }
         }
 
@@ -425,6 +467,27 @@ public static class WorkflowShareCodec
             .Select(static kv => new WorkflowPreflightVariable(kv.Key, kv.Value.Type, kv.Value.Label, kv.Value.Default))
             .ToList();
 
+        var safeTriggers = (workflow.Triggers ?? [])
+            .Where(static t => t is not null)
+            .ToList();
+        var triggerKinds = safeTriggers
+            .Select(static t => t.Kind.ToString().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static k => k, StringComparer.Ordinal)
+            .ToList();
+        var hotkeyChords = safeTriggers
+            .Where(static t => t.Kind == WorkflowTriggerKind.Hotkey && !string.IsNullOrWhiteSpace(t.Hotkey))
+            .Select(static t =>
+            {
+                var raw = t.Hotkey!.Trim();
+                return TriggerHotkeyParser.TryParse(raw, out var chord, out _, out _) ? chord.Normalized : raw;
+            })
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static h => h, StringComparer.Ordinal)
+            .ToList();
+        var hasChatSenderFilter = safeTriggers.Any(static t =>
+            t.Kind == WorkflowTriggerKind.Chat && !string.IsNullOrWhiteSpace(t.SenderFilter));
+
         var issues = registry is not null
             ? WorkflowValidator.ValidateForRun(normalizedWorkflow, registry, resolver)
             : WorkflowValidator.ValidateForSave(normalizedWorkflow, null, resolver);
@@ -448,7 +511,12 @@ public static class WorkflowShareCodec
             MissingSubWorkflowIds: missingSubWfIds,
             ExposedVariables: exposedVars,
             ValidationIssues: issues,
-            CanRun: canRun);
+            CanRun: canRun,
+            TriggerCount: safeTriggers.Count,
+            TriggerKinds: triggerKinds,
+            HotkeyChords: hotkeyChords,
+            HadTriggersEnabled: workflow.TriggersEnabled,
+            HasChatSenderFilter: hasChatSenderFilter);
     }
 
     private static bool TryValidateDecodedGraph(

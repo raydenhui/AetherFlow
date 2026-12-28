@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
@@ -79,7 +80,9 @@ public sealed class Tier3AddonNodeHandler : INodeHandler
         }
 
         var execId = Guid.NewGuid().ToString("N");
-        var varsSnapshot = new Dictionary<string, WorkflowValue>(ctx.Variables, StringComparer.OrdinalIgnoreCase);
+        var varsSnapshot = _nodeManifest.IncludeVariables
+            ? new Dictionary<string, WorkflowValue>(ctx.Variables, StringComparer.Ordinal)
+            : new Dictionary<string, WorkflowValue>(0, StringComparer.Ordinal);
         var request = new Tier3AddonExecuteRequest(execId, TypeId, ctx.Node.Id, resolvedParams, varsSnapshot);
         var requestJson = WorkflowJson.Serialize(request);
 
@@ -196,6 +199,12 @@ public sealed class Tier3AddonNodeHandler : INodeHandler
             return null;
         }
 
+        if (Encoding.UTF8.GetByteCount(rawJson) > Tier3AddonManifest.MaxExecuteResponseBytes)
+        {
+            error = $"Response exceeds maximum size of {Tier3AddonManifest.MaxExecuteResponseBytes} bytes.";
+            return null;
+        }
+
         try
         {
             var env = WorkflowJson.Deserialize<Tier3AddonExecuteEnvelope>(rawJson);
@@ -204,6 +213,13 @@ public sealed class Tier3AddonNodeHandler : INodeHandler
                 error = "Missing 'status' property.";
                 return null;
             }
+
+            if ((env.Outputs?.Count ?? 0) > Tier3AddonManifest.MaxOutputKeys)
+            {
+                error = $"Response outputs exceed maximum of {Tier3AddonManifest.MaxOutputKeys} keys.";
+                return null;
+            }
+
             error = null;
             return env;
         }

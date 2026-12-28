@@ -15,6 +15,7 @@ public sealed partial class RunnerHudWindow
     private string _importTargetId = string.Empty;
     private WorkflowImportPreflight? _importPreflight;
     private string? _importPreflightError;
+    private bool _sanitizeForSharing;
 
     private void DrawTemplatesPopup()
     {
@@ -124,12 +125,12 @@ public sealed partial class RunnerHudWindow
             _templateCategoryFilter = category;
     }
 
-    private void CopyWorkflowShareCodeAsync(string workflowId)
+    private void CopyWorkflowShareCodeAsync(string workflowId, bool sanitize = false)
     {
         string? exportedCode = null;
         RunBackgroundIo(() =>
         {
-            exportedCode = _repository.ExportShareCode(workflowId);
+            exportedCode = _repository.ExportShareCode(workflowId, sanitize);
             return $"Copied AF1 Share Code for '{workflowId}' ({exportedCode.Length} chars).";
         }, onSuccessUi: () =>
         {
@@ -167,7 +168,38 @@ public sealed partial class RunnerHudWindow
             }
         }
 
-        var preflight = WorkflowShareCodec.AnalyzePreflight(decoded, format, _registry, resolver, existingIds, itemNames);
+        var loadedNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_extensionHost is not null)
+        {
+            foreach (var ext in _extensionHost.ListExtensions())
+            {
+                if (!string.Equals(ext.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var ns in ext.StateNamespaces)
+                {
+                    if (!string.IsNullOrWhiteSpace(ns))
+                        loadedNamespaces.Add(ns);
+                }
+            }
+        }
+        var snapshotExtValues = _gateway.LatestSnapshot.ExtensionValues;
+        if (snapshotExtValues is not null)
+        {
+            foreach (var ns in snapshotExtValues.Keys)
+            {
+                if (!string.IsNullOrWhiteSpace(ns))
+                    loadedNamespaces.Add(ns);
+            }
+        }
+
+        var preflight = WorkflowShareCodec.AnalyzePreflight(
+            decoded,
+            format,
+            _registry,
+            resolver,
+            existingIds,
+            itemNames,
+            loadedNamespaces);
 
         _importPreflight = preflight;
         _importTargetId = preflight.SuggestedId;
@@ -215,6 +247,19 @@ public sealed partial class RunnerHudWindow
             var varSummary = string.Join(", ", pf.ExposedVariables.Select(static v =>
                 $"{(string.IsNullOrWhiteSpace(v.Label) ? v.Name : v.Label)}={v.Default.AsString()}"));
             ImGui.TextDisabled($"{T("preflight.exposedVars")} ({pf.ExposedVariables.Count}): {varSummary}");
+        }
+
+        if (pf.TriggerCount > 0 || pf.HadTriggersEnabled)
+        {
+            var kinds = pf.TriggerKinds is { Count: > 0 } ? string.Join(", ", pf.TriggerKinds) : "none";
+            ImGui.TextColored(UiTheme.WarningColor, $"{T("preflight.triggers")} ({pf.TriggerCount}): {kinds}");
+            if (pf.HotkeyChords is { Count: > 0 })
+                ImGui.TextColored(UiTheme.WarningColor, $"  Hotkeys: {string.Join(", ", pf.HotkeyChords)}");
+            if (pf.HadTriggersEnabled)
+                ImGui.TextColored(UiTheme.WarningColor, $"  {T("preflight.hadTriggersEnabled")}");
+            if (pf.HasChatSenderFilter)
+                ImGui.TextColored(UiTheme.WarningColor, $"  {T("preflight.hasChatSenderFilter")}");
+            ImGui.TextDisabled($"  {T("preflight.triggersDisarmedNote")}");
         }
 
         if (pf.ValidationIssues.Count > 0)

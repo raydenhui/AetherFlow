@@ -814,14 +814,16 @@ public sealed class LocalWebBridge : IDisposable
     private object ExportWorkflow(JsonElement? p)
     {
         var id = GetRequiredString(p, "id");
-        var json = _repository.ExportJson(id);
+        var sanitize = GetOptionalBool(p, "sanitize") ?? false;
+        var json = _repository.ExportJson(id, sanitize);
         return new { id, json };
     }
 
     private object ExportWorkflowShareCode(JsonElement? p)
     {
         var id = GetRequiredString(p, "id");
-        var code = _repository.ExportShareCode(id);
+        var sanitize = GetOptionalBool(p, "sanitize") ?? false;
+        var code = _repository.ExportShareCode(id, sanitize);
         return new { id, code, byteLength = Encoding.UTF8.GetByteCount(code) };
     }
 
@@ -863,13 +865,38 @@ public sealed class LocalWebBridge : IDisposable
             }
         }
 
+        var loadedNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_extensionHost is not null)
+        {
+            foreach (var ext in _extensionHost.ListExtensions())
+            {
+                if (!string.Equals(ext.Status, "Active", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var ns in ext.StateNamespaces)
+                {
+                    if (!string.IsNullOrWhiteSpace(ns))
+                        loadedNamespaces.Add(ns);
+                }
+            }
+        }
+        var snapshotExtValues = _game.LatestSnapshot.ExtensionValues;
+        if (snapshotExtValues is not null)
+        {
+            foreach (var ns in snapshotExtValues.Keys)
+            {
+                if (!string.IsNullOrWhiteSpace(ns))
+                    loadedNamespaces.Add(ns);
+            }
+        }
+
         var preflight = WorkflowShareCodec.AnalyzePreflight(
             decoded,
             format,
             _registry,
             _repository,
             existingIds,
-            itemNames);
+            itemNames,
+            loadedNamespaces);
 
         return new { ok = true, preflight };
     }

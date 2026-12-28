@@ -285,6 +285,22 @@ public sealed class MainThreadIsolationContractTests
         Assert.True(logIdx > body.IndexOf("ECommonsMain.Dispose", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void PluginStartup_LoadsTier1PacksBeforeBroadcastingOnHostReady()
+    {
+        var pluginSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+
+        Assert.Contains("_addonIpcHost.Start(broadcastOnHostReady: false);", pluginSrc, StringComparison.Ordinal);
+
+        var startIdx = pluginSrc.IndexOf("_addonIpcHost.Start(broadcastOnHostReady: false);", StringComparison.Ordinal);
+        var reloadIdx = pluginSrc.IndexOf("_packManager.ReloadPacks();", StringComparison.Ordinal);
+        var broadcastIdx = pluginSrc.IndexOf("_addonIpcHost.BroadcastHostReady();", StringComparison.Ordinal);
+
+        Assert.True(startIdx >= 0);
+        Assert.True(reloadIdx > startIdx);
+        Assert.True(broadcastIdx > reloadIdx);
+    }
+
     private sealed class ThreadRecordingWorkflowResolver(
         WorkflowGraph child,
         System.Collections.Concurrent.ConcurrentBag<int> threadIds) : IWorkflowResolver

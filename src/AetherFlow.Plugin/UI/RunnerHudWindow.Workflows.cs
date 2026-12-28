@@ -487,13 +487,13 @@ public sealed partial class RunnerHudWindow
 
                 ImGui.SameLine();
                 if (ImGui.Button($"{T("share.shareButton")}###rowShare"))
-                    CopyWorkflowShareCodeAsync(wf.Id);
+                    CopyWorkflowShareCodeAsync(wf.Id, _sanitizeForSharing);
                 if (ImGui.IsItemHovered())
                     UiTheme.DrawWrappedTooltip(T("share.copyShareCode"));
 
                 ImGui.SameLine();
                 if (ImGui.Button("Export###rowExp"))
-                    OpenExportJsonFileDialog(wf);
+                    OpenExportJsonFileDialog(wf, _sanitizeForSharing);
 
                 ImGui.SameLine();
                 var ctrlHeld = ImGui.GetIO().KeyCtrl;
@@ -618,12 +618,13 @@ public sealed partial class RunnerHudWindow
 
         ImGui.SameLine();
         if (ImGui.Button("Export .json###edExpFile"))
-            OpenExportJsonFileDialog(wf);
+            OpenExportJsonFileDialog(wf, _sanitizeForSharing);
 
         ImGui.SameLine();
         if (ImGui.Button("Copy JSON###edCopyJson"))
         {
-            ImGui.SetClipboardText(WorkflowJson.Serialize(wf));
+            var exportWf = _sanitizeForSharing ? WorkflowShareCodec.SanitizeForSharing(wf, true) : wf;
+            ImGui.SetClipboardText(WorkflowJson.Serialize(exportWf));
             SetFeedback($"Copied JSON for '{wf.Name}' to clipboard.", isError: false);
         }
 
@@ -632,7 +633,7 @@ public sealed partial class RunnerHudWindow
         {
             try
             {
-                var code = WorkflowShareCodec.Encode(wf);
+                var code = WorkflowShareCodec.Encode(wf, _sanitizeForSharing);
                 ImGui.SetClipboardText(code);
                 SetFeedback($"Copied AF1 Share Code for '{wf.Name}' ({code.Length} chars).", isError: false);
             }
@@ -2188,12 +2189,15 @@ public sealed partial class RunnerHudWindow
 
         UiTheme.DrawCard(IconFont, "edJsonTransferCard", "JSON Import / Export", () =>
         {
+            ImGui.Checkbox($"{T("share.sanitizeForSharing")}###ovSanitizeShare", ref _sanitizeForSharing);
+            ImGui.Spacing();
             if (UiTheme.DrawAccentButton("Export to .json File###ovExpFile"))
-                OpenExportJsonFileDialog(wf);
+                OpenExportJsonFileDialog(wf, _sanitizeForSharing);
             ImGui.SameLine();
             if (ImGui.Button("Copy JSON###ovCopy"))
             {
-                ImGui.SetClipboardText(WorkflowJson.Serialize(wf));
+                var exportWf = _sanitizeForSharing ? WorkflowShareCodec.SanitizeForSharing(wf, true) : wf;
+                ImGui.SetClipboardText(WorkflowJson.Serialize(exportWf));
                 SetFeedback("Copied workflow JSON to clipboard.", isError: false);
             }
             ImGui.SameLine();
@@ -2841,7 +2845,7 @@ public sealed partial class RunnerHudWindow
         });
     }
 
-    private void OpenExportJsonFileDialog(WorkflowGraph wf)
+    private void OpenExportJsonFileDialog(WorkflowGraph wf, bool sanitize = false)
     {
         var snapshot = WorkflowGraphEditor.Clone(wf);
         _fileDialog.SaveFileDialog(
@@ -2856,7 +2860,7 @@ public sealed partial class RunnerHudWindow
 
                 RunBackgroundIo(() =>
                 {
-                    var res = WorkflowGraphEditor.ExportToJson(snapshot);
+                    var res = WorkflowGraphEditor.ExportToJson(snapshot, sanitize);
                     if (!res.Success || res.Json is null)
                         throw new InvalidOperationException(res.Error ?? "Export failed.");
                     File.WriteAllText(path, res.Json);

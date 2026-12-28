@@ -81,9 +81,9 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
 
     /// <summary>
     /// Registers all <c>AetherFlow.*</c> CallGates, starts the background maintenance watchdog loop,
-    /// and broadcasts <c>AetherFlow.OnHostReady(1)</c> so already-loaded addons register immediately.
+    /// and optionally broadcasts <c>AetherFlow.OnHostReady(1)</c> so already-loaded addons register immediately.
     /// </summary>
-    public void Start()
+    public void Start(bool broadcastOnHostReady = true)
     {
         if (Interlocked.Exchange(ref _started, 1) != 0 || Volatile.Read(ref _disposed) != 0)
             return;
@@ -98,21 +98,40 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
             ct => Manager.TickMaintenanceAsync(ct));
         _maintenanceWorker = worker;
 
+        if (!broadcastOnHostReady)
+            return;
+
         // Broadcast OnHostReady off-thread so slow third-party registration callbacks never block plugin load.
         _ = Task.Run(() =>
         {
             if (Volatile.Read(ref _disposed) != 0 || worker.Token.IsCancellationRequested)
                 return;
 
-            try
-            {
-                _onHostReadyGate.SendMessage(Tier3AddonManifest.CurrentApiVersion);
-            }
-            catch (Exception ex)
-            {
-                _log.Warning(ex, "AetherFlow.OnHostReady broadcast encountered a subscriber error.", "Extensions");
-            }
+            BroadcastHostReady();
         });
+    }
+
+    /// <summary>
+    /// Broadcasts <c>AetherFlow.OnHostReady</c> after initial startup sequencing completes.
+    /// Safe to invoke from a background task; no-op once disposed or if not started.
+    /// </summary>
+    public void BroadcastHostReady()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _started) == 0)
+            return;
+
+        var worker = _maintenanceWorker;
+        if (worker is not null && worker.Token.IsCancellationRequested)
+            return;
+
+        try
+        {
+            _onHostReadyGate.SendMessage(Tier3AddonManifest.CurrentApiVersion);
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "AetherFlow.OnHostReady broadcast encountered a subscriber error.", "Extensions");
+        }
     }
 
     public void InvalidatePluginCache()

@@ -144,7 +144,10 @@ public sealed class Plugin : IDalamudPlugin
             extensionHost: _extensionHost,
             emergencyStop: _emergencyStop);
 
-        // Load declarative Tier 1 packs off-thread so plugin startup never blocks the game thread.
+        // Register Tier 3 AetherFlow.* IPC CallGates first; broadcast OnHostReady only after initial Tier 1 packs load.
+        _addonIpcHost.Start(broadcastOnHostReady: false);
+
+        // Load declarative Tier 1 packs off-thread before announcing OnHostReady so namespace ownership is deterministic.
         var startupCt = _shutdownCts.Token;
         _ = Task.Run(() =>
         {
@@ -153,10 +156,12 @@ public sealed class Plugin : IDalamudPlugin
 
             try { _packManager.ReloadPacks(); }
             catch (Exception ex) { _log.Warning(ex, "Initial extension pack scan failed.", "Extensions"); }
-        });
 
-        // Register Tier 3 AetherFlow.* IPC CallGates and broadcast OnHostReady to already-loaded addons.
-        _addonIpcHost.Start();
+            if (Volatile.Read(ref _disposed) != 0 || startupCt.IsCancellationRequested)
+                return;
+
+            _addonIpcHost.BroadcastHostReady();
+        });
 
         if (_config.AutoStartWebServer)
         {

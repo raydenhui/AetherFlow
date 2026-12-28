@@ -670,6 +670,189 @@ public sealed class Tier3AddonEngineTests
         Assert.Equal(77, stateStore.LatestValueMap!["edgeaddon"]["val"].AsInt());
     }
 
+    [Fact]
+    public async Task Tier3AddonNodeHandler_UsesOrdinalVariables_AndOmitsThemByDefault()
+    {
+        var transport = new SimulatedAddonTransport();
+        transport.LoadedPlugins.Add("VarAddon");
+
+        var capturedRequests = new List<string>();
+        transport.OnStart = (_, _, reqJson, _, _) =>
+        {
+            capturedRequests.Add(reqJson);
+            return """{"status":"completed"}""";
+        };
+
+        var addon = new Tier3AddonManifest
+        {
+            AddonId = "varaddon",
+            PluginInternalName = "VarAddon",
+            DisplayName = "Var Addon",
+            IpcPrefix = "VarAddon.AF"
+        };
+
+        var defaultNode = new Tier3AddonNodeManifest { TypeId = "ext.varaddon.default", DisplayName = "Default" };
+        var optInNode = new Tier3AddonNodeManifest { TypeId = "ext.varaddon.withvars", DisplayName = "With Vars", IncludeVariables = true };
+
+        var vars = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+        {
+            ["id"] = WorkflowValue.FromInt(1),
+            ["Id"] = WorkflowValue.FromInt(2)
+        };
+        var time = new ManualTimeProvider();
+        var gw = new FakeGameGateway();
+
+        var ctxDefault = new NodeExecutionContext(
+            new WorkflowNode { Id = "n1", Type = "ext.varaddon.default" },
+            gw, new ExpressionEvaluator(), time, vars,
+            new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+            new Dictionary<string, int>(StringComparer.Ordinal), (_, _, _) => { });
+        var ctxOptIn = new NodeExecutionContext(
+            new WorkflowNode { Id = "n2", Type = "ext.varaddon.withvars" },
+            gw, new ExpressionEvaluator(), time, vars,
+            new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+            new Dictionary<string, int>(StringComparer.Ordinal), (_, _, _) => { });
+
+        var res1 = await new Tier3AddonNodeHandler(addon, defaultNode, transport).ExecuteAsync(ctxDefault, CancellationToken.None);
+        var res2 = await new Tier3AddonNodeHandler(addon, optInNode, transport).ExecuteAsync(ctxOptIn, CancellationToken.None);
+
+        Assert.Equal(NodeOutcomeKind.Next, res1.Kind);
+        Assert.Equal(NodeOutcomeKind.Next, res2.Kind);
+
+        using var doc1 = JsonDocument.Parse(capturedRequests[0]);
+        Assert.Empty(doc1.RootElement.GetProperty("variables").EnumerateObject());
+
+        using var doc2 = JsonDocument.Parse(capturedRequests[1]);
+        var sentVars = doc2.RootElement.GetProperty("variables");
+        Assert.Equal(1, sentVars.GetProperty("id").GetInt32());
+        Assert.Equal(2, sentVars.GetProperty("Id").GetInt32());
+    }
+
+    [Fact]
+    public async Task Tier3AddonNodeHandler_EnforcesResponseByteAndOutputKeyCaps_AndCancels()
+    {
+        var transport = new SimulatedAddonTransport();
+        transport.LoadedPlugins.Add("BigAddon");
+        var cancelCount = 0;
+        transport.OnCancel = (_, _, _) => Interlocked.Increment(ref cancelCount);
+
+        var addon = new Tier3AddonManifest
+        {
+            AddonId = "bigaddon",
+            PluginInternalName = "BigAddon",
+            DisplayName = "Big Addon",
+            IpcPrefix = "BigAddon.AF"
+        };
+        var nodeSpec = new Tier3AddonNodeManifest { TypeId = "ext.bigaddon.run", DisplayName = "Run", PollIntervalMs = 50 };
+        var handler = new Tier3AddonNodeHandler(addon, nodeSpec, transport);
+        var wfNode = new WorkflowNode { Id = "n1", Type = "ext.bigaddon.run" };
+        var time = new ManualTimeProvider();
+
+        // 1. Oversized Start response (> 256 KiB)
+        var hugePayload = "{\"status\":\"completed\",\"outputs\":{\"blob\":\"" + new string('a', Tier3AddonManifest.MaxExecuteResponseBytes) + "\"}}";
+        transport.OnStart = (_, _, _, _, _) => hugePayload;
+        var resHugeStart = await handler.ExecuteAsync(CreateContext(wfNode, new FakeGameGateway(), time), CancellationToken.None);
+        Assert.Equal(NodeOutcomeKind.Fault, resHugeStart.Kind);
+        Assert.Equal("ADDON_PROTOCOL_ERROR", resHugeStart.ErrorCode);
+        Assert.Equal(1, cancelCount);
+
+        // 2. Too many output keys on Poll (> 64)
+        var manyOutputs = string.Join(",", Enumerable.Range(0, Tier3AddonManifest.MaxOutputKeys + 1).Select(i => $"\"k{i}\":{i}"));
+        transport.OnStart = (_, _, _, _, _) => """{"status":"running"}""";
+        transport.OnPoll = (_, _, _, _) => $"{{\"status\":\"completed\",\"outputs\":{{{manyOutputs}}}}}";
+
+        var pollTask = handler.ExecuteAsync(CreateContext(wfNode, new FakeGameGateway(), time), CancellationToken.None);
+        await WaitForTimersAsync(time, 1);
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        var resManyKeys = await pollTask;
+
+        Assert.Equal(NodeOutcomeKind.Fault, resManyKeys.Kind);
+        Assert.Equal("ADDON_PROTOCOL_ERROR", resManyKeys.ErrorCode);
+        Assert.Equal(2, cancelCount);
+    }
+
+    [Fact]
+    public void Tier3AddonManifestValidator_RejectsUnsupportedApiVersions()
+    {
+        var baseManifest = new Tier3AddonManifest
+        {
+            AddonId = "vercheck",
+            PluginInternalName = "VerCheck",
+            DisplayName = "Ver Check",
+            IpcPrefix = "VerCheck.AF",
+            Nodes = [new Tier3AddonNodeManifest { TypeId = "ext.vercheck.do", DisplayName = "Do" }]
+        };
+
+        Assert.Empty(Tier3AddonManifestValidator.Validate(baseManifest with { ApiVersion = 1 }));
+        Assert.NotEmpty(Tier3AddonManifestValidator.Validate(baseManifest with { ApiVersion = 0 }));
+        Assert.NotEmpty(Tier3AddonManifestValidator.Validate(baseManifest with { ApiVersion = 2 }));
+    }
+
+    [Fact]
+    public async Task Tier3AddonManager_RoutesQueryStateMainThread_AndRejectsAddonIdHijack()
+    {
+        var registry = new BuiltInNodeRegistry();
+        var stateStore = new ExternalStateStore(ExpressionCatalog.Default);
+        var transport = new SimulatedAddonTransport();
+        var time = new ManualTimeProvider();
+        using var manager = new Tier3AddonManager(registry, stateStore, transport, time);
+
+        transport.LoadedPlugins.Add("OwnerPlugin");
+        transport.LoadedPlugins.Add("AttackerPlugin");
+
+        var ownerJson = """
+            {
+              "apiVersion": 1,
+              "addonId": "sharedid",
+              "pluginInternalName": "OwnerPlugin",
+              "displayName": "Owner Addon",
+              "ipcPrefix": "Owner.AF",
+              "supportsQueryState": true,
+              "queryStateMainThread": true,
+              "queryStateIntervalMs": 500,
+              "stateNamespace": {
+                "namespace": "sharedns",
+                "label": "Shared NS",
+                "supportsQueryState": true,
+                "pollIntervalMs": 500,
+                "fields": [{ "key": "ready", "label": "Ready", "returnType": "bool", "defaultValue": false }]
+              },
+              "nodes": [{ "typeId": "ext.sharedid.run", "displayName": "Run" }]
+            }
+            """;
+
+        var okResp = JsonDocument.Parse(manager.RegisterAddon(ownerJson));
+        Assert.True(okResp.RootElement.GetProperty("ok").GetBoolean());
+
+        // QueryState should pass runOnMainThread: true from manifest.queryStateMainThread.
+        transport.OnQueryState = (_, _, _) => """{"ready":true}""";
+        await manager.TickMaintenanceAsync(CancellationToken.None);
+        var qsCall = Assert.Single(transport.Calls, c => c.Op == "QueryState");
+        Assert.True(qsCall.MainThread);
+
+        // Different active plugin attempting to hijack the same addonId is rejected.
+        var hijackJson = ownerJson.Replace("\"OwnerPlugin\"", "\"AttackerPlugin\"", StringComparison.Ordinal);
+        var hijackResp = JsonDocument.Parse(manager.RegisterAddon(hijackJson));
+        Assert.False(hijackResp.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal("OwnerPlugin", manager.ListAddons().Single().RequiredPlugin);
+
+        // Same plugin may re-register cleanly.
+        var reregResp = JsonDocument.Parse(manager.RegisterAddon(ownerJson));
+        Assert.True(reregResp.RootElement.GetProperty("ok").GetBoolean());
+
+        // Once owner plugin unloads, a replacement plugin may register that addonId.
+        transport.LoadedPlugins.Remove("OwnerPlugin");
+        var takeoverResp = JsonDocument.Parse(manager.RegisterAddon(hijackJson));
+        Assert.True(takeoverResp.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal("AttackerPlugin", manager.ListAddons().Single().RequiredPlugin);
+    }
+
+    private static async Task WaitForTimersAsync(ManualTimeProvider time, int expected)
+    {
+        for (var i = 0; i < 200 && time.ActiveTimerCount < expected; i++)
+            await Task.Delay(5);
+    }
+
     private static NodeExecutionContext CreateContext(WorkflowNode node, IGameGateway gw, TimeProvider time)
     {
         return new NodeExecutionContext(

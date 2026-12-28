@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Nodes;
 
 namespace AetherFlow.Core.Model;
@@ -290,6 +291,186 @@ public sealed class WorkflowDependencyIndex
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Infers the required pack and addon identifiers referenced by a workflow's node types,
+    /// parameter expressions/templates, completion expressions, and trigger conditions.
+    /// Returns a deterministically sorted list with <c>core.builtin</c> first when present.
+    /// </summary>
+    public static List<string> InferRequiredPacks(WorkflowGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        var packs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var extNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var node in graph.Nodes ?? [])
+        {
+            if (node is null)
+                continue;
+
+            var type = node.Type?.Trim();
+            if (!string.IsNullOrEmpty(type))
+            {
+                if (type.StartsWith("core.", StringComparison.OrdinalIgnoreCase) ||
+                    type.StartsWith("game.", StringComparison.OrdinalIgnoreCase))
+                {
+                    packs.Add(BuiltInNodeRegistry.BuiltInProviderId);
+                }
+                else if (type.StartsWith("pack.", StringComparison.OrdinalIgnoreCase))
+                {
+                    var secondDot = type.IndexOf('.', "pack.".Length);
+                    if (secondDot > "pack.".Length)
+                        packs.Add(type[..secondDot]);
+                }
+                else if (type.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
+                {
+                    var secondDot = type.IndexOf('.', "ext.".Length);
+                    if (secondDot > "ext.".Length)
+                        packs.Add(type[..secondDot]);
+                }
+            }
+
+            if (node.Config is not null)
+            {
+                foreach (var (paramKey, val) in node.Config)
+                {
+                    if (val.Kind != WorkflowValueKind.String || string.IsNullOrWhiteSpace(val.StringValue))
+                        continue;
+
+                    ScanConfigValueForExtNamespaces(type, paramKey, val.StringValue, extNamespaces);
+                }
+            }
+
+            if (node.Completion is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(node.Completion.Condition))
+                {
+                    ScanExpressionOrTemplateForExtNamespaces(node.Completion.Condition, extNamespaces);
+                }
+                if (!string.IsNullOrWhiteSpace(node.Completion.PresetTarget) &&
+                    node.Completion.PresetTarget.Contains("{{", StringComparison.Ordinal))
+                {
+                    ExpressionEvaluator.ExtractExtensionNamespacesFromTemplate(node.Completion.PresetTarget, extNamespaces);
+                }
+            }
+        }
+
+        if (graph.Triggers is not null)
+        {
+            foreach (var trigger in graph.Triggers)
+            {
+                if (trigger is not null &&
+                    !string.IsNullOrWhiteSpace(trigger.Condition) &&
+                    trigger.Condition.Contains("ext", StringComparison.OrdinalIgnoreCase))
+                {
+                    ExpressionEvaluator.ExtractExtensionNamespaces(trigger.Condition, extNamespaces);
+                }
+            }
+        }
+
+        foreach (var ns in extNamespaces)
+            packs.Add($"ext.{ns}");
+
+        if (packs.Count == 0)
+            packs.Add(BuiltInNodeRegistry.BuiltInProviderId);
+
+        return SortRequiredPacks(packs);
+    }
+
+    /// <summary>
+    /// Returns the deduplicated union of declared <see cref="WorkflowGraph.RequiredPacks"/>
+    /// and inferred references from <see cref="InferRequiredPacks"/>.
+    /// </summary>
+    public static List<string> MergeRequiredPacks(WorkflowGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        var packs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (graph.RequiredPacks is not null)
+        {
+            foreach (var raw in graph.RequiredPacks)
+            {
+                if (!string.IsNullOrWhiteSpace(raw))
+                    packs.Add(raw.Trim());
+            }
+        }
+
+        foreach (var inferred in InferRequiredPacks(graph))
+            packs.Add(inferred);
+
+        return SortRequiredPacks(packs);
+    }
+
+    private static void ScanConfigValueForExtNamespaces(
+        string? nodeType,
+        string paramKey,
+        string raw,
+        HashSet<string> target)
+    {
+        var isStructuredJson =
+            (string.Equals(nodeType, "core.transform", StringComparison.Ordinal) && string.Equals(paramKey, "fields", StringComparison.Ordinal)) ||
+            (string.Equals(nodeType, "core.return", StringComparison.Ordinal) && string.Equals(paramKey, "returnFields", StringComparison.Ordinal)) ||
+            (string.Equals(nodeType, "core.subWorkflow", StringComparison.Ordinal) && string.Equals(paramKey, "inputBindings", StringComparison.Ordinal));
+
+        if (isStructuredJson)
+        {
+            if (TransformNodeHandler.TryParseFieldsObject(raw, out var doc, out _))
+            {
+                using (doc)
+                {
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.String)
+                        {
+                            var fieldVal = prop.Value.GetString();
+                            if (!string.IsNullOrWhiteSpace(fieldVal))
+                                ScanExpressionOrTemplateForExtNamespaces(fieldVal, target);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (string.Equals(nodeType, "core.subWorkflow", StringComparison.Ordinal))
+            {
+                foreach (var entry in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var eq = entry.IndexOf('=');
+                    if (eq >= 0 && eq + 1 < entry.Length)
+                        ScanExpressionOrTemplateForExtNamespaces(entry[(eq + 1)..].Trim(), target);
+                }
+                return;
+            }
+        }
+
+        ScanExpressionOrTemplateForExtNamespaces(raw, target);
+    }
+
+    private static void ScanExpressionOrTemplateForExtNamespaces(string text, HashSet<string> target)
+    {
+        if (text.Contains("{{", StringComparison.Ordinal))
+            ExpressionEvaluator.ExtractExtensionNamespacesFromTemplate(text, target);
+
+        if (text.Contains("ext", StringComparison.OrdinalIgnoreCase))
+            ExpressionEvaluator.ExtractExtensionNamespaces(text, target);
+    }
+
+    private static List<string> SortRequiredPacks(HashSet<string> packs)
+    {
+        var result = packs.ToList();
+        result.Sort(static (a, b) =>
+        {
+            var aBuiltIn = string.Equals(a, BuiltInNodeRegistry.BuiltInProviderId, StringComparison.OrdinalIgnoreCase);
+            var bBuiltIn = string.Equals(b, BuiltInNodeRegistry.BuiltInProviderId, StringComparison.OrdinalIgnoreCase);
+            if (aBuiltIn != bBuiltIn)
+                return aBuiltIn ? -1 : 1;
+
+            var ci = StringComparer.OrdinalIgnoreCase.Compare(a, b);
+            return ci != 0 ? ci : StringComparer.Ordinal.Compare(a, b);
+        });
+        return result;
     }
 
     private static List<WorkflowReferenceEntry> GetOrAdd(Dictionary<string, List<WorkflowReferenceEntry>> map, string key)
