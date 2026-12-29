@@ -9,7 +9,7 @@ public sealed class BackgroundPeriodicWorkerTests
     {
         var tickStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseTick = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var observedTokenAccessAfterDispose = false;
+        var tickObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? tickException = null;
 
         var worker = new BackgroundPeriodicWorker(
@@ -18,8 +18,17 @@ public sealed class BackgroundPeriodicWorkerTests
             {
                 tickStarted.TrySetResult(true);
                 await releaseTick.Task;
-                // Accessing WaitHandle/IsCancellationRequested after Dispose() times out must never throw ObjectDisposedException.
-                observedTokenAccessAfterDispose = ct.IsCancellationRequested;
+                try
+                {
+                    // Accessing WaitHandle/IsCancellationRequested after Dispose() times out must never throw ObjectDisposedException.
+                    var cancelled = ct.IsCancellationRequested;
+                    tickObserved.TrySetResult(cancelled);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    tickObserved.TrySetException(ex);
+                    throw;
+                }
                 ct.ThrowIfCancellationRequested();
             },
             disposeWaitTimeout: TimeSpan.FromMilliseconds(50));
@@ -30,10 +39,11 @@ public sealed class BackgroundPeriodicWorkerTests
         Assert.False(worker.IsLoopCompleted);
         Assert.False(worker.WasCtsDisposed);
 
+        var observedTokenAccessAfterDispose = false;
         try
         {
             releaseTick.TrySetResult(true);
-            await Task.Delay(50);
+            observedTokenAccessAfterDispose = await tickObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (Exception ex)
         {

@@ -205,7 +205,7 @@ public sealed class WebUiContractTests
             "run.step",
             "run.stop",
             "run.logs",
-            "run.history",
+            "history.list",
             "run.testNode",
             "logs.clear",
             "debug.setBreakpoints",
@@ -895,5 +895,59 @@ public sealed class WebUiContractTests
         Assert.Contains(".extract-subwf-dialog", css, StringComparison.Ordinal);
         Assert.Contains("workflow.extractSubWorkflow", md, StringComparison.Ordinal);
         Assert.Contains("replaceWorkflowGraph", md, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WebStudio_A11yConsoleAndOverlayGuards_MatchContracts()
+    {
+        var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        // Every aria-modal="true" dialog must have aria-labelledby or aria-label.
+        var modalMatches = Regex.Matches(html, @"<div\b[^>]*aria-modal=""true""[^>]*>", RegexOptions.Singleline);
+        Assert.True(modalMatches.Count >= 12, $"Expected at least 12 aria-modal dialogs, found {modalMatches.Count}.");
+        foreach (Match match in modalMatches)
+        {
+            var tag = match.Value;
+            Assert.True(
+                tag.Contains("aria-labelledby=", StringComparison.Ordinal) || tag.Contains("aria-label=", StringComparison.Ordinal),
+                $"Modal dialog missing aria-labelledby or aria-label: {tag}");
+        }
+
+        // Every static button inside a role="tablist" container must carry role="tab" and aria-selected.
+        var tablistMatches = Regex.Matches(html, @"<div\b[^>]*role=""tablist""[^>]*>(.*?)</div>", RegexOptions.Singleline);
+        Assert.True(tablistMatches.Count >= 7, $"Expected at least 7 tablists, found {tablistMatches.Count}.");
+        foreach (Match match in tablistMatches)
+        {
+            var inner = match.Groups[1].Value;
+            var buttons = Regex.Matches(inner, @"<button\b[^>]*>", RegexOptions.Singleline);
+            foreach (Match btn in buttons)
+            {
+                Assert.Contains("role=\"tab\"", btn.Value, StringComparison.Ordinal);
+                Assert.Contains("aria-selected=", btn.Value, StringComparison.Ordinal);
+            }
+        }
+
+        // Dynamic tablists populated in app.js must also assign tab role / aria-selected.
+        Assert.Contains("pill.role = 'tab'", appJs, StringComparison.Ordinal);
+        Assert.Contains("btn.setAttribute('role', 'tab')", appJs, StringComparison.Ordinal);
+        Assert.Contains("setAttribute('aria-selected'", appJs, StringComparison.Ordinal);
+
+        // Global keyboard focus ring must exist.
+        Assert.Contains("button:focus-visible", css, StringComparison.Ordinal);
+        Assert.Contains("[role=\"tab\"]:focus-visible", css, StringComparison.Ordinal);
+        Assert.Contains("textarea:focus-visible", css, StringComparison.Ordinal);
+
+        // Console logs toolbar controls must exist.
+        foreach (var id in new[] { "console-logs-toolbar", "console-logs-list", "console-log-search", "btn-copy-logs" })
+        {
+            Assert.Contains($"id=\"{id}\"", html, StringComparison.Ordinal);
+        }
+
+        // STAGE_OVERLAY_SELECTOR must guard .debug-callstack-bar events.
+        var overlayMatch = Regex.Match(appJs, @"const STAGE_OVERLAY_SELECTOR = '([^']+)';");
+        Assert.True(overlayMatch.Success, "STAGE_OVERLAY_SELECTOR not found in app.js.");
+        Assert.Contains(".debug-callstack-bar", overlayMatch.Groups[1].Value, StringComparison.Ordinal);
     }
 }

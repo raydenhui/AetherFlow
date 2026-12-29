@@ -311,6 +311,14 @@ function coerceVariableDefault(raw, type) {
 }
 
 export const VALID_VAR_DIRECTIONS = ['local', 'input', 'output', 'inout'];
+export const RESERVED_VAR_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+export function isValidVariableName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  return trimmed.length > 0 && VAR_NAME_RE.test(trimmed) && !RESERVED_VAR_NAMES.has(trimmed);
+}
 
 export function normalizeVarDirection(raw) {
   const lower = String(raw || 'local').trim().toLowerCase();
@@ -3582,7 +3590,11 @@ export class GraphStore {
     this._undoStack = [];
     this._redoStack = [];
     this._savedSnapshot = null;
+    this._dirtyFlag = false;
+    this._dirtyStale = false;
     this._pendingDragBefore = null;
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     this._idCounter = 1;
     this._listeners = new Set();
 
@@ -3613,7 +3625,11 @@ export class GraphStore {
 
   get isDirty() {
     if (!this._workflow) return false;
-    return serializeWorkflow(this._workflow) !== this._savedSnapshot;
+    if (this._dirtyStale) {
+      this._dirtyFlag = serializeWorkflow(this._workflow) !== this._savedSnapshot;
+      this._dirtyStale = false;
+    }
+    return this._dirtyFlag;
   }
 
   getSnapshot() {
@@ -3626,9 +3642,10 @@ export class GraphStore {
     return () => this._listeners.delete(listener);
   }
 
-  _notify() {
+  _notify(kind = 'graph', { dirtyStale = true } = {}) {
+    if (dirtyStale) this._dirtyStale = true;
     for (const listener of this._listeners) {
-      listener(this._workflow);
+      listener(this._workflow, kind);
     }
   }
 
@@ -3638,8 +3655,12 @@ export class GraphStore {
       this._undoStack = [];
       this._redoStack = [];
       this._savedSnapshot = null;
+      this._dirtyFlag = false;
+      this._dirtyStale = false;
       this._pendingDragBefore = null;
-      this._notify();
+      this._pendingDragKind = 'layout';
+      this._pendingEditKey = null;
+      this._notify('graph', { dirtyStale: false });
       return null;
     }
 
@@ -3647,8 +3668,12 @@ export class GraphStore {
     this._undoStack = [];
     this._redoStack = [];
     this._pendingDragBefore = null;
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     this._savedSnapshot = serializeWorkflow(this._workflow);
-    this._notify();
+    this._dirtyFlag = false;
+    this._dirtyStale = false;
+    this._notify('graph', { dirtyStale: false });
     return this._workflow;
   }
 
@@ -3667,7 +3692,7 @@ export class GraphStore {
     if (recordHistory) {
       this._pushUndo(before);
     }
-    this._notify();
+    this._notify('graph');
     return true;
   }
 
@@ -3675,7 +3700,9 @@ export class GraphStore {
     if (!this._workflow) return;
     this.commitSnapshot();
     this._savedSnapshot = serializeWorkflow(this._workflow);
-    this._notify();
+    this._dirtyFlag = false;
+    this._dirtyStale = false;
+    this._notify('graph', { dirtyStale: false });
   }
 
   _pushUndo(beforeJson) {
@@ -3687,24 +3714,33 @@ export class GraphStore {
   }
 
   _flushPendingDrag() {
-    if (this._pendingDragBefore === null || !this._workflow) return false;
+    if (this._pendingDragBefore === null || !this._workflow) {
+      this._pendingEditKey = null;
+      this._pendingDragKind = 'layout';
+      return false;
+    }
     const before = this._pendingDragBefore;
     this._pendingDragBefore = null;
+    this._pendingEditKey = null;
+    this._pendingDragKind = 'layout';
     if (before !== serializeWorkflow(this._workflow)) {
       this._pushUndo(before);
+      this._dirtyStale = true;
       return true;
     }
+    this._dirtyStale = true;
     return false;
   }
 
   /**
    * Commit a batched drag sequence (created via `moveNode(..., false)` or `updateEdge(..., false)`)
-   * as a single undo entry if anything actually changed.
+   * or coalesced text edit as a single undo entry if anything actually changed.
    */
   commitSnapshot() {
+    const kind = this._pendingDragKind || 'graph';
     const pushed = this._flushPendingDrag();
     if (pushed) {
-      this._notify();
+      this._notify(kind);
     }
     return pushed;
   }
@@ -3718,7 +3754,7 @@ export class GraphStore {
     const prev = this._undoStack.pop();
     this._redoStack.push(current);
     this._workflow = JSON.parse(prev);
-    this._notify();
+    this._notify('graph');
     return true;
   }
 
@@ -3734,7 +3770,7 @@ export class GraphStore {
       this._undoStack.shift();
     }
     this._workflow = JSON.parse(next);
-    this._notify();
+    this._notify('graph');
     return true;
   }
 
@@ -3797,7 +3833,7 @@ export class GraphStore {
 
     this._workflow.nodes.push(node);
     this._pushUndo(before);
-    this._notify();
+    this._notify('graph');
     return node;
   }
 
@@ -3817,15 +3853,19 @@ export class GraphStore {
       const before = serializeWorkflow(this._workflow);
       node.position = { x: nextX, y: nextY };
       this._pushUndo(before);
-      this._notify();
+      this._notify('layout');
       return true;
     }
 
     if (this._pendingDragBefore === null) {
       this._pendingDragBefore = serializeWorkflow(this._workflow);
     }
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     node.position = { x: nextX, y: nextY };
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 
@@ -3861,27 +3901,53 @@ export class GraphStore {
         u.node.position = { x: u.x, y: u.y };
       }
       this._pushUndo(before);
-      this._notify();
+      this._notify('layout');
       return true;
     }
 
     if (this._pendingDragBefore === null) {
       this._pendingDragBefore = serializeWorkflow(this._workflow);
     }
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     for (const u of updates) {
       u.node.position = { x: u.x, y: u.y };
     }
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 
-  updateNode(id, patch) {
+  updateNode(id, patch, options = true) {
     if (!this._workflow || !patch || typeof patch !== 'object') return null;
     const node = this.getNode(id);
     if (!node) return null;
 
-    this._flushPendingDrag();
-    const before = serializeWorkflow(this._workflow);
+    const recordHistory = typeof options === 'boolean'
+      ? options
+      : (options && options.recordHistory !== undefined ? Boolean(options.recordHistory) : true);
+    const coalesceKey = options && typeof options === 'object' && typeof options.coalesceKey === 'string'
+      ? options.coalesceKey
+      : null;
+
+    let before = null;
+    if (recordHistory) {
+      this._flushPendingDrag();
+      before = serializeWorkflow(this._workflow);
+    } else {
+      if (
+        this._pendingDragBefore !== null &&
+        (this._pendingDragKind !== 'graph' || this._pendingEditKey !== coalesceKey)
+      ) {
+        this._flushPendingDrag();
+      }
+      if (this._pendingDragBefore === null) {
+        this._pendingDragBefore = serializeWorkflow(this._workflow);
+        this._pendingDragKind = 'graph';
+        this._pendingEditKey = coalesceKey;
+      }
+    }
 
     if (typeof patch.label === 'string') {
       node.label = patch.label;
@@ -3941,9 +4007,15 @@ export class GraphStore {
       }
     }
 
-    if (serializeWorkflow(this._workflow) !== before) {
-      this._pushUndo(before);
-      this._notify();
+    if (recordHistory) {
+      if (serializeWorkflow(this._workflow) !== before) {
+        this._pushUndo(before);
+        this._notify('graph');
+      }
+    } else {
+      this._dirtyFlag = true;
+      this._dirtyStale = false;
+      this._notify('graph', { dirtyStale: false });
     }
 
     return node;
@@ -4157,7 +4229,7 @@ export class GraphStore {
     }
 
     this._pushUndo(before);
-    this._notify();
+    this._notify('layout');
     return true;
   }
 
@@ -4199,7 +4271,7 @@ export class GraphStore {
 
     this._workflow.edges.push(edge);
     this._pushUndo(before);
-    this._notify();
+    this._notify('graph');
     return edge;
   }
 
@@ -4225,14 +4297,18 @@ export class GraphStore {
       applyPatch();
       if (serializeWorkflow(this._workflow) !== before) {
         this._pushUndo(before);
-        this._notify();
+        this._notify('layout');
       }
     } else {
       if (this._pendingDragBefore === null) {
         this._pendingDragBefore = serializeWorkflow(this._workflow);
       }
+      this._pendingDragKind = 'layout';
+      this._pendingEditKey = null;
       applyPatch();
-      this._notify();
+      this._dirtyFlag = true;
+      this._dirtyStale = false;
+      this._notify('layout', { dirtyStale: false });
     }
 
     return edge;
@@ -4509,7 +4585,7 @@ export class GraphStore {
 
     if (serializeWorkflow(this._workflow) !== before) {
       this._pushUndo(before);
-      this._notify();
+      this._notify('layout');
       return true;
     }
     return false;
@@ -4635,21 +4711,22 @@ export class GraphStore {
   addVariable(name, def = {}) {
     if (!this._workflow || typeof name !== 'string') return false;
     const key = name.trim();
-    if (key.length === 0) return false;
+    if (!isValidVariableName(key)) return false;
     if (Object.prototype.hasOwnProperty.call(this._workflow.variables, key)) return false;
 
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
     this._workflow.variables[key] = normalizeVariableDef(key, def);
     this._pushUndo(before);
-    this._notify();
+    this._dirtyStale = true;
+    this._notify('graph');
     return true;
   }
 
   renameVariable(oldName, newName) {
     if (!this._workflow || typeof oldName !== 'string' || typeof newName !== 'string') return false;
     const trimmedNew = newName.trim();
-    if (trimmedNew.length === 0 || trimmedNew === oldName) return false;
+    if (!isValidVariableName(trimmedNew) || trimmedNew === oldName) return false;
     if (!Object.prototype.hasOwnProperty.call(this._workflow.variables, oldName)) return false;
     if (Object.prototype.hasOwnProperty.call(this._workflow.variables, trimmedNew)) return false;
 
@@ -4671,43 +4748,68 @@ export class GraphStore {
     this._workflow.variables = rebuilt;
 
     this._pushUndo(before);
-    this._notify();
+    this._dirtyStale = true;
+    this._notify('graph');
     return true;
   }
 
-  updateVariable(name, patch) {
-    if (!this._workflow || typeof name !== 'string' || !patch || typeof patch !== 'object') return false;
-    if (!Object.prototype.hasOwnProperty.call(this._workflow.variables, name)) return false;
+  /**
+   * Atomically rename and update an existing variable in a single undo entry.
+   */
+  saveVariable(oldName, newName, patch) {
+    if (!this._workflow || typeof oldName !== 'string' || typeof newName !== 'string' || !patch || typeof patch !== 'object') {
+      return false;
+    }
+    const trimmedNew = newName.trim();
+    if (!isValidVariableName(trimmedNew)) return false;
+    if (!Object.prototype.hasOwnProperty.call(this._workflow.variables, oldName)) return false;
+    if (trimmedNew !== oldName && Object.prototype.hasOwnProperty.call(this._workflow.variables, trimmedNew)) {
+      return false;
+    }
 
     this._flushPendingDrag();
     const before = serializeWorkflow(this._workflow);
-    const current = this._workflow.variables[name];
-
+    const current = this._workflow.variables[oldName];
     const nextType = patch.type !== undefined && VALID_VAR_TYPES.has(patch.type)
       ? patch.type
       : (VALID_VAR_TYPES.has(current.type) ? current.type : 'string');
-
     const rawDefault = Object.prototype.hasOwnProperty.call(patch, 'default')
       ? patch.default
       : current.default;
+    const rawLabel = typeof patch.label === 'string' && patch.label.trim() !== ''
+      ? patch.label
+      : ((current.label && current.label !== oldName) ? current.label : trimmedNew);
 
-    const nextDef = normalizeVariableDef(name, {
+    const nextDef = normalizeVariableDef(trimmedNew, {
       type: nextType,
       default: rawDefault,
       exposed: patch.exposed !== undefined ? Boolean(patch.exposed) : Boolean(current.exposed),
-      label: typeof patch.label === 'string' && patch.label.trim() !== '' ? patch.label : (current.label || name),
+      label: rawLabel,
       direction: patch.direction !== undefined ? patch.direction : current.direction,
       required: patch.required !== undefined ? Boolean(patch.required) : Boolean(current.required),
       description: patch.description !== undefined ? patch.description : current.description
     });
 
-    this._workflow.variables[name] = nextDef;
+    const rebuilt = {};
+    for (const [k, v] of Object.entries(this._workflow.variables)) {
+      if (k === oldName) {
+        rebuilt[trimmedNew] = nextDef;
+      } else {
+        rebuilt[k] = v;
+      }
+    }
+    this._workflow.variables = rebuilt;
 
     if (serializeWorkflow(this._workflow) !== before) {
       this._pushUndo(before);
-      this._notify();
+      this._dirtyStale = true;
+      this._notify('graph');
     }
     return true;
+  }
+
+  updateVariable(name, patch) {
+    return this.saveVariable(name, name, patch);
   }
 
   deleteVariable(name) {
@@ -4718,7 +4820,8 @@ export class GraphStore {
     const before = serializeWorkflow(this._workflow);
     delete this._workflow.variables[name];
     this._pushUndo(before);
-    this._notify();
+    this._dirtyStale = true;
+    this._notify('graph');
     return true;
   }
 
@@ -4729,7 +4832,8 @@ export class GraphStore {
     const before = serializeWorkflow(this._workflow);
     this._workflow.name = next;
     this._pushUndo(before);
-    this._notify();
+    this._dirtyStale = true;
+    this._notify('graph');
     return true;
   }
 
@@ -4745,7 +4849,8 @@ export class GraphStore {
     }
     if (serializeWorkflow(this._workflow) !== before) {
       this._pushUndo(before);
-      this._notify();
+      this._dirtyStale = true;
+      this._notify('graph');
       return true;
     }
     return false;
@@ -4796,7 +4901,8 @@ export class GraphStore {
 
     this._workflow.annotations.push(annotation);
     this._pushUndo(before);
-    this._notify();
+    this._dirtyStale = true;
+    this._notify('layout');
     return annotation;
   }
 
@@ -4810,6 +4916,8 @@ export class GraphStore {
       before = serializeWorkflow(this._workflow);
     } else {
       if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+      this._pendingDragKind = 'layout';
+      this._pendingEditKey = null;
     }
 
     if (typeof patch.kind === 'string' && (patch.kind === 'note' || patch.kind === 'frame')) {
@@ -4831,13 +4939,16 @@ export class GraphStore {
     if (recordHistory) {
       if (serializeWorkflow(this._workflow) !== before) {
         this._pushUndo(before);
-        this._notify();
+        this._dirtyStale = true;
+        this._notify('layout');
         return true;
       }
       return false;
     }
 
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 
@@ -4853,13 +4964,18 @@ export class GraphStore {
       const before = serializeWorkflow(this._workflow);
       ann.position = { x: rx, y: ry };
       this._pushUndo(before);
-      this._notify();
+      this._dirtyStale = true;
+      this._notify('layout');
       return true;
     }
 
     if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     ann.position = { x: rx, y: ry };
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 
@@ -4875,6 +4991,8 @@ export class GraphStore {
       before = serializeWorkflow(this._workflow);
     } else {
       if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+      this._pendingDragKind = 'layout';
+      this._pendingEditKey = null;
     }
 
     ann.position = { x: rx, y: ry };
@@ -4894,13 +5012,16 @@ export class GraphStore {
     if (recordHistory) {
       if (serializeWorkflow(this._workflow) !== before) {
         this._pushUndo(before);
-        this._notify();
+        this._dirtyStale = true;
+        this._notify('layout');
         return true;
       }
       return false;
     }
 
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 
@@ -4917,14 +5038,19 @@ export class GraphStore {
       ann.width = rw;
       ann.height = rh;
       this._pushUndo(before);
-      this._notify();
+      this._dirtyStale = true;
+      this._notify('layout');
       return true;
     }
 
     if (this._pendingDragBefore === null) this._pendingDragBefore = serializeWorkflow(this._workflow);
+    this._pendingDragKind = 'layout';
+    this._pendingEditKey = null;
     ann.width = rw;
     ann.height = rh;
-    this._notify();
+    this._dirtyFlag = true;
+    this._dirtyStale = false;
+    this._notify('layout', { dirtyStale: false });
     return true;
   }
 

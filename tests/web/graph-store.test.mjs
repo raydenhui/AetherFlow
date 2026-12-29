@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GraphStore,
+  RESERVED_VAR_NAMES,
   parseConfigValue,
   inferGhostPorts,
   computeFitView,
-  isParameterVisible
+  isParameterVisible,
+  isValidVariableName
 } from '../../src/AetherFlow.Plugin/Resources/Web/graph-store.js';
 
 const START_SCHEMA = {
@@ -500,4 +502,126 @@ test('GraphStore.load normalizes legacy game.closeAddons without mode to specifi
   store.updateNode('n_close', { config: { mode: 'all' } });
   assert.equal(store.isDirty, true);
   assert.equal(store.getNode('n_close').config.mode, 'all');
+});
+
+test('GraphStore emits layout vs graph change kinds and tracks drag dirty state accurately', () => {
+  const store = new GraphStore({
+    id: 'kinds-wf',
+    name: 'Kinds WF',
+    nodes: [
+      { id: 'n_start', type: 'core.start', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+      { id: 'n_log', type: 'core.log', label: 'Log', position: { x: 200, y: 0 }, config: { message: 'a' } }
+    ],
+    edges: [
+      { id: 'e1', fromNode: 'n_start', fromPort: 'exec.out', toNode: 'n_log', toPort: 'exec.in' }
+    ]
+  });
+
+  const events = [];
+  store.subscribe((_wf, kind) => events.push(kind));
+
+  store.moveNode('n_log', 250, 10, false);
+  assert.equal(store.isDirty, true);
+  assert.equal(events.at(-1), 'layout');
+
+  store.moveNode('n_log', 200, 0, false);
+  store.commitSnapshot();
+  assert.equal(store.isDirty, false);
+
+  store.moveNodes({ n_log: { x: 260, y: 20 } }, false);
+  store.commitSnapshot();
+  assert.equal(store.isDirty, true);
+  assert.equal(events.at(-1), 'layout');
+
+  store.updateEdge('e1', { label: 'go' }, false);
+  assert.equal(events.at(-1), 'layout');
+  store.commitSnapshot();
+
+  store.updateNode('n_log', { config: { message: 'b' } });
+  assert.equal(events.at(-1), 'graph');
+
+  store.undo();
+  assert.equal(events.at(-1), 'graph');
+});
+
+test('GraphStore.updateNode coalesces text edits per coalesceKey into single undo entries', () => {
+  const store = new GraphStore({
+    id: 'coalesce-wf',
+    name: 'Coalesce WF',
+    nodes: [
+      { id: 'n_start', type: 'core.start', label: 'Start', position: { x: 0, y: 0 }, config: {} },
+      { id: 'n_log', type: 'core.log', label: 'Log', position: { x: 200, y: 0 }, config: { message: '' } }
+    ],
+    edges: []
+  });
+
+  store.updateNode('n_log', { config: { message: 'h' } }, { recordHistory: false, coalesceKey: 'n_log:message' });
+  store.updateNode('n_log', { config: { message: 'he' } }, { recordHistory: false, coalesceKey: 'n_log:message' });
+  store.updateNode('n_log', { config: { message: 'hello' } }, { recordHistory: false, coalesceKey: 'n_log:message' });
+  assert.equal(store.isDirty, true);
+  assert.equal(store.undoCount, 0);
+
+  store.commitSnapshot();
+  assert.equal(store.undoCount, 1);
+  assert.equal(store.getNode('n_log').config.message, 'hello');
+
+  // Switching coalesceKey flushes previous edit into its own undo entry.
+  store.updateNode('n_log', { config: { message: 'world' } }, { recordHistory: false, coalesceKey: 'n_log:message' });
+  store.updateNode('n_log', { label: 'Log Step' }, { recordHistory: false, coalesceKey: 'n_log:label' });
+  store.commitSnapshot();
+  assert.equal(store.undoCount, 3);
+
+  assert.equal(store.undo(), true);
+  assert.equal(store.getNode('n_log').label, 'Log');
+  assert.equal(store.getNode('n_log').config.message, 'world');
+
+  assert.equal(store.undo(), true);
+  assert.equal(store.getNode('n_log').config.message, 'hello');
+
+  assert.equal(store.undo(), true);
+  assert.equal(store.getNode('n_log').config.message, '');
+});
+
+test('GraphStore validates variable identifiers against spaces, punctuation, and prototype keys and supports atomic saveVariable', () => {
+  assert.ok(RESERVED_VAR_NAMES.has('__proto__'));
+  assert.ok(RESERVED_VAR_NAMES.has('constructor'));
+  assert.ok(RESERVED_VAR_NAMES.has('prototype'));
+
+  assert.equal(isValidVariableName('maxLoops'), true);
+  assert.equal(isValidVariableName('_flag_1'), true);
+  assert.equal(isValidVariableName(''), false);
+  assert.equal(isValidVariableName('bad name'), false);
+  assert.equal(isValidVariableName('bad-name'), false);
+  assert.equal(isValidVariableName('1stVar'), false);
+  assert.equal(isValidVariableName('__proto__'), false);
+  assert.equal(isValidVariableName('constructor'), false);
+  assert.equal(isValidVariableName('prototype'), false);
+
+  const store = new GraphStore({
+    id: 'var-wf',
+    name: 'Var WF',
+    nodes: [{ id: 'n_start', type: 'core.start', label: 'Start', position: { x: 0, y: 0 }, config: {} }],
+    edges: [],
+    variables: {}
+  });
+
+  assert.equal(store.addVariable('bad name', { type: 'string', default: '' }), false);
+  assert.equal(store.addVariable('__proto__', { type: 'string', default: '' }), false);
+  assert.equal(store.addVariable('constructor', { type: 'string', default: '' }), false);
+  assert.equal(store.addVariable('prototype', { type: 'string', default: '' }), false);
+  assert.equal(store.addVariable('count', { type: 'int', default: 1 }), true);
+  assert.equal(store.renameVariable('count', 'bad-name'), false);
+  assert.equal(store.renameVariable('count', '__proto__'), false);
+  assert.equal(store.undoCount, 1);
+
+  // Atomic rename + edit records exactly 1 undo step.
+  assert.equal(store.saveVariable('count', 'totalRuns', { type: 'int', default: 5, label: 'Total Runs', exposed: true }), true);
+  assert.equal(store.undoCount, 2);
+  assert.equal(store.workflow.variables.count, undefined);
+  assert.equal(store.workflow.variables.totalRuns.default, 5);
+  assert.equal(store.workflow.variables.totalRuns.label, 'Total Runs');
+
+  assert.equal(store.undo(), true);
+  assert.equal(store.workflow.variables.totalRuns, undefined);
+  assert.equal(store.workflow.variables.count.default, 1);
 });

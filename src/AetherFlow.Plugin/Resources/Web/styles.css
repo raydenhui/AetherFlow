@@ -5166,3 +5166,62 @@ textarea.input {
     transition: none !important;
   }
 }
+
+/* Global Keyboard Focus Ring (Dark & Light Themes) */
+button:focus-visible,
+[role="tab"]:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Console Logs Toolbar & Incremental List */
+.console-logs-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--panel-bg, var(--surface));
+  z-index: 2;
+}
+.console-logs-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.console-logs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.console-log-search {
+  width: 100%;
+  height: 28px;
+  font-size: 11.5px;
+}
+
+/* Clickable Offline / Expired Bridge Status Pill */
+#ws-pill {
+  transition: filter 120ms ease, transform 120ms ease;
+}
+#ws-pill.chip-err,
+#ws-pill.chip-warn {
+  cursor: pointer;
+}
+#ws-pill.chip-err:hover,
+#ws-pill.chip-warn:hover {
+  filter: brightness(1.12);
+}
+#ws-pill.chip-ok {
+  cursor: default;
+}

@@ -41,6 +41,7 @@ import {
   isEdgePinnedAbove,
   isParameterVisible,
   isShareCode,
+  isValidVariableName,
   mergeValidationIssues,
   minimapPointToPan,
   normalizeExtensionListPayload,
@@ -79,11 +80,15 @@ import {
 import {
   cssEscape,
   escapeHtml,
+  filterLogEntries,
   formatExtensionValue,
   formatLiveVarDisplay,
+  formatLogsForClipboard,
   formatTriggerSource,
   getEffectivePin as resolveEffectivePin,
-  hexToRgba
+  hexToRgba,
+  matchesLogFilter,
+  normalizeLogEntry
 } from './studio-helpers.js';
 
 const token = extractAndSanitizeSessionToken({
@@ -235,11 +240,35 @@ const state = {
 
   consoleOpen: false,
   consoleTab: 'logs',
+  logLevelFilter: 'all',
+  logSearch: '',
+  logsDirty: false,
   dialogSubmit: null,
   dialogRequireCtrl: false,
   dialogConfirmLabel: 'Confirm',
   ctrlHeld: false
 };
+
+let coalescedTextEditTimer = null;
+
+function flushCoalescedTextEdit() {
+  if (coalescedTextEditTimer !== null) {
+    clearTimeout(coalescedTextEditTimer);
+    coalescedTextEditTimer = null;
+  }
+  store.commitSnapshot();
+}
+
+function updateNodeTextCoalesced(nodeId, patch, coalesceKey) {
+  store.updateNode(nodeId, patch, { recordHistory: false, coalesceKey });
+  if (coalescedTextEditTimer !== null) {
+    clearTimeout(coalescedTextEditTimer);
+  }
+  coalescedTextEditTimer = setTimeout(() => {
+    coalescedTextEditTimer = null;
+    store.commitSnapshot();
+  }, 800);
+}
 
 function getSingleSelectedNodeId() {
   if (state.selectedNodeIds.size !== 1) return null;
@@ -443,6 +472,10 @@ const els = {
   btnClearLogs: $('btn-clear-logs'),
   btnCloseConsole: $('btn-close-console'),
   consoleLogsPane: $('console-logs-pane'),
+  consoleLogsToolbar: $('console-logs-toolbar'),
+  consoleLogsList: $('console-logs-list'),
+  consoleLogSearch: $('console-log-search'),
+  btnCopyLogs: $('btn-copy-logs'),
   consoleValPane: $('console-val-pane'),
   consoleHistoryPane: $('console-history-pane'),
 
@@ -568,15 +601,15 @@ function portClass(portId) {
   return 'port-default';
 }
 
-function defaultPortColor(portId, isLoop = false) {
-  const style = getComputedStyle(document.documentElement);
-  if (portId === 'exec.body') return style.getPropertyValue('--edge-body').trim() || '#8b5cf6';
-  if (portId === 'exec.done') return style.getPropertyValue('--edge-done').trim() || '#14b8a6';
-  if (portId === 'exec.true') return style.getPropertyValue('--edge-true').trim() || '#10b981';
-  if (portId === 'exec.false') return style.getPropertyValue('--edge-false').trim() || '#f59e0b';
-  if (portId === 'exec.error') return style.getPropertyValue('--edge-error').trim() || '#f43f5e';
-  if (isLoop) return style.getPropertyValue('--edge-loop').trim() || '#a78bfa';
-  return style.getPropertyValue('--edge-default').trim() || '#526285';
+function defaultPortColor(portId, isLoop = false, palette = null) {
+  const p = palette || resolveEdgePalette();
+  if (portId === 'exec.body') return p.body;
+  if (portId === 'exec.done') return p.done;
+  if (portId === 'exec.true') return p.true;
+  if (portId === 'exec.false') return p.false;
+  if (portId === 'exec.error') return p.error;
+  if (isLoop) return p.loop;
+  return p.default;
 }
 
 function t(key, params = null, fallback = null) {
@@ -668,19 +701,26 @@ function applyTheme(theme) {
   if (state.activeView === 'editor') renderEdges();
 }
 
-function setBridgeStatus(mode, detail = '') {
+function setBridgeStatus(mode, detail = '', meta = null) {
   state.connected = mode === 'online';
   state.bridgeStatusMode = mode;
   state.bridgeStatusDetail = detail;
+  const likelyExpired = Boolean(mode === 'offline' && meta && meta.likelyExpired);
+  const expiredHint = t('bridge.sessionExpiredHint', null, 'Session expired? Re-open from /af web');
   const label = mode === 'online'
     ? t('bridge.online', null, 'Online')
-    : (mode === 'connecting' ? t('bridge.connecting', null, 'Connecting') : detail || t('bridge.offline', null, 'Offline'));
+    : (mode === 'connecting'
+      ? t('bridge.connecting', null, 'Connecting')
+      : (likelyExpired ? expiredHint : (detail || t('bridge.offline', null, 'Offline'))));
   els.dashBridgeStatus.className = `bridge-status is-${mode}`;
   els.dashBridgeStatus.innerHTML = `<span class="chip-dot"></span><span>${escapeHtml(label)}</span>`;
   els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
 
   els.wsPillText.textContent = mode === 'online' ? t('bridge.connected', null, 'Connected') : label;
   els.wsPill.className = `chip ${mode === 'online' ? 'chip-ok' : (mode === 'connecting' ? 'chip-warn' : 'chip-err')}`;
+  els.wsPill.title = mode === 'online'
+    ? 'Loopback WebSocket bridge connected'
+    : (likelyExpired ? expiredHint : `${label} — click to retry immediately`);
 }
 
 // =============================================================================
@@ -701,18 +741,24 @@ function addLocalLog(level, message, nodeId = null) {
 }
 
 function appendLogEntry(entry) {
-  if (!entry) return;
-  const time = entry.timestampUtc ? new Date(entry.timestampUtc).toTimeString().slice(0, 8) : new Date().toTimeString().slice(0, 8);
-  const normalized = {
-    time,
-    level: String(entry.level || 'INFO').toUpperCase(),
-    nodeId: entry.nodeId || null,
-    message: String(entry.message || '')
-  };
+  const normalized = normalizeLogEntry(entry);
+  if (!normalized) return;
   state.logs.unshift(normalized);
   if (state.logs.length > 200) state.logs.pop();
   els.consoleLastMsg.textContent = (normalized.nodeId ? `[${normalized.nodeId}] ` : '') + normalized.message;
-  renderLogs();
+  if (!state.consoleOpen || state.consoleTab !== 'logs') {
+    state.logsDirty = true;
+    return;
+  }
+  if (!matchesLogFilter(normalized, state.logLevelFilter, state.logSearch)) return;
+  const host = els.consoleLogsList || els.consoleLogsPane;
+  if (!host) return;
+  const emptyNote = host.querySelector('.empty-note');
+  if (emptyNote) emptyNote.remove();
+  host.prepend(buildLogRowElement(normalized));
+  while (host.children.length > 200) {
+    host.removeChild(host.lastElementChild);
+  }
 }
 
 function applyNodeSchemas(schemas) {
@@ -861,12 +907,11 @@ async function reloadExtensionPacks() {
 
 async function handleBridgeOpen() {
   try {
-    const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload, i18nBundle] = await Promise.all([
+    const [schemas, exprCatalog, settings, logs, trigStatus, extPayload, i18nBundle] = await Promise.all([
       rpc('registry.getNodeSchemas'),
       rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
       rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
       rpc('run.logs').catch(() => []),
-      rpc('run.history').catch(() => []),
       rpc('triggers.status').catch(() => null),
       rpc('extensions.list').catch(() => null),
       rpc('i18n.getBundle').catch(() => null)
@@ -878,16 +923,29 @@ async function handleBridgeOpen() {
     applyTriggersStatus(trigStatus);
     if (extPayload) applyExtensionsPayload(extPayload);
 
-    state.logs = [];
+    const nextLogs = [];
     if (Array.isArray(logs)) {
-      for (const entry of logs) appendLogEntry(entry);
+      for (const entry of logs) {
+        const norm = normalizeLogEntry(entry);
+        if (norm) nextLogs.push(norm);
+      }
+      nextLogs.reverse();
+      if (nextLogs.length > 200) nextLogs.length = 200;
     }
-    state.history = Array.isArray(history) ? history : [];
-    state.historyTotalCount = state.history.length;
+    state.logs = nextLogs;
+    if (nextLogs.length > 0) {
+      const top = nextLogs[0];
+      els.consoleLastMsg.textContent = (top.nodeId ? `[${top.nodeId}] ` : '') + top.message;
+    }
+    if (state.consoleOpen && state.consoleTab === 'logs') {
+      state.logsDirty = false;
+      renderLogs();
+    } else {
+      state.logsDirty = true;
+    }
+
     state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
     state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
-    updateExecutionBadge();
-    renderHistoryPane();
     refreshExecutionHistory().catch(() => {});
 
     await refreshWorkflowList();
@@ -914,7 +972,7 @@ function handleBridgeEvent(event, payload) {
     applyRunStateIncremental();
     const st = String((state.run && state.run.status) || '').toLowerCase();
     if (st === 'completed' || st === 'faulted' || st === 'aborted') {
-      refreshExecutionHistory().catch(() => {});
+      scheduleRefreshExecutionHistory(150);
     }
   } else if (event === 'run.log') {
     appendLogEntry(payload);
@@ -970,7 +1028,7 @@ function handleBridgeEvent(event, payload) {
 const wsClient = new StudioWsClient({
   url: wsUrl,
   createSocket: (url) => new WebSocket(url),
-  onStatusChange: (mode, detail) => setBridgeStatus(mode, detail),
+  onStatusChange: (mode, detail, meta) => setBridgeStatus(mode, detail, meta),
   onOpen: () => { handleBridgeOpen(); },
   onEvent: (event, payload) => handleBridgeEvent(event, payload)
 });
@@ -1175,24 +1233,37 @@ function renderValidationPane() {
   }
 }
 
+function buildLogRowElement(l) {
+  const row = document.createElement('div');
+  row.className = `log-row log-${l.level}`;
+  row.innerHTML = `
+    <div class="log-row-meta">
+      <span class="log-level">${escapeHtml(l.level)}${l.nodeId ? ` · ${escapeHtml(l.nodeId)}` : ''}</span>
+      <span class="log-time">${escapeHtml(l.time)}</span>
+    </div>
+    <div class="log-msg">${escapeHtml(l.message)}</div>
+  `;
+  return row;
+}
+
 function renderLogs() {
-  els.consoleLogsPane.innerHTML = '';
+  const host = els.consoleLogsList || els.consoleLogsPane;
+  if (!host) return;
+  host.innerHTML = '';
   if (state.logs.length === 0) {
-    els.consoleLogsPane.innerHTML = '<div class="empty-note">No log entries yet. Press Run or Step to execute.</div>';
+    host.innerHTML = '<div class="empty-note">No log entries yet. Press Run or Step to execute.</div>';
     return;
   }
-  for (const l of state.logs) {
-    const row = document.createElement('div');
-    row.className = `log-row log-${l.level}`;
-    row.innerHTML = `
-      <div class="log-row-meta">
-        <span class="log-level">${escapeHtml(l.level)}${l.nodeId ? ` · ${escapeHtml(l.nodeId)}` : ''}</span>
-        <span class="log-time">${escapeHtml(l.time)}</span>
-      </div>
-      <div class="log-msg">${escapeHtml(l.message)}</div>
-    `;
-    els.consoleLogsPane.appendChild(row);
+  const filtered = filterLogEntries(state.logs, state.logLevelFilter, state.logSearch);
+  if (filtered.length === 0) {
+    host.innerHTML = '<div class="empty-note">No logs match the current filter.</div>';
+    return;
   }
+  const frag = document.createDocumentFragment();
+  for (const l of filtered) {
+    frag.appendChild(buildLogRowElement(l));
+  }
+  host.appendChild(frag);
 }
 
 function updateExecutionBadge() {
@@ -1201,7 +1272,23 @@ function updateExecutionBadge() {
   }
 }
 
+let refreshHistoryTimer = null;
+
+function scheduleRefreshExecutionHistory(delayMs = 150) {
+  if (refreshHistoryTimer !== null) {
+    clearTimeout(refreshHistoryTimer);
+  }
+  refreshHistoryTimer = setTimeout(() => {
+    refreshHistoryTimer = null;
+    refreshExecutionHistory().catch(() => {});
+  }, delayMs);
+}
+
 async function refreshExecutionHistory() {
+  if (refreshHistoryTimer !== null) {
+    clearTimeout(refreshHistoryTimer);
+    refreshHistoryTimer = null;
+  }
   if (!state.connected) return;
   try {
     const res = await rpc('history.list', { limit: 1000, offset: 0 });
@@ -1234,7 +1321,7 @@ function handleRemoteHistoryChanged(evt) {
     state.historyDetailsById.clear();
     if (evt.kind === 'cleared') state.expandedRunIds.clear();
   }
-  refreshExecutionHistory().catch(() => {});
+  scheduleRefreshExecutionHistory(150);
 }
 
 async function loadExecutionDetail(runId) {
@@ -1361,7 +1448,11 @@ function renderExecutionsView() {
   els.execStatAborted.textContent = String(stats.aborted);
 
   document.querySelectorAll('[data-exec-stat]').forEach((b) => b.classList.toggle('active', b.dataset.execStat === state.execStatusFilter));
-  document.querySelectorAll('[data-exec-filter]').forEach((b) => b.classList.toggle('active', b.dataset.execFilter === state.execStatusFilter));
+  document.querySelectorAll('[data-exec-filter]').forEach((b) => {
+    const active = b.dataset.execFilter === state.execStatusFilter;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
 
   const persistTag = state.historyPersistEnabled ? 'stored' : 'in-memory';
   els.execRetentionPill.textContent = `${state.historyTotalCount} / ${state.historyMaxRecords} ${persistTag}`;
@@ -1743,7 +1834,11 @@ function renderDashboard() {
   els.statInvalid.textContent = String(invCount);
 
   document.querySelectorAll('[data-stat-filter]').forEach((c) => c.classList.toggle('active', c.dataset.statFilter === state.dashFilter));
-  document.querySelectorAll('[data-dash-filter]').forEach((p) => p.classList.toggle('active', p.dataset.dashFilter === state.dashFilter));
+  document.querySelectorAll('[data-dash-filter]').forEach((p) => {
+    const active = p.dataset.dashFilter === state.dashFilter;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   els.dashViewList.classList.toggle('active', state.dashView === 'list');
   els.dashViewGrid.classList.toggle('active', state.dashView === 'grid');
   els.dashWfList.className = `wf-collection mode-${state.dashView}`;
@@ -1926,8 +2021,11 @@ function openLeftDock(tab = 'nodes') {
   els.leftDock.classList.remove('collapsed');
   els.dockReopenBar.classList.add('hidden');
   els.tabNodes.classList.toggle('active', tab === 'nodes');
+  els.tabNodes.setAttribute('aria-selected', tab === 'nodes' ? 'true' : 'false');
   els.tabVars.classList.toggle('active', tab === 'vars');
+  els.tabVars.setAttribute('aria-selected', tab === 'vars' ? 'true' : 'false');
   els.tabGame.classList.toggle('active', tab === 'game');
+  els.tabGame.setAttribute('aria-selected', tab === 'game' ? 'true' : 'false');
   els.paneNodes.classList.toggle('hidden', tab !== 'nodes');
   els.paneVars.classList.toggle('hidden', tab !== 'vars');
   els.paneGame.classList.toggle('hidden', tab !== 'game');
@@ -3420,7 +3518,7 @@ function applyStageTransform() {
   if (els.stageContainer.scrollTop !== 0) els.stageContainer.scrollTop = 0;
   els.canvasStage.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
-  renderMinimap();
+  scheduleRenderMinimap();
 }
 
 const ANNOTATION_SWATCH_HEX = {
@@ -3957,8 +4055,9 @@ function buildInlineQuickEditor(node, schema) {
     <label><span>Node Title</span><span class="mono" style="color:var(--muted);font-size:9.5px;">${escapeHtml(node.id)}</span></label>
     <input class="inline-field-input inline-title-input" value="${escapeHtml(node.label || '')}" placeholder="${escapeHtml(schema ? schema.displayName : node.type)}" />
   `;
-  titleField.querySelector('input').addEventListener('input', (e) => {
-    store.updateNode(node.id, { label: e.target.value });
+  const inlineTitleInp = titleField.querySelector('input');
+  inlineTitleInp.addEventListener('input', (e) => {
+    updateNodeTextCoalesced(node.id, { label: e.target.value }, `${node.id}:label`);
     const nextTitle = e.target.value || (schema ? schema.displayName : node.type);
     const cardTitle = wrap.closest('.node-card')?.querySelector('.node-title');
     if (cardTitle) { cardTitle.textContent = nextTitle; cardTitle.title = nextTitle; }
@@ -3968,6 +4067,7 @@ function buildInlineQuickEditor(node, schema) {
       if (inspLabel && document.activeElement !== inspLabel) inspLabel.value = e.target.value;
     }
   });
+  inlineTitleInp.addEventListener('blur', flushCoalescedTextEdit);
   wrap.appendChild(titleField);
 
   if (!schema) {
@@ -3982,10 +4082,27 @@ function buildInlineQuickEditor(node, schema) {
       const prevH = card ? card.offsetHeight : 0;
       const latest = store.getNode(node.id);
       const cfg = (latest && latest.config) || node.config || {};
+      let visibilityChanged = false;
       for (const entry of inlineFields) {
-        entry.el.classList.toggle('hidden', !isParameterVisible(entry.param, cfg, schema.parameters || []));
+        const shouldHide = !isParameterVisible(entry.param, cfg, schema.parameters || []);
+        if (entry.el.classList.contains('hidden') !== shouldHide) visibilityChanged = true;
+        entry.el.classList.toggle('hidden', shouldHide);
       }
       if (rerenderEdgesOnResize && card && card.offsetHeight !== prevH) renderEdges();
+      return visibilityChanged;
+    };
+    const syncInspectorInlineParam = (param, rawValue) => {
+      if (getSingleSelectedNodeId() !== node.id) return;
+      const group = els.inspBody.querySelector(`.field-group[data-param-key="${cssEscape(param.key)}"]`);
+      if (!group) return;
+      const ctrl = group.querySelector('input, textarea');
+      if (ctrl && document.activeElement !== ctrl) {
+        ctrl.value = String(rawValue ?? '');
+      }
+      const exprNow = param.fieldType === 'expression' || String(rawValue ?? '').includes('{{');
+      if (ctrl) ctrl.classList.toggle('is-expression', exprNow);
+      group.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === (exprNow ? 'expr' : 'fixed')));
+      group.querySelector('.quick-vars')?.classList.toggle('hidden', !exprNow);
     };
     for (const p of (schema.parameters || []).slice(0, 4)) {
       const val = node.config[p.key] !== undefined ? node.config[p.key] : p.defaultValue;
@@ -4009,14 +4126,28 @@ function buildInlineQuickEditor(node, schema) {
       } else {
         const isExpr = String(val ?? '').includes('{{') || p.fieldType === 'expression';
         field.innerHTML = `<label><span>${escapeHtml(p.label)}</span><span class="mono inline-fx-tag ${isExpr ? '' : 'hidden'}" style="color:var(--accent);font-size:9.5px;">fx</span></label><input class="inline-field-input ${isExpr ? 'is-expr' : ''}" data-inline-param="${escapeHtml(p.key)}" value="${escapeHtml(String(val ?? ''))}" />`;
-        field.querySelector('input').addEventListener('input', (e) => {
-          store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
+        const inlineInp = field.querySelector('input');
+        inlineInp.addEventListener('input', (e) => {
+          const prevCfg = (store.getNode(node.id)?.config) || {};
+          const prevVis = (schema.parameters || [])
+            .map((sp) => (isParameterVisible(sp, prevCfg, schema.parameters || []) ? '1' : '0'))
+            .join('');
+          updateNodeTextCoalesced(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } }, `${node.id}:config.${p.key}`);
+          const nextCfg = (store.getNode(node.id)?.config) || {};
+          const nextVis = (schema.parameters || [])
+            .map((sp) => (isParameterVisible(sp, nextCfg, schema.parameters || []) ? '1' : '0'))
+            .join('');
           const exprNow = String(e.target.value).includes('{{') || p.fieldType === 'expression';
           e.target.classList.toggle('is-expr', exprNow);
           field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
           syncInlineVisibility(true);
-          if (getSingleSelectedNodeId() === node.id) renderInspector();
+          if (prevVis !== nextVis) {
+            if (getSingleSelectedNodeId() === node.id) renderInspector();
+          } else {
+            syncInspectorInlineParam(p, e.target.value);
+          }
         });
+        inlineInp.addEventListener('blur', flushCoalescedTextEdit);
       }
       inlineFields.push({ param: p, el: field });
       wrap.appendChild(field);
@@ -4373,15 +4504,110 @@ function renderCanvas() {
 
     els.nodeLayer.appendChild(card);
   }
+  invalidateDragGeometryCache();
   renderEdges();
   renderSelectionBar();
   patchCanvasValidationBadges();
 }
 
-function getPortCenter(nodeId, portId, dir) {
+let edgeRenderRaf = 0;
+let minimapRenderRaf = 0;
+let draftWireRaf = 0;
+let dragGeometryCache = null;
+
+function cancelPendingEdgeUpdates() {
+  if (edgeRenderRaf) {
+    cancelAnimationFrame(edgeRenderRaf);
+    edgeRenderRaf = 0;
+  }
+  if (draftWireRaf) {
+    cancelAnimationFrame(draftWireRaf);
+    draftWireRaf = 0;
+  }
+}
+
+function scheduleRenderEdges() {
+  if (edgeRenderRaf) return;
+  edgeRenderRaf = requestAnimationFrame(() => {
+    edgeRenderRaf = 0;
+    renderEdges();
+  });
+}
+
+function scheduleRenderMinimap() {
+  if (minimapRenderRaf) return;
+  minimapRenderRaf = requestAnimationFrame(() => {
+    minimapRenderRaf = 0;
+    renderMinimap();
+  });
+}
+
+function scheduleDraftWireUpdate() {
+  if (draftWireRaf) return;
+  draftWireRaf = requestAnimationFrame(() => {
+    draftWireRaf = 0;
+    updateDraftWireOnly();
+  });
+}
+
+function invalidateDragGeometryCache() {
+  dragGeometryCache = null;
+}
+
+function captureDragGeometryCache() {
+  const wf = store.workflow;
+  if (!wf) {
+    dragGeometryCache = null;
+    return;
+  }
+  const stageRect = els.canvasStage.getBoundingClientRect();
+  const zoom = state.zoom || 1;
+  const nodes = new Map();
+  for (const node of wf.nodes) {
+    const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
+    const w = card && card.offsetWidth > 0 ? card.offsetWidth : (node.type === 'core.start' ? 210 : 284);
+    const h = card && card.offsetHeight > 0 ? card.offsetHeight : (node.type === 'core.start' ? 128 : 225);
+    const ports = new Map();
+    if (card) {
+      card.querySelectorAll('.port-dot').forEach((dot) => {
+        const dotRect = dot.getBoundingClientRect();
+        const key = `${dot.dataset.dir}:${dot.dataset.port}`;
+        ports.set(key, {
+          dx: (dotRect.left + dotRect.width / 2 - stageRect.left) / zoom - node.position.x,
+          dy: (dotRect.top + dotRect.height / 2 - stageRect.top) / zoom - node.position.y
+        });
+      });
+    }
+    nodes.set(node.id, { w, h, ports });
+  }
+  dragGeometryCache = nodes;
+}
+
+function resolveEdgePalette() {
+  const style = getComputedStyle(document.documentElement);
+  return {
+    body: style.getPropertyValue('--edge-body').trim() || '#8b5cf6',
+    done: style.getPropertyValue('--edge-done').trim() || '#14b8a6',
+    true: style.getPropertyValue('--edge-true').trim() || '#10b981',
+    false: style.getPropertyValue('--edge-false').trim() || '#f59e0b',
+    error: style.getPropertyValue('--edge-error').trim() || '#f43f5e',
+    loop: style.getPropertyValue('--edge-loop').trim() || '#a78bfa',
+    default: style.getPropertyValue('--edge-default').trim() || '#526285'
+  };
+}
+
+function getPortCenter(nodeId, portId, dir, cachedStageRect = null) {
+  if (dragGeometryCache) {
+    const cachedNode = dragGeometryCache.get(nodeId);
+    const node = store.getNode(nodeId);
+    const off = cachedNode && cachedNode.ports.get(`${dir}:${portId}`);
+    if (node && off) {
+      return { x: node.position.x + off.dx, y: node.position.y + off.dy };
+    }
+  }
   const dot = els.nodeLayer.querySelector(`.port-dot[data-node="${cssEscape(nodeId)}"][data-port="${cssEscape(portId)}"][data-dir="${cssEscape(dir)}"]`);
   if (!dot) return null;
-  const stageRect = els.canvasStage.getBoundingClientRect();
+  const stageRect = cachedStageRect || els.canvasStage.getBoundingClientRect();
   const dotRect = dot.getBoundingClientRect();
   return {
     x: (dotRect.left + dotRect.width / 2 - stageRect.left) / state.zoom,
@@ -4390,6 +4616,10 @@ function getPortCenter(nodeId, portId, dir) {
 }
 
 function getNodeDimensions(node) {
+  if (dragGeometryCache) {
+    const cached = dragGeometryCache.get(node.id);
+    if (cached) return { w: cached.w, h: cached.h };
+  }
   const card = els.nodeLayer.querySelector(`.node-card[data-node-id="${cssEscape(node.id)}"]`);
   return {
     w: card && card.offsetWidth > 0 ? card.offsetWidth : (node.type === 'core.start' ? 210 : 284),
@@ -4430,6 +4660,41 @@ function shouldRenderEdgeInOverlay(ed, isLoopBack) {
   return state.selectedEdgeId === ed.id || (Boolean(activeEdgeId) && activeEdgeId === ed.id);
 }
 
+function clearDraftWire() {
+  const existing = els.edgeOverlayLayer.querySelector('.edge-draft');
+  if (existing) existing.remove();
+}
+
+function updateDraftWireOnly() {
+  const wf = store.workflow;
+  const c = state.connectingFrom;
+  if (!wf || !c) {
+    clearDraftWire();
+    return;
+  }
+  const stageRect = els.canvasStage.getBoundingClientRect();
+  const start = getPortCenter(c.nodeId, c.port, c.dir, stageRect);
+  if (!start) {
+    clearDraftWire();
+    return;
+  }
+  const backEdgeIds = computeBackEdgeIds(wf);
+  const a = c.dir === 'out' ? start : state.mouseCanvas;
+  const b = c.dir === 'out' ? state.mouseCanvas : start;
+  const { d } = computeEdgeGeometry(a, b, null, wf, {
+    backEdgeIds,
+    defaultEdgeStyle: state.settings.defaultEdgeStyle,
+    measureFn: getNodeDimensions
+  });
+  let draft = els.edgeOverlayLayer.querySelector('.edge-draft');
+  if (!draft) {
+    draft = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    draft.setAttribute('class', 'edge-draft');
+    els.edgeOverlayLayer.appendChild(draft);
+  }
+  draft.setAttribute('d', d);
+}
+
 function renderEdges() {
   els.edgeLayer.innerHTML = '';
   els.edgeOverlayLayer.innerHTML = '';
@@ -4442,10 +4707,12 @@ function renderEdges() {
   const backEdgeIds = computeBackEdgeIds(wf);
   const activeEdgeId = state.run && state.run.lastEdgeId;
   const multiSelected = state.selectedNodeIds.size > 1;
+  const stageRect = dragGeometryCache ? null : els.canvasStage.getBoundingClientRect();
+  const edgePalette = resolveEdgePalette();
 
   for (const ed of wf.edges) {
-    const a = getPortCenter(ed.fromNode, ed.fromPort, 'out');
-    const b = getPortCenter(ed.toNode, ed.toPort, 'in');
+    const a = getPortCenter(ed.fromNode, ed.fromPort, 'out', stageRect);
+    const b = getPortCenter(ed.toNode, ed.toPort, 'in', stageRect);
     if (!a || !b) continue;
 
     const geom = computeEdgeGeometry(a, b, ed, wf, {
@@ -4458,7 +4725,7 @@ function renderEdges() {
     const targetDefs = floating ? overDefs : baseDefs;
     const layerKey = floating ? 'over' : 'base';
 
-    const color = ed.color || defaultPortColor(ed.fromPort, geom.isLoopBack);
+    const color = ed.color || defaultPortColor(ed.fromPort, geom.isLoopBack, edgePalette);
     const isSelected = state.selectedEdgeId === ed.id;
     const isBendEdit = state.bendEditEdgeId === ed.id;
     const isPickerTarget = Boolean(state.quickPicker && state.quickPicker.edgeId === ed.id);
@@ -4479,10 +4746,10 @@ function renderEdges() {
       e.preventDefault();
       e.stopPropagation();
       selectEdge(ed.id);
-      const stageRect = els.canvasStage.getBoundingClientRect();
+      const rect = els.canvasStage.getBoundingClientRect();
       openEdgeContextMenu(e.clientX, e.clientY, ed.id, {
-        x: (e.clientX - stageRect.left) / state.zoom,
-        y: (e.clientY - stageRect.top) / state.zoom
+        x: (e.clientX - rect.left) / state.zoom,
+        y: (e.clientY - rect.top) / state.zoom
       });
     };
 
@@ -4595,6 +4862,7 @@ function renderEdges() {
       insertG.setAttribute('class', 'edge-insert-g');
       insertG.setAttribute('transform', 'translate(-12, 0)');
       insertG.setAttribute('role', 'button');
+      insertG.setAttribute('tabindex', '0');
       insertG.setAttribute('aria-label', 'Insert node on wire');
       const insCirc = document.createElementNS(ns, 'circle');
       insCirc.setAttribute('r', '10');
@@ -4608,11 +4876,18 @@ function renderEdges() {
         if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
         e.stopPropagation();
       });
-      insertG.addEventListener('click', (e) => {
+      const activateInsert = (e) => {
         if (isHandModeActive()) return;
         e.stopPropagation();
         const r = insertG.getBoundingClientRect();
         openWireInsertPicker(ed.id, r.left + r.width / 2, r.bottom + 8, { x: geom.hx, y: geom.hy });
+      };
+      insertG.addEventListener('click', activateInsert);
+      insertG.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          activateInsert(e);
+        }
       });
       insertG.addEventListener('contextmenu', openCtxForEdge);
       pillG.appendChild(insertG);
@@ -4621,6 +4896,7 @@ function renderEdges() {
       delG.setAttribute('class', 'edge-del-g');
       delG.setAttribute('transform', 'translate(12, 0)');
       delG.setAttribute('role', 'button');
+      delG.setAttribute('tabindex', '0');
       delG.setAttribute('aria-label', 'Disconnect wire');
       const circ = document.createElementNS(ns, 'circle');
       circ.setAttribute('r', '10');
@@ -4634,7 +4910,7 @@ function renderEdges() {
         if (e.button === 1 || (e.button === 0 && isHandModeActive())) return;
         e.stopPropagation();
       });
-      delG.addEventListener('click', (e) => {
+      const activateDelete = (e) => {
         if (isHandModeActive()) return;
         e.stopPropagation();
         closeQuickNodePicker();
@@ -4642,6 +4918,13 @@ function renderEdges() {
           if (state.selectedEdgeId === ed.id) selectEdge(null);
           renderCanvas();
           showToast('Disconnected wire');
+        }
+      };
+      delG.addEventListener('click', activateDelete);
+      delG.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          activateDelete(e);
         }
       });
       delG.addEventListener('contextmenu', openCtxForEdge);
@@ -4671,21 +4954,7 @@ function renderEdges() {
   }
 
   if (state.connectingFrom) {
-    const c = state.connectingFrom;
-    const start = getPortCenter(c.nodeId, c.port, c.dir);
-    if (start) {
-      const a = c.dir === 'out' ? start : state.mouseCanvas;
-      const b = c.dir === 'out' ? state.mouseCanvas : start;
-      const { d } = computeEdgeGeometry(a, b, null, wf, {
-        backEdgeIds,
-        defaultEdgeStyle: state.settings.defaultEdgeStyle,
-        measureFn: getNodeDimensions
-      });
-      const draft = document.createElementNS(ns, 'path');
-      draft.setAttribute('d', d);
-      draft.setAttribute('class', 'edge-draft');
-      els.edgeOverlayLayer.appendChild(draft);
-    }
+    updateDraftWireOnly();
   }
 }
 
@@ -5468,7 +5737,7 @@ function openCanvasContextMenu(clientX, clientY, canvasPos) {
     addCtxSep(menu);
     addCtxItem(menu, 'Tidy Layout (No Overlap)', () => autoLayout());
     addCtxItem(menu, 'Fit Graph to View', () => fitView());
-    addCtxItem(menu, 'Reset Zoom (100%)', () => { state.zoom = 1; applyStageTransform(); renderEdges(); });
+    addCtxItem(menu, 'Reset Zoom (100%)', () => { state.zoom = 1; applyStageTransform(); });
 
     addCtxSep(menu);
     addCtxItem(menu, 'Inspect Game State', () => openLeftDock('game'));
@@ -5947,7 +6216,9 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       </div>
     </div>
   `;
-  metaSec.querySelector('.f-node-label').addEventListener('input', (e) => { store.updateNode(node.id, { label: e.target.value }); onAnyChange(); });
+  const nodeLabelInp = metaSec.querySelector('.f-node-label');
+  nodeLabelInp.addEventListener('input', (e) => { updateNodeTextCoalesced(node.id, { label: e.target.value }, `${node.id}:label`); onAnyChange(); });
+  nodeLabelInp.addEventListener('blur', flushCoalescedTextEdit);
   metaSec.querySelector('.f-node-bp').addEventListener('change', () => { toggleBreakpoint(node.id); });
   const disabledCb = metaSec.querySelector('.f-node-disabled');
   if (disabledCb) {
@@ -6130,12 +6401,13 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       }
       inp.addEventListener('focus', () => { state.activeInputEl = { input: inp, nodeId: node.id, key: p.key, fieldType: p.fieldType }; });
       inp.addEventListener('input', (e) => {
-        store.updateNode(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } });
+        updateNodeTextCoalesced(node.id, { config: { [p.key]: parseConfigValue(e.target.value, p.fieldType) } }, `${node.id}:config.${p.key}`);
         syncExprUI(e.target.value);
         syncItemBadge(e.target.value);
         syncParamVisibility();
         onAnyChange();
       });
+      inp.addEventListener('blur', flushCoalescedTextEdit);
       group.querySelectorAll('.mode-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const trimmed = inp.value.trim();
@@ -6276,9 +6548,15 @@ function buildResilienceForm(container, node, { onAnyChange }) {
       <div class="field-help">If a node exceeds Timeout or fails after Max Retries, execution routes to its <strong>OnError</strong> port if connected, otherwise faults safely.</div>
     </div>
   `;
-  sec.querySelector('.r-to').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { timeoutMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
-  sec.querySelector('.r-re').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { maxRetries: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
-  sec.querySelector('.r-dl').addEventListener('input', (e) => { store.updateNode(node.id, { resilience: { retryDelayMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }); onAnyChange(); });
+  const rTo = sec.querySelector('.r-to');
+  const rRe = sec.querySelector('.r-re');
+  const rDl = sec.querySelector('.r-dl');
+  rTo.addEventListener('input', (e) => { updateNodeTextCoalesced(node.id, { resilience: { timeoutMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }, `${node.id}:resilience.timeoutMs`); onAnyChange(); });
+  rRe.addEventListener('input', (e) => { updateNodeTextCoalesced(node.id, { resilience: { maxRetries: Math.max(0, parseInt(e.target.value, 10) || 0) } }, `${node.id}:resilience.maxRetries`); onAnyChange(); });
+  rDl.addEventListener('input', (e) => { updateNodeTextCoalesced(node.id, { resilience: { retryDelayMs: Math.max(0, parseInt(e.target.value, 10) || 0) } }, `${node.id}:resilience.retryDelayMs`); onAnyChange(); });
+  rTo.addEventListener('blur', flushCoalescedTextEdit);
+  rRe.addEventListener('blur', flushCoalescedTextEdit);
+  rDl.addEventListener('blur', flushCoalescedTextEdit);
   container.appendChild(sec);
 }
 
@@ -6399,16 +6677,18 @@ function buildCompletionForm(container, node, schema, { onAnyChange, onRefresh =
   });
 
   targetInp.addEventListener('input', (e) => {
-    store.updateNode(node.id, { completion: { presetTarget: e.target.value } });
+    updateNodeTextCoalesced(node.id, { completion: { presetTarget: e.target.value } }, `${node.id}:completion.presetTarget`);
     syncCompletionUi();
     onAnyChange();
   });
+  targetInp.addEventListener('blur', flushCoalescedTextEdit);
   targetInp.addEventListener('focus', () => { state.activeInputEl = { input: targetInp, fieldType: 'string' }; });
 
   condInp.addEventListener('input', (e) => {
-    store.updateNode(node.id, { completion: { condition: e.target.value } });
+    updateNodeTextCoalesced(node.id, { completion: { condition: e.target.value } }, `${node.id}:completion.condition`);
     onAnyChange();
   });
+  condInp.addEventListener('blur', flushCoalescedTextEdit);
   condInp.addEventListener('focus', () => { state.activeInputEl = { input: condInp, fieldType: 'expression' }; });
 
   details.querySelectorAll('.c-before-chip').forEach((chip) => {
@@ -6479,7 +6759,11 @@ function renderInspector() {
   els.inspNodeId.textContent = node.id;
   els.btnDupNode.classList.toggle('hidden', isStart);
   els.btnDelNode.classList.toggle('hidden', isStart);
-  document.querySelectorAll('[data-insp-tab]').forEach((t) => t.classList.toggle('active', t.dataset.inspTab === state.inspectorTab));
+  document.querySelectorAll('[data-insp-tab]').forEach((t) => {
+    const active = t.dataset.inspTab === state.inspectorTab;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   els.inspBody.innerHTML = '';
 
   const onAnyChange = () => {
@@ -6496,7 +6780,11 @@ function renderInspector() {
       onOpenCompletion: () => { state.inspectorTab = 'resilience'; renderInspector(); }
     });
     if (state.focusParamKey) {
-      const target = els.inspBody.querySelector(`.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] input, .field-group[data-param-key="${cssEscape(state.focusParamKey)}"] select`);
+      const target = els.inspBody.querySelector(
+        `.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] input, ` +
+        `.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] select, ` +
+        `.field-group[data-param-key="${cssEscape(state.focusParamKey)}"] textarea`
+      );
       if (target) {
         target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
         target.focus({ preventScroll: true });
@@ -7433,11 +7721,18 @@ function syncConsoleDrawer() {
   els.consoleDrawer.classList.toggle('closed', !state.consoleOpen);
   els.consolePill.classList.toggle('is-open', state.consoleOpen);
   els.ctabLogs.classList.toggle('active', state.consoleTab === 'logs');
+  els.ctabLogs.setAttribute('aria-selected', state.consoleTab === 'logs' ? 'true' : 'false');
   els.ctabVal.classList.toggle('active', state.consoleTab === 'val');
+  els.ctabVal.setAttribute('aria-selected', state.consoleTab === 'val' ? 'true' : 'false');
   els.ctabHistory.classList.toggle('active', state.consoleTab === 'history');
+  els.ctabHistory.setAttribute('aria-selected', state.consoleTab === 'history' ? 'true' : 'false');
   els.consoleLogsPane.classList.toggle('hidden', state.consoleTab !== 'logs');
   els.consoleValPane.classList.toggle('hidden', state.consoleTab !== 'val');
   els.consoleHistoryPane.classList.toggle('hidden', state.consoleTab !== 'history');
+  if (state.consoleOpen && state.consoleTab === 'logs' && state.logsDirty) {
+    state.logsDirty = false;
+    renderLogs();
+  }
 }
 
 // =============================================================================
@@ -8121,6 +8416,8 @@ function renderTemplatesGallery() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `nodes-cat-pill${templatesCategory === cat ? ' active' : ''}`;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', templatesCategory === cat ? 'true' : 'false');
     btn.textContent = cat === 'all' ? t('wf.all', null, 'All') : cat;
     btn.addEventListener('click', () => {
       templatesCategory = cat;
@@ -8500,7 +8797,7 @@ function openVariableDialog(existingKey = null) {
     title: existing ? `Edit Variable "${existingKey}"` : 'Add Workflow Variable',
     confirmLabel: existing ? 'Save Variable' : 'Add Variable',
     bodyHtml: `
-      <div><label class="field-label" style="display:block;margin-bottom:5px;">Variable Name</label><input id="d-vname" class="input mono" value="${escapeHtml(existingKey || '')}" placeholder="e.g. maxLoops" /></div>
+      <div><label class="field-label" style="display:block;margin-bottom:5px;">Variable Name</label><input id="d-vname" class="input mono" value="${escapeHtml(existingKey || '')}" placeholder="e.g. maxLoops" /><div id="d-vname-err" class="field-hint hidden" style="color:var(--danger);margin-top:4px;"></div></div>
       <div class="resilience-grid">
         <div><label class="field-label" style="display:block;margin-bottom:5px;">Type</label>
           <select id="d-vtype" class="input">
@@ -8534,6 +8831,9 @@ function openVariableDialog(existingKey = null) {
       const required = root.querySelector('#d-vreq').checked;
       const exposed = root.querySelector('#d-vexp').checked;
       if (!name) throw new Error('Variable name is required.');
+      if (!isValidVariableName(name)) {
+        throw new Error('Use letters, digits, and underscores only (cannot start with a digit or use reserved names like __proto__).');
+      }
       if (type === 'json') {
         const trimmed = defVal.trim();
         if (trimmed === '') {
@@ -8548,15 +8848,29 @@ function openVariableDialog(existingKey = null) {
       }
       const varDef = { type, direction, default: defVal, exposed, required, label: label || name, description };
       if (existing) {
-        if (name !== existingKey && !store.renameVariable(existingKey, name)) throw new Error(`Variable "${name}" already exists.`);
-        store.updateVariable(name, varDef);
+        if (!store.saveVariable(existingKey, name, varDef)) throw new Error(`Variable "${name}" already exists or is invalid.`);
       } else {
-        if (!store.addVariable(name, varDef)) throw new Error(`Variable "${name}" already exists.`);
+        if (!store.addVariable(name, varDef)) throw new Error(`Variable "${name}" already exists or is invalid.`);
       }
       refreshAfterVariableChange();
       showToast(existing ? `Updated "${name}"` : `Added variable "${name}"`);
     }
   });
+  const nameInput = document.getElementById('d-vname');
+  const nameErr = document.getElementById('d-vname-err');
+  if (nameInput && nameErr) {
+    const syncNameValidity = () => {
+      const raw = nameInput.value.trim();
+      const invalid = raw.length > 0 && !isValidVariableName(raw);
+      nameErr.textContent = invalid
+        ? 'Use letters, digits, and underscores only (cannot start with a digit or use __proto__/constructor/prototype).'
+        : '';
+      nameErr.classList.toggle('hidden', !invalid);
+      nameInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    };
+    nameInput.addEventListener('input', syncNameValidity);
+    syncNameValidity();
+  }
 }
 
 function downloadJsonFile(id, jsonText) {
@@ -8792,7 +9106,7 @@ async function saveWorkflow() {
   }
 }
 
-function syncToolbar() {
+function syncToolbar(_wf = null, changeKind = 'graph') {
   els.dirtyPill.classList.toggle('hidden', !store.isDirty);
   els.btnUndo.disabled = !store.canUndo;
   els.btnRedo.disabled = !store.canRedo;
@@ -8801,7 +9115,7 @@ function syncToolbar() {
     const opt = els.wfSelect.querySelector(`option[value="${cssEscape(store.workflow.id)}"]`);
     if (opt && opt.textContent !== store.workflow.name) opt.textContent = store.workflow.name;
     els.wfSelect.title = store.workflow.name;
-    if (state.connected) {
+    if (state.connected && changeKind !== 'layout') {
       scheduleValidation();
       scheduleWatchWorkflow(false);
     }
@@ -9059,6 +9373,22 @@ if (els.gsSearch) {
   });
 }
 
+// Clickable Bridge Status Pill Reconnect
+if (els.wsPill) {
+  const triggerBridgeReconnect = () => {
+    if (!state.connected) {
+      wsClient.reconnectNow();
+    }
+  };
+  els.wsPill.addEventListener('click', triggerBridgeReconnect);
+  els.wsPill.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      triggerBridgeReconnect();
+    }
+  });
+}
+
 // Console Drawer
 els.consolePill.addEventListener('click', toggleConsoleDrawer);
 els.btnCloseConsole.addEventListener('click', closeConsoleDrawer);
@@ -9069,17 +9399,51 @@ els.ctabHistory.addEventListener('click', () => {
   state.consoleTab = 'history';
   syncConsoleDrawer();
   if (state.connected) {
-    rpc('run.history').then((h) => { state.history = Array.isArray(h) ? h : []; renderHistoryPane(); }).catch(() => {});
+    refreshExecutionHistory().catch(() => {});
   }
 });
 els.btnClearLogs.addEventListener('click', async () => {
   state.logs = [];
+  state.logsDirty = false;
   els.consoleLastMsg.textContent = 'Logs cleared.';
   renderLogs();
   if (state.connected) {
     rpc('logs.clear').catch(() => {});
   }
 });
+if (els.consoleLogsToolbar) {
+  els.consoleLogsToolbar.querySelectorAll('[data-log-level]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.logLevelFilter = btn.dataset.logLevel || 'all';
+      els.consoleLogsToolbar.querySelectorAll('[data-log-level]').forEach((b) => {
+        b.classList.toggle('active', (b.dataset.logLevel || 'all') === state.logLevelFilter);
+      });
+      renderLogs();
+    });
+  });
+}
+if (els.consoleLogSearch) {
+  els.consoleLogSearch.addEventListener('input', (e) => {
+    state.logSearch = e.target.value || '';
+    renderLogs();
+  });
+}
+if (els.btnCopyLogs) {
+  els.btnCopyLogs.addEventListener('click', async () => {
+    const filtered = filterLogEntries(state.logs, state.logLevelFilter, state.logSearch);
+    const text = formatLogsForClipboard(filtered);
+    if (!text) {
+      showToast('No matching logs to copy.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`Copied ${filtered.length} log line(s).`);
+    } catch {
+      showToast('Clipboard copy failed.');
+    }
+  });
+}
 
 // Edge Customizer
 els.edgeStyleTabs.querySelectorAll('[data-edge-style]').forEach((btn) => {
@@ -9411,7 +9775,9 @@ function syncCanvasToolMode() {
   }
   if (els.btnToolSelect && els.btnToolPan) {
     els.btnToolSelect.classList.toggle('active', !handActive);
+    els.btnToolSelect.setAttribute('aria-selected', !handActive ? 'true' : 'false');
     els.btnToolPan.classList.toggle('active', handActive);
+    els.btnToolPan.setAttribute('aria-selected', handActive ? 'true' : 'false');
   }
 }
 
@@ -9473,7 +9839,6 @@ function zoomAtClientPoint(clientX, clientY, factor) {
   state.pan.y = Math.round(my - (my - state.pan.y) * (nextZoom / oldZoom));
   state.zoom = nextZoom;
   applyStageTransform();
-  renderEdges();
 }
 
 function finishActivePointerInteraction(e = null, canceled = false) {
@@ -9482,8 +9847,12 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     state.draggingNodes = null;
     for (const item of d.items) item.cardEl.classList.remove('is-dragging');
     releaseStagePointer(d.pointerId);
+    cancelPendingEdgeUpdates();
+    invalidateDragGeometryCache();
     if (d.moved) {
       store.commitSnapshot();
+      renderEdges();
+      scheduleRenderMinimap();
     } else if (!canceled && d.collapseTargetId) {
       selectNode(d.collapseTargetId, true);
     }
@@ -9522,7 +9891,9 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     const b = state.draggingEdgeBend;
     state.draggingEdgeBend = null;
     releaseStagePointer(b.pointerId);
+    cancelPendingEdgeUpdates();
     store.commitSnapshot();
+    renderEdges();
     renderEdgeCustomizer();
   }
 
@@ -9537,6 +9908,8 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     const a = state.draggingAnnotation;
     state.draggingAnnotation = null;
     releaseStagePointer(a.pointerId);
+    cancelPendingEdgeUpdates();
+    invalidateDragGeometryCache();
     store.commitSnapshot();
     renderAnnotations();
     renderEdges();
@@ -9564,6 +9937,8 @@ function finishActivePointerInteraction(e = null, canceled = false) {
     const src = state.connectingFrom;
     state.connectingFrom = null;
     releaseStagePointer(src.pointerId);
+    cancelPendingEdgeUpdates();
+    clearDraftWire();
     if (!canceled && e && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
       const hitEl = document.elementFromPoint(e.clientX, e.clientY);
       const dot = hitEl && hitEl.closest ? hitEl.closest('.port-dot') : null;
@@ -9607,8 +9982,8 @@ els.btnToolSelect.addEventListener('click', () => setCanvasTool('select'));
 els.btnToolPan.addEventListener('click', () => setCanvasTool('pan'));
 els.btnUndo.addEventListener('click', () => { if (store.undo()) syncAfterHistoryJump(); });
 els.btnRedo.addEventListener('click', () => { if (store.redo()) syncAfterHistoryJump(); });
-els.btnZoomIn.addEventListener('click', () => { state.zoom = Math.min(1.8, Math.round((state.zoom + 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
-els.btnZoomOut.addEventListener('click', () => { state.zoom = Math.max(0.35, Math.round((state.zoom - 0.1) * 100) / 100); applyStageTransform(); renderEdges(); });
+els.btnZoomIn.addEventListener('click', () => { state.zoom = Math.min(1.8, Math.round((state.zoom + 0.1) * 100) / 100); applyStageTransform(); });
+els.btnZoomOut.addEventListener('click', () => { state.zoom = Math.max(0.35, Math.round((state.zoom - 0.1) * 100) / 100); applyStageTransform(); });
 els.btnFit.addEventListener('click', fitView);
 els.btnAutoLayout.addEventListener('click', autoLayout);
 els.btnMinimap.addEventListener('click', () => toggleMinimap());
@@ -9678,7 +10053,7 @@ els.stageContainer.addEventListener('drop', (e) => {
   });
 });
 
-const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .edge-customizer, .selection-bar, .canvas-minimap, .context-menu, .quick-picker, .modal-backdrop, .dropdown-menu';
+const STAGE_OVERLAY_SELECTOR = '.floating-dock, .inspector-drawer, .console-drawer-left, .canvas-dock-bottom, .console-pill, .dock-reopen-bar, .debug-callstack-bar, .edge-customizer, .selection-bar, .canvas-minimap, .context-menu, .quick-picker, .modal-backdrop, .dropdown-menu';
 
 els.stageContainer.addEventListener('contextmenu', (e) => {
   const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
@@ -9789,7 +10164,9 @@ els.stageContainer.addEventListener('wheel', (e) => {
 
 window.addEventListener('pointermove', (e) => {
   if (state.activeView !== 'editor') return;
-  state.mouseCanvas = clientToCanvas(e.clientX, e.clientY);
+  if (state.marquee || state.draggingEdgeBend || state.connectingFrom) {
+    state.mouseCanvas = clientToCanvas(e.clientX, e.clientY);
+  }
 
   if (state.pendingEdgeHitDrag) {
     const ph = state.pendingEdgeHitDrag;
@@ -9797,6 +10174,7 @@ window.addEventListener('pointermove', (e) => {
     if (dist < EDGE_BEND_DRAG_THRESHOLD_PX) return;
     state.pendingEdgeHitDrag = null;
     state.draggingEdgeBend = { pointerId: ph.pointerId, edgeId: ph.edgeId };
+    state.mouseCanvas = clientToCanvas(e.clientX, e.clientY);
     selectEdge(ph.edgeId);
   }
 
@@ -9807,6 +10185,7 @@ window.addEventListener('pointermove', (e) => {
       if (dist < DRAG_THRESHOLD_PX) return;
       d.moved = true;
       for (const item of d.items) item.cardEl.classList.add('is-dragging');
+      captureDragGeometryCache();
     }
 
     const rawDx = (e.clientX - d.startClientX) / state.zoom;
@@ -9829,7 +10208,8 @@ window.addEventListener('pointermove', (e) => {
       item.cardEl.style.top = `${ny}px`;
     }
     store.moveNodes(positions, false);
-    renderEdges();
+    scheduleRenderEdges();
+    scheduleRenderMinimap();
   } else if (state.marquee) {
     const m = state.marquee;
     if (!m.active) {
@@ -9873,6 +10253,7 @@ window.addEventListener('pointermove', (e) => {
     a.el.style.left = `${nx}px`;
     a.el.style.top = `${ny}px`;
     if (a.kind === 'frame' && a.memberItems.length > 0) {
+      if (!dragGeometryCache) captureDragGeometryCache();
       const positions = {};
       for (const m of a.memberItems) {
         const mx = m.origX + dx;
@@ -9882,11 +10263,11 @@ window.addEventListener('pointermove', (e) => {
         m.cardEl.style.top = `${my}px`;
       }
       store.moveAnnotationWithNodes(a.id, nx, ny, positions, false);
-      renderEdges();
+      scheduleRenderEdges();
     } else {
       store.moveAnnotation(a.id, nx, ny, false);
     }
-    renderMinimap();
+    scheduleRenderMinimap();
   } else if (state.resizingAnnotation) {
     const r = state.resizingAnnotation;
     let nw = Math.max(140, Math.round(r.origW + (e.clientX - r.startClientX) / state.zoom));
@@ -9898,7 +10279,7 @@ window.addEventListener('pointermove', (e) => {
     r.el.style.width = `${nw}px`;
     r.el.style.height = `${nh}px`;
     store.resizeAnnotation(r.id, nw, nh, false);
-    renderMinimap();
+    scheduleRenderMinimap();
   } else if (state.draggingMinimap) {
     panFromMinimapClientPoint(e.clientX, e.clientY);
   } else if (state.draggingEdgeBend) {
@@ -9906,13 +10287,13 @@ window.addEventListener('pointermove', (e) => {
     const by = Math.round(state.mouseCanvas.y);
     store.updateEdge(state.draggingEdgeBend.edgeId, { bend: { x: bx, y: by } }, false);
     renderEdgeCustomizer();
-    renderEdges();
+    scheduleRenderEdges();
   } else if (state.panning) {
     state.pan.x = state.panning.origX + (e.clientX - state.panning.startX);
     state.pan.y = state.panning.origY + (e.clientY - state.panning.startY);
     applyStageTransform();
   } else if (state.connectingFrom) {
-    renderEdges();
+    scheduleDraftWireUpdate();
   }
 });
 
@@ -9979,23 +10360,72 @@ window.addEventListener('blur', () => {
   finishActivePointerInteraction(null, true);
 });
 
+const openModalStack = [];
+const allModalDialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
+
+function syncModalDialogState(el) {
+  if (!el) return;
+  const isOpen = !el.classList.contains('hidden');
+  const idx = openModalStack.findIndex((entry) => entry.el === el);
+  if (isOpen) {
+    if (idx === -1) {
+      const opener = document.activeElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+      openModalStack.push({ el, opener });
+    }
+  } else if (idx !== -1) {
+    const [removed] = openModalStack.splice(idx, 1);
+    if (
+      openModalStack.length === 0 &&
+      removed &&
+      removed.opener &&
+      removed.opener.isConnected &&
+      typeof removed.opener.focus === 'function'
+    ) {
+      removed.opener.focus();
+    }
+  }
+}
+
+const modalFocusObserver = typeof MutationObserver === 'function'
+  ? new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.type === 'attributes' && m.attributeName === 'class') {
+        syncModalDialogState(m.target);
+      }
+    }
+  })
+  : null;
+
+if (modalFocusObserver) {
+  for (const dlg of allModalDialogs) {
+    modalFocusObserver.observe(dlg, { attributes: true, attributeFilter: ['class'] });
+  }
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     setCtrlHeld(false);
     setSpacePanHeld(false);
     finishActivePointerInteraction(null, true);
+  } else if (!state.connected) {
+    wsClient.reconnectNow();
+  }
+});
+
+window.addEventListener('online', () => {
+  if (!state.connected) {
+    wsClient.reconnectNow();
   }
 });
 
 window.addEventListener('keydown', (e) => {
   setCtrlHeld(e.ctrlKey);
-  if (e.key === 'Tab') {
-    if (!els.exprRefBackdrop.classList.contains('hidden')) {
-      trapFocusInContainer(e, els.exprRefBackdrop);
-      return;
-    }
-    if (!els.nodeDetailBackdrop.classList.contains('hidden')) {
-      trapFocusInContainer(e, els.nodeDetailBackdrop);
+  if (e.key === 'Tab' && openModalStack.length > 0) {
+    const top = openModalStack[openModalStack.length - 1];
+    if (top && top.el && !top.el.classList.contains('hidden')) {
+      trapFocusInContainer(e, top.el);
       return;
     }
   }
