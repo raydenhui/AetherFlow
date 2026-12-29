@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
@@ -22,12 +23,13 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
         public WorkflowRunner Runner { get; }
         public LocalWebBridge Bridge { get; }
 
-        public BridgeHarness(string tempDir)
+        public BridgeHarness(string tempDir, IGameGateway? gatewayOverride = null)
         {
+            var effectiveGateway = gatewayOverride ?? Gateway;
             Repository = new WorkflowRepository(tempDir);
             Repository.EnsureStarterWorkflow();
-            Runner = new WorkflowRunner(Registry, Gateway, workflowResolver: Repository);
-            Bridge = new LocalWebBridge(Runner, Repository, Registry, Gateway, path => path switch
+            Runner = new WorkflowRunner(Registry, effectiveGateway, workflowResolver: Repository);
+            Bridge = new LocalWebBridge(Runner, Repository, Registry, effectiveGateway, path => path switch
             {
                 "index.html" => (Encoding.UTF8.GetBytes("<h1>AetherFlow</h1>"), "text/html; charset=utf-8"),
                 "app.js" => (Encoding.UTF8.GetBytes("console.log('ok');"), "application/javascript; charset=utf-8"),
@@ -209,14 +211,19 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
     public async Task StaticHttpResponses_IncludeCspReferrerPolicyAndNosniffHeaders()
     {
         using var h = new BridgeHarness(_tempDir);
-        var req = $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{h.Bridge.BoundPort}\r\nConnection: close\r\n\r\n";
-        var resp = await SendRawHttpAsync(h.Bridge.BoundPort, req);
+        var port = h.Bridge.BoundPort;
+        var req = $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n";
+        var resp = await SendRawHttpAsync(port, req);
 
         Assert.StartsWith("HTTP/1.1 200 OK", resp);
-        Assert.Contains("Content-Security-Policy: default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'", resp);
-        Assert.Contains("Referrer-Policy: no-referrer", resp);
-        Assert.Contains("X-Content-Type-Options: nosniff", resp);
-        Assert.Contains("Cache-Control: no-store", resp);
+        Assert.Contains(
+            $"Content-Security-Policy: default-src 'self'; connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
+            resp,
+            StringComparison.Ordinal);
+        Assert.Contains("X-Frame-Options: DENY", resp, StringComparison.Ordinal);
+        Assert.Contains("Referrer-Policy: no-referrer", resp, StringComparison.Ordinal);
+        Assert.Contains("X-Content-Type-Options: nosniff", resp, StringComparison.Ordinal);
+        Assert.Contains("Cache-Control: no-store", resp, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -585,6 +592,443 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
         // Dispose bridge and verify subsequent CatalogChanged mutations do not throw
         h.Bridge.Dispose();
         h.Registry.Register(new DelegateNodeHandler("pack.afterDispose", (_, _) => Task.FromResult(NodeResult.Next())));
+    }
+
+    [Fact]
+    public async Task MaxWebSocketClients_RejectsSeventeenthWith503AndRecoversAfterClose()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var clients = new List<ClientWebSocket>(LocalWebBridge.MaxWebSocketClients);
+        try
+        {
+            for (var i = 0; i < LocalWebBridge.MaxWebSocketClients; i++)
+                clients.Add(await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}"));
+
+            var port = h.Bridge.BoundPort;
+            var req17 =
+                $"GET /ws?token={h.Bridge.SessionToken} HTTP/1.1\r\n" +
+                $"Host: 127.0.0.1:{port}\r\n" +
+                $"Origin: http://127.0.0.1:{port}\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                "Sec-WebSocket-Version: 13\r\n\r\n";
+
+            var resp17 = await SendRawHttpAsync(port, req17);
+            Assert.StartsWith("HTTP/1.1 503 Service Unavailable", resp17);
+
+            await clients[0].CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+            clients[0].Dispose();
+            clients.RemoveAt(0);
+
+            ClientWebSocket? recovered = null;
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline && recovered is null)
+            {
+                try
+                {
+                    recovered = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{port}");
+                }
+                catch (WebSocketException)
+                {
+                    await Task.Delay(25);
+                }
+            }
+
+            Assert.NotNull(recovered);
+            clients.Add(recovered);
+        }
+        finally
+        {
+            foreach (var ws in clients)
+            {
+                try
+                {
+                    if (ws.State == WebSocketState.Open)
+                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "cleanup", CancellationToken.None);
+                }
+                catch { }
+                ws.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MaxConcurrentHttpConnections_RejectsThirtyThirdWith503AndRecoversAfterClose()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var held = new List<TcpClient>(LocalWebBridge.MaxConcurrentHttpConnections);
+        try
+        {
+            var partial = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\n");
+            for (var i = 0; i < LocalWebBridge.MaxConcurrentHttpConnections; i++)
+            {
+                var tcp = new TcpClient("127.0.0.1", h.Bridge.BoundPort);
+                await tcp.GetStream().WriteAsync(partial);
+                await tcp.GetStream().FlushAsync();
+                held.Add(tcp);
+            }
+
+            await Task.Delay(150);
+
+            var port = h.Bridge.BoundPort;
+            var resp33 = await SendRawHttpAsync(port, $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 503 Service Unavailable", resp33);
+
+            foreach (var tcp in held)
+                tcp.Dispose();
+            held.Clear();
+
+            string? recoveredResp = null;
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline)
+            {
+                var candidate = await SendRawHttpAsync(port, $"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+                if (candidate.StartsWith("HTTP/1.1 200 OK", StringComparison.Ordinal))
+                {
+                    recoveredResp = candidate;
+                    break;
+                }
+                await Task.Delay(25);
+            }
+
+            Assert.NotNull(recoveredResp);
+        }
+        finally
+        {
+            foreach (var tcp in held)
+                tcp.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentRpc_BlockedTestNodeDoesNotDelayGameStatusOrRunStop()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Registry.Register(new DelegateNodeHandler("test.block", async (ctx, ct) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return NodeResult.Next();
+        }));
+
+        var wf = new WorkflowGraph
+        {
+            Id = "block-wf",
+            Name = "Block WF",
+            Nodes = [new WorkflowNode { Id = "n1", Type = "test.block" }]
+        };
+
+        using var ws = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}");
+
+        // Warm up reply paths before timing.
+        using (var _ = await SendRpcAsync(ws, "warm1", "game.status")) { }
+        using (var _ = await SendRpcAsync(ws, "warm2", "run.stop")) { }
+
+        try
+        {
+            var testNodePayload = WorkflowJson.Serialize(new
+            {
+                id = "blk1",
+                method = "run.testNode",
+                @params = new { nodeId = "n1", workflow = wf }
+            });
+            await ws.SendAsync(Encoding.UTF8.GetBytes(testNodePayload), WebSocketMessageType.Text, true, CancellationToken.None);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var statusReply = await SendRpcAsync(ws, "st1", "game.status");
+            using var stopReply = await SendRpcAsync(ws, "stop1", "run.stop");
+            sw.Stop();
+
+            Assert.True(statusReply.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(stopReply.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(sw.ElapsedMilliseconds < 200, $"Expected concurrent RPCs < 200 ms, took {sw.ElapsedMilliseconds} ms.");
+
+            release.TrySetResult();
+            using var doneReply = await WaitForRpcReplyAsync(ws, "blk1", TimeSpan.FromSeconds(5));
+            Assert.True(doneReply.RootElement.GetProperty("ok").GetBoolean());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ConcurrentRpc_SaturatedTestNodes_RunStopBypassesSemaphore()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var enteredCount = 0;
+        var allEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Registry.Register(new DelegateNodeHandler("test.block8", async (ctx, ct) =>
+        {
+            if (Interlocked.Increment(ref enteredCount) == LocalWebBridge.MaxConcurrentRpcsPerClient)
+                allEntered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return NodeResult.Next();
+        }));
+
+        var wf = new WorkflowGraph
+        {
+            Id = "block8-wf",
+            Name = "Block8 WF",
+            Nodes = [new WorkflowNode { Id = "n1", Type = "test.block8" }]
+        };
+
+        using var ws = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}");
+        using (var _ = await SendRpcAsync(ws, "warm-stop", "run.stop")) { }
+
+        try
+        {
+            for (var i = 0; i < LocalWebBridge.MaxConcurrentRpcsPerClient; i++)
+            {
+                var payload = WorkflowJson.Serialize(new
+                {
+                    id = $"sat-{i}",
+                    method = "run.testNode",
+                    @params = new { nodeId = "n1", workflow = wf }
+                });
+                await ws.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+
+            await allEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var stopReply = await SendRpcAsync(ws, "prio-stop", "run.stop");
+            sw.Stop();
+
+            Assert.True(stopReply.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(sw.ElapsedMilliseconds < 500, $"Expected priority run.stop < 500 ms, took {sw.ElapsedMilliseconds} ms.");
+
+            release.TrySetResult();
+            var remainingIds = Enumerable.Range(0, LocalWebBridge.MaxConcurrentRpcsPerClient)
+                .Select(i => $"sat-{i}")
+                .ToHashSet(StringComparer.Ordinal);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (remainingIds.Count > 0 && !cts.IsCancellationRequested)
+            {
+                var msg = await ReceiveTextAsync(ws, TimeSpan.FromSeconds(5));
+                using var doc = JsonDocument.Parse(msg);
+                if (doc.RootElement.TryGetProperty("id", out var idEl) && idEl.GetString() is { } id && remainingIds.Remove(id))
+                    Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            }
+
+            Assert.Empty(remainingIds);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task SlowClient_LogFlood_PreservesAllRpcRepliesAndTerminalRunState()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var chunk = new string('L', 2048);
+        h.Registry.Register(new DelegateNodeHandler("test.logFlood", (ctx, _) =>
+        {
+            for (var i = 0; i < 500; i++)
+                ctx.Log("INFO", $"flood-{i}-{chunk}");
+            return Task.FromResult(NodeResult.Next());
+        }));
+
+        var wf = new WorkflowGraph
+        {
+            Id = "flood-wf",
+            Name = "Flood WF",
+            Nodes =
+            [
+                new WorkflowNode { Id = "start", Type = "core.start" },
+                new WorkflowNode { Id = "n1", Type = "test.logFlood" }
+            ],
+            Edges =
+            [
+                new WorkflowEdge
+                {
+                    Id = "e1",
+                    FromNode = "start",
+                    FromPort = "exec.out",
+                    ToNode = "n1",
+                    ToPort = "exec.in"
+                }
+            ]
+        };
+        h.Repository.Save(wf);
+
+        using var ws = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}");
+
+        // Queue run.start and 5 concurrent RPCs before reading anything from the socket.
+        var startPayload = WorkflowJson.Serialize(new { id = "start-1", method = "run.start", @params = new { id = "flood-wf" } });
+        await ws.SendAsync(Encoding.UTF8.GetBytes(startPayload), WebSocketMessageType.Text, true, CancellationToken.None);
+
+        var expectedRpcIds = new HashSet<string>(StringComparer.Ordinal) { "start-1" };
+        for (var i = 0; i < 5; i++)
+        {
+            var id = $"rpc-{i}";
+            expectedRpcIds.Add(id);
+            var payload = WorkflowJson.Serialize(new { id, method = "game.status", @params = new { } });
+            await ws.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, true, CancellationToken.None);
+        }
+
+        var runDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < runDeadline && h.Runner.LatestSnapshot.Status != RunStatus.Completed)
+            await Task.Delay(10);
+        Assert.Equal(RunStatus.Completed, h.Runner.LatestSnapshot.Status);
+
+        // Allow BroadcastLoopAsync to push all 500 logs + terminal run.state into outbound lanes.
+        await Task.Delay(150);
+
+        var receivedRpcIds = new HashSet<string>(StringComparer.Ordinal);
+        string? lastRunStatus = null;
+        var drainDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < drainDeadline)
+        {
+            if (receivedRpcIds.Count == expectedRpcIds.Count && string.Equals(lastRunStatus, "completed", StringComparison.OrdinalIgnoreCase))
+                break;
+
+            var msg = await ReceiveTextAsync(ws, TimeSpan.FromSeconds(5));
+            Assert.False(string.IsNullOrEmpty(msg));
+            using var doc = JsonDocument.Parse(msg);
+            if (doc.RootElement.TryGetProperty("id", out var idEl) && idEl.GetString() is { } id && expectedRpcIds.Contains(id))
+            {
+                Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+                receivedRpcIds.Add(id);
+            }
+            else if (doc.RootElement.TryGetProperty("event", out var evtEl) &&
+                     evtEl.GetString() == "run.state" &&
+                     doc.RootElement.TryGetProperty("payload", out var payloadEl) &&
+                     payloadEl.TryGetProperty("status", out var statusEl))
+            {
+                lastRunStatus = statusEl.GetString();
+            }
+        }
+
+        Assert.Equal(expectedRpcIds.Count, receivedRpcIds.Count);
+        Assert.Equal("completed", lastRunStatus, ignoreCase: true);
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task PreflightImport_ParallelizesItemLookupsAndEnforcesTimeoutBudget()
+    {
+        var slowGateway = new SlowSearchGameGateway(new FakeGameGateway());
+        using var h = new BridgeHarness(_tempDir, slowGateway);
+        using var ws = await ConnectAuthorizedWsAsync(h.Bridge, $"http://127.0.0.1:{h.Bridge.BoundPort}");
+
+        var nodes = new List<WorkflowNode> { new() { Id = "start", Type = "core.start" } };
+        var edges = new List<WorkflowEdge>();
+        for (var i = 1; i <= 8; i++)
+        {
+            nodes.Add(new WorkflowNode
+            {
+                Id = $"item-{i}",
+                Type = "game.handOverItem",
+                Config = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal)
+                {
+                    ["itemId"] = WorkflowValue.FromInt(1000 + i)
+                }
+            });
+            edges.Add(new WorkflowEdge
+            {
+                Id = $"e-{i}",
+                FromNode = i == 1 ? "start" : $"item-{i - 1}",
+                FromPort = "exec.out",
+                ToNode = $"item-{i}",
+                ToPort = "exec.in"
+            });
+        }
+
+        var wf = new WorkflowGraph
+        {
+            Id = "preflight-slow-items",
+            Name = "Preflight Slow Items",
+            Nodes = nodes,
+            Edges = edges
+        };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var reply = await SendRpcAsync(ws, "pf1", "workflow.preflightImport", new
+        {
+            input = WorkflowJson.Serialize(wf)
+        });
+        sw.Stop();
+
+        Assert.True(reply.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(reply.RootElement.GetProperty("result").GetProperty("ok").GetBoolean());
+        Assert.True(slowGateway.PeakConcurrency >= 2, $"Expected parallel item lookups (>= 2), saw {slowGateway.PeakConcurrency}.");
+        Assert.True(sw.ElapsedMilliseconds < 3000, $"Expected preflight timeout budget < 3000 ms, took {sw.ElapsedMilliseconds} ms.");
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+
+    private sealed class SlowSearchGameGateway(FakeGameGateway inner) : IGameGateway
+    {
+        private int _active;
+        private int _peak;
+
+        public int PeakConcurrency => Volatile.Read(ref _peak);
+        public GameStateSnapshot LatestSnapshot => inner.LatestSnapshot;
+
+        public Task<int> GetItemCountAsync(uint itemId, bool hqOnly, CancellationToken ct) => inner.GetItemCountAsync(itemId, hqOnly, ct);
+        public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, CancellationToken ct) => inner.TryInteractNpcAsync(dataId, maxDistance, ct);
+        public Task<bool> IsAddonReadyAsync(string addonName, CancellationToken ct) => inner.IsAddonReadyAsync(addonName, ct);
+        public Task<bool> AdvanceTalkAsync(bool skipIfAlreadyClosed, CancellationToken ct) => inner.AdvanceTalkAsync(skipIfAlreadyClosed, ct);
+        public Task<MenuSelectResult> SelectMenuAsync(string addonName, string? textPattern, int? fallbackIndex, CancellationToken ct) => inner.SelectMenuAsync(addonName, textPattern, fallbackIndex, ct);
+        public Task<bool> SelectYesNoAsync(bool accept, string? promptContains, bool skipIfAlreadyClosed, CancellationToken ct) => inner.SelectYesNoAsync(accept, promptContains, skipIfAlreadyClosed, ct);
+        public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct) => inner.LeveActionAsync(mode, leveId, titleContains, ct);
+        public Task<bool> JournalActionAsync(string action, CancellationToken ct) => inner.JournalActionAsync(action, ct);
+        public Task<bool> HandOverItemAsync(uint itemId, bool hqOnly, int quantity, CancellationToken ct) => inner.HandOverItemAsync(itemId, hqOnly, quantity, ct);
+        public Task<int> CloseAddonsAsync(IReadOnlyList<string> addonNames, CancellationToken ct) => inner.CloseAddonsAsync(addonNames, ct);
+        public Task<CapturedNpcInfo?> CaptureTargetNpcAsync(CancellationToken ct) => inner.CaptureTargetNpcAsync(ct);
+        public Task<IReadOnlyList<string>> CaptureOpenAddonsAsync(CancellationToken ct) => inner.CaptureOpenAddonsAsync(ct);
+        public Task<CapturedMenuInfo?> CaptureOpenMenuAsync(CancellationToken ct) => inner.CaptureOpenMenuAsync(ct);
+        public Task<IReadOnlyList<CapturedLeveEntry>> CaptureOpenLevesAsync(CancellationToken ct) => inner.CaptureOpenLevesAsync(ct);
+        public Task<IReadOnlyList<CapturedInventoryItem>> CaptureInventoryItemsAsync(CancellationToken ct) => inner.CaptureInventoryItemsAsync(ct);
+        public void SetWatchedItemIds(IReadOnlyCollection<uint> pinnedIds, IReadOnlyCollection<uint> autoDiscoveredIds) => inner.SetWatchedItemIds(pinnedIds, autoDiscoveredIds);
+
+        public async Task<IReadOnlyList<ItemSearchEntry>> SearchItemsAsync(string query, int limit, CancellationToken ct)
+        {
+            var current = Interlocked.Increment(ref _active);
+            int observed;
+            while (current > (observed = Volatile.Read(ref _peak)))
+                Interlocked.CompareExchange(ref _peak, current, observed);
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                return [];
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
+        }
+    }
+
+    private static async Task<JsonDocument> WaitForRpcReplyAsync(ClientWebSocket ws, string expectedId, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            var msg = await ReceiveTextAsync(ws, remaining > TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100));
+            var doc = JsonDocument.Parse(msg);
+            if (doc.RootElement.TryGetProperty("id", out var respId) && respId.GetString() == expectedId)
+                return doc;
+            doc.Dispose();
+        }
+
+        throw new TimeoutException($"Timed out waiting for RPC reply '{expectedId}'.");
     }
 
     public void Dispose()

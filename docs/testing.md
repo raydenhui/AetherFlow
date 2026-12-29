@@ -71,7 +71,7 @@ Pick the right tool for each subsystem:
 
 1. Installs Dalamud API 15 libraries and compiles `AetherFlow.sln` in `Release`.
 2. Runs `dotnet test` with `--logger trx` into `TestResults/`.
-3. **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures, and fails the build if total executed tests drop below the configured floor (`845`). Raise this floor whenever new test suites land.
+3. **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures, and fails the build if total executed tests drop below the configured floor (`855`). Raise this floor whenever new test suites land.
 4. **JavaScript syntax and unit/property gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and runs `node --test` on every `tests/web/*.test.mjs` suite under Node 22.
 
 ## Manual In-Game Verification Checklist
