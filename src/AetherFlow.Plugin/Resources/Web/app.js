@@ -71,13 +71,31 @@ import {
   groupNodeCatalog,
   matchesGameStateQuery
 } from './node-catalog.js';
+import {
+  StudioWsClient,
+  buildWebSocketUrl,
+  extractAndSanitizeSessionToken
+} from './ws-client.js';
+import {
+  cssEscape,
+  escapeHtml,
+  formatExtensionValue,
+  formatLiveVarDisplay,
+  formatTriggerSource,
+  getEffectivePin as resolveEffectivePin,
+  hexToRgba
+} from './studio-helpers.js';
 
-const token = new URLSearchParams(window.location.search).get('token') || '';
-const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-const wsUrl = `${wsProtocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+const token = extractAndSanitizeSessionToken({
+  search: window.location.search,
+  pathname: window.location.pathname,
+  hash: window.location.hash,
+  host: window.location.host,
+  storage: window.sessionStorage,
+  replaceUrl: (cleanUrl) => window.history.replaceState(null, '', cleanUrl)
+});
+const wsUrl = buildWebSocketUrl(window.location.protocol, window.location.host, token);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const BACKOFF_MIN_MS = 1000;
-const BACKOFF_MAX_MS = 8000;
 const GS_COLLAPSED_STORAGE_KEY = 'aetherflow.gameStateCollapsedGroups';
 const DRAG_THRESHOLD_PX = 4;
 const EDGE_BEND_DRAG_THRESHOLD_PX = 6;
@@ -115,12 +133,7 @@ const EDGE_COLOR_PALETTE = [
 const store = new GraphStore({ maxHistory: 100 });
 
 const state = {
-  ws: null,
   connected: false,
-  rpcSeq: 1,
-  pending: new Map(),
-  reconnectDelayMs: BACKOFF_MIN_MS,
-  reconnectTimer: null,
 
   activeView: 'dashboard', // 'dashboard' | 'executions' | 'nodes' | 'editor'
   activeWorkflowId: null,
@@ -525,31 +538,6 @@ const els = {
 // 1. Utilities & Toast
 // =============================================================================
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  }[c]));
-}
-
-function cssEscape(value) {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(String(value));
-  }
-  return String(value).replace(/([^\w-])/g, '\\$1');
-}
-
-function hexToRgba(hex, alpha) {
-  const clean = String(hex || '#6366f1').trim().replace('#', '');
-  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-  if (!/^[0-9a-f]{6}$/i.test(full)) return `rgba(99, 102, 241, ${alpha})`;
-  const num = parseInt(full, 16);
-  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
-}
-
 function isEditableElement(target) {
   if (!target || typeof target !== 'object') return false;
   const tag = (target.tagName || '').toUpperCase();
@@ -699,27 +687,8 @@ function setBridgeStatus(mode, detail = '') {
 // 2. WebSocket JSON-RPC & Real-Time Push Bridge
 // =============================================================================
 
-function rejectPendingRpc(reason) {
-  const err = new Error(reason);
-  for (const [, waiter] of state.pending) waiter.reject(err);
-  state.pending.clear();
-}
-
-function rpc(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-      reject(new Error('WebSocket bridge disconnected.'));
-      return;
-    }
-    const id = String(state.rpcSeq++);
-    state.pending.set(id, { resolve, reject });
-    try {
-      state.ws.send(JSON.stringify({ id, method, params }));
-    } catch (err) {
-      state.pending.delete(id);
-      reject(err);
-    }
-  });
+function rpc(method, params = {}, options = {}) {
+  return wsClient.rpc(method, params, options);
 }
 
 function addLocalLog(level, message, nodeId = null) {
@@ -890,150 +859,124 @@ async function reloadExtensionPacks() {
   }
 }
 
-function connect() {
-  if (state.reconnectTimer) {
-    clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = null;
-  }
+async function handleBridgeOpen() {
+  try {
+    const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload, i18nBundle] = await Promise.all([
+      rpc('registry.getNodeSchemas'),
+      rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
+      rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
+      rpc('run.logs').catch(() => []),
+      rpc('run.history').catch(() => []),
+      rpc('triggers.status').catch(() => null),
+      rpc('extensions.list').catch(() => null),
+      rpc('i18n.getBundle').catch(() => null)
+    ]);
+    applyNodeSchemas(schemas);
+    applyExpressionCatalog(exprCatalog);
+    applyServerSettings(settings, { skipI18nRefresh: Boolean(i18nBundle) });
+    if (i18nBundle) applyI18nBundle(i18nBundle);
+    applyTriggersStatus(trigStatus);
+    if (extPayload) applyExtensionsPayload(extPayload);
 
-  setBridgeStatus('connecting', 'Connecting');
-  const ws = new WebSocket(wsUrl);
-  state.ws = ws;
-
-  ws.onopen = async () => {
-    state.reconnectDelayMs = BACKOFF_MIN_MS;
-    setBridgeStatus('online');
-    try {
-      const [schemas, exprCatalog, settings, logs, history, trigStatus, extPayload, i18nBundle] = await Promise.all([
-        rpc('registry.getNodeSchemas'),
-        rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
-        rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
-        rpc('run.logs').catch(() => []),
-        rpc('run.history').catch(() => []),
-        rpc('triggers.status').catch(() => null),
-        rpc('extensions.list').catch(() => null),
-        rpc('i18n.getBundle').catch(() => null)
-      ]);
-      applyNodeSchemas(schemas);
-      applyExpressionCatalog(exprCatalog);
-      applyServerSettings(settings, { skipI18nRefresh: Boolean(i18nBundle) });
-      if (i18nBundle) applyI18nBundle(i18nBundle);
-      applyTriggersStatus(trigStatus);
-      if (extPayload) applyExtensionsPayload(extPayload);
-
-      state.logs = [];
-      if (Array.isArray(logs)) {
-        for (const entry of logs) appendLogEntry(entry);
-      }
-      state.history = Array.isArray(history) ? history : [];
-      state.historyTotalCount = state.history.length;
-      state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
-      state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
-      updateExecutionBadge();
-      renderHistoryPane();
-      refreshExecutionHistory().catch(() => {});
-
-      await refreshWorkflowList();
-      if (state.activeView === 'editor') {
-        const target = state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
-        if (target && (!store.workflow || store.workflow.id !== target)) {
-          await loadWorkflowById(target, { silent: true });
-        } else if (store.workflow) {
-          scheduleValidation();
-          scheduleWatchWorkflow(true);
-        }
-      }
-    } catch (err) {
-      addLocalLog('ERROR', `Bridge initialization failed: ${err.message}`);
+    state.logs = [];
+    if (Array.isArray(logs)) {
+      for (const entry of logs) appendLogEntry(entry);
     }
-  };
+    state.history = Array.isArray(history) ? history : [];
+    state.historyTotalCount = state.history.length;
+    state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
+    state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
+    updateExecutionBadge();
+    renderHistoryPane();
+    refreshExecutionHistory().catch(() => {});
 
-  ws.onmessage = (ev) => {
-    let msg;
-    try {
-      msg = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
-
-    if (msg.id && state.pending.has(msg.id)) {
-      const { resolve, reject } = state.pending.get(msg.id);
-      state.pending.delete(msg.id);
-      if (msg.ok) resolve(msg.result);
-      else reject(new Error(msg.error || 'RPC request failed.'));
-      return;
-    }
-
-    if (msg.event === 'run.state') {
-      state.run = msg.payload;
-      if (state.run && Array.isArray(state.run.breakpoints)) {
-        state.breakpoints = new Set(state.run.breakpoints);
-      }
-      applyRunStateIncremental();
-      const st = String((state.run && state.run.status) || '').toLowerCase();
-      if (st === 'completed' || st === 'faulted' || st === 'aborted') {
-        refreshExecutionHistory().catch(() => {});
-      }
-    } else if (msg.event === 'run.log') {
-      appendLogEntry(msg.payload);
-    } else if (msg.event === 'game.status') {
-      state.game = msg.payload;
-      const nextClientLang = String((state.game && state.game.clientLanguage) || '');
-      if (nextClientLang && nextClientLang !== state.lastClientLanguage) {
-        const hadPrev = Boolean(state.lastClientLanguage);
-        state.lastClientLanguage = nextClientLang;
-        if (hadPrev && state.settings.language === 'auto') {
-          refreshI18nBundle('auto').catch(() => {});
-        }
-      }
-      if (state.game && Array.isArray(state.game.watchedItems)) {
-        for (const wi of state.game.watchedItems) {
-          if (wi && wi.itemId && wi.name) state.itemNameCache.set(Number(wi.itemId), String(wi.name));
-        }
-      }
-      if (!els.paneGame.classList.contains('hidden')) {
-        renderGameStatePanel();
-      }
-    } else if (msg.event === 'registry.changed') {
-      applyNodeSchemas(msg.payload);
-      if (state.activeView === 'editor') {
-        renderCanvas();
-        if (getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) {
-          renderInspector();
-        }
+    await refreshWorkflowList();
+    if (state.activeView === 'editor') {
+      const target = state.activeWorkflowId || (state.workflows[0] && state.workflows[0].id);
+      if (target && (!store.workflow || store.workflow.id !== target)) {
+        await loadWorkflowById(target, { silent: true });
+      } else if (store.workflow) {
         scheduleValidation();
+        scheduleWatchWorkflow(true);
       }
-      addLocalLog('INFO', `Node catalog updated (${state.schemas.length} nodes).`);
-    } else if (msg.event === 'expression.catalogChanged') {
-      applyExpressionCatalog(msg.payload);
-      addLocalLog('INFO', `Expression catalog updated (${state.expressionCatalog.length} symbols).`);
-    } else if (msg.event === 'workflow.changed') {
-      handleRemoteWorkflowChanged(msg.payload);
-    } else if (msg.event === 'history.changed') {
-      handleRemoteHistoryChanged(msg.payload);
-    } else if (msg.event === 'triggers.state') {
-      applyTriggersStatus(msg.payload);
-    } else if (msg.event === 'triggers.fired') {
-      handleRemoteTriggerFired(msg.payload);
-    } else if (msg.event === 'extensions.changed') {
-      applyExtensionsPayload(msg.payload);
-    } else if (msg.event === 'settings.changed') {
-      applyServerSettings(msg.payload);
-      state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
-      state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
-      if (state.activeView === 'executions') renderExecutionsView();
     }
-  };
+  } catch (err) {
+    addLocalLog('ERROR', `Bridge initialization failed: ${err.message}`);
+  }
+}
 
-  ws.onclose = () => {
-    if (state.ws === ws) state.ws = null;
-    rejectPendingRpc('WebSocket connection closed.');
-    const waitSec = Math.round(state.reconnectDelayMs / 1000);
-    setBridgeStatus('offline', `Retry ${waitSec}s`);
-    const delay = state.reconnectDelayMs;
-    state.reconnectDelayMs = Math.min(BACKOFF_MAX_MS, state.reconnectDelayMs * 2);
-    state.reconnectTimer = setTimeout(connect, delay);
-  };
+function handleBridgeEvent(event, payload) {
+  if (event === 'run.state') {
+    state.run = payload;
+    if (state.run && Array.isArray(state.run.breakpoints)) {
+      state.breakpoints = new Set(state.run.breakpoints);
+    }
+    applyRunStateIncremental();
+    const st = String((state.run && state.run.status) || '').toLowerCase();
+    if (st === 'completed' || st === 'faulted' || st === 'aborted') {
+      refreshExecutionHistory().catch(() => {});
+    }
+  } else if (event === 'run.log') {
+    appendLogEntry(payload);
+  } else if (event === 'game.status') {
+    state.game = payload;
+    const nextClientLang = String((state.game && state.game.clientLanguage) || '');
+    if (nextClientLang && nextClientLang !== state.lastClientLanguage) {
+      const hadPrev = Boolean(state.lastClientLanguage);
+      state.lastClientLanguage = nextClientLang;
+      if (hadPrev && state.settings.language === 'auto') {
+        refreshI18nBundle('auto').catch(() => {});
+      }
+    }
+    if (state.game && Array.isArray(state.game.watchedItems)) {
+      for (const wi of state.game.watchedItems) {
+        if (wi && wi.itemId && wi.name) state.itemNameCache.set(Number(wi.itemId), String(wi.name));
+      }
+    }
+    if (!els.paneGame.classList.contains('hidden')) {
+      renderGameStatePanel();
+    }
+  } else if (event === 'registry.changed') {
+    applyNodeSchemas(payload);
+    if (state.activeView === 'editor') {
+      renderCanvas();
+      if (getSingleSelectedNodeId() && !isEditableElement(document.activeElement)) {
+        renderInspector();
+      }
+      scheduleValidation();
+    }
+    addLocalLog('INFO', `Node catalog updated (${state.schemas.length} nodes).`);
+  } else if (event === 'expression.catalogChanged') {
+    applyExpressionCatalog(payload);
+    addLocalLog('INFO', `Expression catalog updated (${state.expressionCatalog.length} symbols).`);
+  } else if (event === 'workflow.changed') {
+    handleRemoteWorkflowChanged(payload);
+  } else if (event === 'history.changed') {
+    handleRemoteHistoryChanged(payload);
+  } else if (event === 'triggers.state') {
+    applyTriggersStatus(payload);
+  } else if (event === 'triggers.fired') {
+    handleRemoteTriggerFired(payload);
+  } else if (event === 'extensions.changed') {
+    applyExtensionsPayload(payload);
+  } else if (event === 'settings.changed') {
+    applyServerSettings(payload);
+    state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
+    state.historyPersistEnabled = Boolean(state.settings.persistExecutionHistory);
+    if (state.activeView === 'executions') renderExecutionsView();
+  }
+}
+
+const wsClient = new StudioWsClient({
+  url: wsUrl,
+  createSocket: (url) => new WebSocket(url),
+  onStatusChange: (mode, detail) => setBridgeStatus(mode, detail),
+  onOpen: () => { handleBridgeOpen(); },
+  onEvent: (event, payload) => handleBridgeEvent(event, payload)
+});
+
+function connect() {
+  return wsClient.connect();
 }
 
 async function handleRemoteWorkflowChanged(evt) {
@@ -1538,14 +1481,6 @@ function renderExecutionsView() {
   } else {
     els.execLoadMoreWrap.classList.add('hidden');
   }
-}
-
-function formatTriggerSource(source, triggerId) {
-  const s = String(source || 'manual').trim().toLowerCase();
-  if (!s || s === 'manual') return 'Manual';
-  if (s === 'command') return 'Command';
-  if (s.startsWith('trigger:')) return triggerId ? `${s.slice(8)} (${triggerId})` : `Trigger: ${s.slice(8)}`;
-  return source;
 }
 
 function buildExecutionDetailPanel(run, wfExists) {
@@ -2703,20 +2638,6 @@ function renderVariables() {
   patchVariablesLiveWatch();
 }
 
-function formatLiveVarDisplay(val) {
-  if (val === null || val === undefined) return 'null';
-  if (typeof val === 'object') {
-    try {
-      const json = JSON.stringify(val);
-      return json.length > 48 ? `${json.slice(0, 45)}...` : json;
-    } catch {
-      return String(val);
-    }
-  }
-  const s = String(val);
-  return s.length > 48 ? `${s.slice(0, 45)}...` : s;
-}
-
 function patchVariablesLiveWatch() {
   if (!els.varList) return;
   const wf = store.workflow;
@@ -2806,18 +2727,6 @@ function patchVariablesLiveWatch() {
 }
 
 let gameStateDom = null;
-
-function formatExtensionValue(val) {
-  if (val === null || val === undefined) return 'null';
-  if (typeof val === 'object') {
-    if ('intValue' in val && val.kind === 'Int') return String(val.intValue);
-    if ('doubleValue' in val && val.kind === 'Double') return Number(val.doubleValue).toFixed(2);
-    if ('boolValue' in val && val.kind === 'Bool') return val.boolValue ? 'true' : 'false';
-    if ('stringValue' in val && val.stringValue !== null && val.stringValue !== undefined) return String(val.stringValue);
-    try { return JSON.stringify(val); } catch { return String(val); }
-  }
-  return String(val);
-}
 
 function ensureGameStateDom(list) {
   if (gameStateDom && gameStateDom.list === list) return gameStateDom;
@@ -3987,13 +3896,7 @@ function hasNodeBreakpoint(nodeId, wfId = null) {
 
 function getEffectivePin(nodeId) {
   const wfId = (store.workflow && store.workflow.id) || '';
-  const frameState = resolveDebugFrameState(state.run, wfId, state.selectedCallStackIndex);
-  const pin = (frameState.nodePins && frameState.nodePins[nodeId]) || null;
-  const st = String((state.run && state.run.status) || '').toLowerCase();
-  if (st === 'paused' && frameState.activeNodeId === nodeId && frameState.isViewingActive) {
-    return pin ? { ...pin, status: 'paused' } : { nodeId, status: 'paused', elapsedMs: 0, outputs: {} };
-  }
-  return pin || state.testPins[nodeId] || null;
+  return resolveEffectivePin(state.run, wfId, state.selectedCallStackIndex, state.testPins, nodeId);
 }
 
 function formatPreviewValue(val, param) {

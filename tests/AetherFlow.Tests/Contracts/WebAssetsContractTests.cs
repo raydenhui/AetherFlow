@@ -12,6 +12,8 @@ public sealed class WebAssetsContractTests
         "app.js",
         "graph-store.js",
         "node-catalog.js",
+        "ws-client.js",
+        "studio-helpers.js",
         "icon.png"
     ];
 
@@ -100,6 +102,8 @@ public sealed class WebAssetsContractTests
 
         Assert.Contains("./graph-store.js", src, StringComparison.Ordinal);
         Assert.Contains("./node-catalog.js", src, StringComparison.Ordinal);
+        Assert.Contains("./ws-client.js", src, StringComparison.Ordinal);
+        Assert.Contains("./studio-helpers.js", src, StringComparison.Ordinal);
         Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?prompt\s*\(", src);
         Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?confirm\s*\(", src);
     }

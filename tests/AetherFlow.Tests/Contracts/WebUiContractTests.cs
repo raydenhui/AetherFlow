@@ -133,6 +133,20 @@ public sealed class WebUiContractTests
         Assert.DoesNotMatch(@"\bHTMLElement\b", js);
     }
 
+    [Theory]
+    [InlineData("ws-client.js")]
+    [InlineData("studio-helpers.js")]
+    public void WsClientJs_AndStudioHelpersJs_HaveZeroDomOrBrowserGlobalReferences(string fileName)
+    {
+        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", fileName));
+
+        Assert.DoesNotMatch(@"\bdocument\.", js);
+        Assert.DoesNotMatch(@"\bwindow\.", js);
+        Assert.DoesNotMatch(@"\blocalStorage\b", js);
+        Assert.DoesNotMatch(@"\bsessionStorage\b", js);
+        Assert.DoesNotMatch(@"\bHTMLElement\b", js);
+    }
+
     [Fact]
     public void NodeCatalogJs_HasZeroDomReferencesAndSyncsWithBuiltInRegistryAndExpressions()
     {
