@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {
   cssEscape,
   escapeHtml,
+  filterLogEntries,
   formatExtensionValue,
   formatLiveVarDisplay,
+  formatLogsForClipboard,
   formatTriggerSource,
   getEffectivePin,
-  hexToRgba
+  hexToRgba,
+  matchesLogFilter,
+  normalizeLogEntry
 } from '../../src/AetherFlow.Plugin/Resources/Web/studio-helpers.js';
 
 describe('escaping and color helpers', () => {
@@ -118,5 +122,46 @@ describe('getEffectivePin', () => {
       outputs: {}
     });
     assert.equal(getEffectivePin(run, 'wf-root', 0, {}, 'child-n1'), null);
+  });
+});
+
+describe('console log helpers', () => {
+  it('normalizeLogEntry handles valid timestamps, invalid timestamps, and defaults', () => {
+    const fallback = new Date('2026-01-02T03:04:05.000Z');
+    const valid = normalizeLogEntry({ timestampUtc: '2026-01-02T06:07:08.000Z', level: 'warn', nodeId: 'n1', message: 'hi' }, fallback);
+    assert.equal(valid.level, 'WARN');
+    assert.equal(valid.nodeId, 'n1');
+    assert.equal(valid.message, 'hi');
+    assert.equal(valid.time, new Date('2026-01-02T06:07:08.000Z').toTimeString().slice(0, 8));
+
+    const invalid = normalizeLogEntry({ timestampUtc: 'not-a-date', message: '' }, fallback);
+    assert.equal(invalid.level, 'INFO');
+    assert.equal(invalid.nodeId, null);
+    assert.equal(invalid.time, fallback.toTimeString().slice(0, 8));
+    assert.equal(normalizeLogEntry(null, fallback), null);
+  });
+
+  it('matchesLogFilter and filterLogEntries filter by severity and text/nodeId', () => {
+    const entries = [
+      { time: '10:00:00', level: 'INFO', nodeId: 'n1', message: 'Started loop' },
+      { time: '10:00:01', level: 'WARN', nodeId: 'n2', message: 'Addon slow' },
+      { time: '10:00:02', level: 'ERROR', nodeId: 'n3', message: 'Handover failed' }
+    ];
+
+    assert.equal(filterLogEntries(entries, 'all', '').length, 3);
+    assert.deepEqual(filterLogEntries(entries, 'warn', '').map((e) => e.nodeId), ['n2', 'n3']);
+    assert.deepEqual(filterLogEntries(entries, 'error', '').map((e) => e.nodeId), ['n3']);
+    assert.deepEqual(filterLogEntries(entries, 'all', 'N2').map((e) => e.nodeId), ['n2']);
+    assert.deepEqual(filterLogEntries(entries, 'warn', 'failed').map((e) => e.nodeId), ['n3']);
+    assert.equal(matchesLogFilter(entries[0], 'error', ''), false);
+  });
+
+  it('formatLogsForClipboard formats timestamped lines cleanly', () => {
+    const text = formatLogsForClipboard([
+      { time: '10:00:00', level: 'info', nodeId: null, message: 'Ready' },
+      { time: '10:00:01', level: 'ERROR', nodeId: 'n5', message: 'Boom' }
+    ]);
+    assert.equal(text, '[10:00:00] [INFO] Ready\n[10:00:01] [ERROR] [n5] Boom');
+    assert.equal(formatLogsForClipboard([]), '');
   });
 });

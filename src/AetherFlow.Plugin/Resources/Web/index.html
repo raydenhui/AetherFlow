@@ -115,10 +115,10 @@
         <div class="dash-controls-left">
           <input id="dash-search" class="input dash-search" type="search" placeholder="Filter workflows by name, ID, or description..." data-i18n-placeholder="wf.searchPlaceholder" />
           <div class="filter-pills" role="tablist">
-            <button class="filter-pill active" data-dash-filter="all" type="button" data-i18n="wf.all">All</button>
-            <button class="filter-pill" data-dash-filter="valid" type="button" data-i18n="wf.valid">Valid</button>
-            <button class="filter-pill" data-dash-filter="warnings" type="button" data-i18n="wf.warnings">Warnings</button>
-            <button class="filter-pill" data-dash-filter="invalid" type="button" data-i18n="wf.invalid">Invalid</button>
+            <button class="filter-pill active" data-dash-filter="all" type="button" role="tab" aria-selected="true" data-i18n="wf.all">All</button>
+            <button class="filter-pill" data-dash-filter="valid" type="button" role="tab" aria-selected="false" data-i18n="wf.valid">Valid</button>
+            <button class="filter-pill" data-dash-filter="warnings" type="button" role="tab" aria-selected="false" data-i18n="wf.warnings">Warnings</button>
+            <button class="filter-pill" data-dash-filter="invalid" type="button" role="tab" aria-selected="false" data-i18n="wf.invalid">Invalid</button>
           </div>
         </div>
         <div class="dash-controls-right">
@@ -177,10 +177,10 @@
             <option value="" data-i18n="exec.allWorkflows">All Workflows</option>
           </select>
           <div class="filter-pills" role="tablist">
-            <button class="filter-pill active" data-exec-filter="all" type="button" data-i18n="wf.all">All</button>
-            <button class="filter-pill" data-exec-filter="completed" type="button" data-i18n="run.completed">Completed</button>
-            <button class="filter-pill" data-exec-filter="faulted" type="button" data-i18n="run.faulted">Faulted</button>
-            <button class="filter-pill" data-exec-filter="aborted" type="button" data-i18n="run.aborted">Aborted</button>
+            <button class="filter-pill active" data-exec-filter="all" type="button" role="tab" aria-selected="true" data-i18n="wf.all">All</button>
+            <button class="filter-pill" data-exec-filter="completed" type="button" role="tab" aria-selected="false" data-i18n="run.completed">Completed</button>
+            <button class="filter-pill" data-exec-filter="faulted" type="button" role="tab" aria-selected="false" data-i18n="run.faulted">Faulted</button>
+            <button class="filter-pill" data-exec-filter="aborted" type="button" role="tab" aria-selected="false" data-i18n="run.aborted">Aborted</button>
           </div>
         </div>
         <div class="dash-controls-right">
@@ -308,7 +308,7 @@
       </div>
 
       <div class="topbar-right">
-        <span id="ws-pill" class="chip chip-warn" title="Loopback WebSocket bridge status">
+        <span id="ws-pill" class="chip chip-warn" role="button" tabindex="0" title="Loopback WebSocket bridge status">
           <span class="chip-dot"></span>
           <span id="ws-pill-text" data-i18n="bridge.connecting">Connecting</span>
         </span>
@@ -347,9 +347,9 @@
       <aside id="left-dock" class="floating-dock collapsed">
         <div class="dock-head">
           <div class="seg-tabs" role="tablist">
-            <button id="tab-nodes" class="seg-tab active" type="button" role="tab" data-i18n="dock.nodes">Nodes</button>
-            <button id="tab-vars" class="seg-tab" type="button" role="tab" data-i18n="dock.variables">Variables</button>
-            <button id="tab-game" class="seg-tab" type="button" role="tab" data-i18n="dock.gameState">Game State</button>
+            <button id="tab-nodes" class="seg-tab active" type="button" role="tab" aria-selected="true" data-i18n="dock.nodes">Nodes</button>
+            <button id="tab-vars" class="seg-tab" type="button" role="tab" aria-selected="false" data-i18n="dock.variables">Variables</button>
+            <button id="tab-game" class="seg-tab" type="button" role="tab" aria-selected="false" data-i18n="dock.gameState">Game State</button>
           </div>
           <button id="btn-dock-close" class="btn btn-ghost btn-xs" type="button" title="Collapse sidebar" data-i18n="dock.hide">Hide</button>
         </div>
@@ -395,15 +395,28 @@
             </div>
           </div>
           <div class="console-head-tabs">
-            <div class="seg-tabs">
-              <button id="ctab-logs" class="seg-tab active" type="button" data-i18n="console.logs">Logs</button>
-              <button id="ctab-val" class="seg-tab" type="button" data-i18n="console.validation">Validation</button>
-              <button id="ctab-history" class="seg-tab" type="button" data-i18n="console.history">History</button>
+            <div class="seg-tabs" role="tablist">
+              <button id="ctab-logs" class="seg-tab active" type="button" role="tab" aria-selected="true" data-i18n="console.logs">Logs</button>
+              <button id="ctab-val" class="seg-tab" type="button" role="tab" aria-selected="false" data-i18n="console.validation">Validation</button>
+              <button id="ctab-history" class="seg-tab" type="button" role="tab" aria-selected="false" data-i18n="console.history">History</button>
             </div>
             <span id="drawer-step-counter" class="mono tabular" style="font-size:11px;color:var(--muted);">0 steps</span>
           </div>
         </div>
-        <div id="console-logs-pane" class="console-body"></div>
+        <div id="console-logs-pane" class="console-body">
+          <div id="console-logs-toolbar" class="console-logs-toolbar">
+            <div class="console-logs-toolbar-row">
+              <div class="filter-pills" role="group" aria-label="Log severity filter">
+                <button class="filter-pill active" data-log-level="all" type="button" data-i18n="console.filterAll">All</button>
+                <button class="filter-pill" data-log-level="warn" type="button" data-i18n="console.filterWarn">Warn+</button>
+                <button class="filter-pill" data-log-level="error" type="button" data-i18n="console.filterError">Error</button>
+              </div>
+              <button id="btn-copy-logs" class="btn btn-ghost btn-xs" type="button" data-i18n="console.copy">Copy</button>
+            </div>
+            <input id="console-log-search" class="input console-log-search" type="search" placeholder="Filter logs or node ID..." data-i18n-placeholder="console.filterPlaceholder" />
+          </div>
+          <div id="console-logs-list" class="console-logs-list"></div>
+        </div>
         <div id="console-val-pane" class="console-body hidden"></div>
         <div id="console-history-pane" class="console-body hidden"></div>
       </aside>
@@ -485,9 +498,9 @@
 
           <div class="insp-tabs-row">
             <div class="seg-tabs" role="tablist">
-              <button class="seg-tab active" data-insp-tab="params" type="button" data-i18n="insp.params">Parameters</button>
-              <button class="seg-tab" data-insp-tab="resilience" type="button" data-i18n="insp.resilience">Resilience</button>
-              <button class="seg-tab" data-insp-tab="pin" type="button" data-i18n="insp.pin">Pin Output</button>
+              <button class="seg-tab active" data-insp-tab="params" type="button" role="tab" aria-selected="true" data-i18n="insp.params">Parameters</button>
+              <button class="seg-tab" data-insp-tab="resilience" type="button" role="tab" aria-selected="false" data-i18n="insp.resilience">Resilience</button>
+              <button class="seg-tab" data-insp-tab="pin" type="button" role="tab" aria-selected="false" data-i18n="insp.pin">Pin Output</button>
             </div>
           </div>
         </div>
@@ -504,8 +517,8 @@
       <!-- Floating Bottom-Center Canvas Toolbar -->
       <div class="canvas-dock-bottom">
         <div id="canvas-tool-tabs" class="seg-tabs tool-mode-tabs" role="tablist" aria-label="Canvas tool mode">
-          <button id="btn-tool-select" class="seg-tab active" data-canvas-tool="select" type="button" title="Select &amp; Marquee mode (V)"><span data-i18n="toolbar.select">Select</span> <span class="kbd-chip">V</span></button>
-          <button id="btn-tool-pan" class="seg-tab" data-canvas-tool="pan" type="button" title="Hand / Pan mode (H or hold Space)"><span data-i18n="toolbar.pan">Pan</span> <span class="kbd-chip">H</span></button>
+          <button id="btn-tool-select" class="seg-tab active" data-canvas-tool="select" type="button" role="tab" aria-selected="true" title="Select &amp; Marquee mode (V)"><span data-i18n="toolbar.select">Select</span> <span class="kbd-chip">V</span></button>
+          <button id="btn-tool-pan" class="seg-tab" data-canvas-tool="pan" type="button" role="tab" aria-selected="false" title="Hand / Pan mode (H or hold Space)"><span data-i18n="toolbar.pan">Pan</span> <span class="kbd-chip">H</span></button>
         </div>
         <div class="dock-divider"></div>
         <button id="btn-undo" class="btn btn-ghost btn-xs" type="button" title="Undo (Ctrl+Z)" data-i18n="toolbar.undo" disabled>Undo</button>
@@ -546,7 +559,7 @@
   </div>
 
   <!-- Expanded 3-Column n8n-Style Node Studio Modal -->
-  <div id="studio-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="studio-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studio-title">
     <div class="studio-modal">
       <div class="studio-head">
         <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
@@ -608,7 +621,7 @@
   </div>
 
   <!-- Generic Inline Dialog Modal (zero browser prompt/confirm) -->
-  <div id="dialog-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="dialog-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
     <div class="dialog-card">
       <div class="dialog-head">
         <h3 id="dialog-title" class="dialog-title">Dialog</h3>

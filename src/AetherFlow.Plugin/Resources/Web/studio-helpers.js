@@ -74,3 +74,48 @@ export function getEffectivePin(run, wfId, selectedCallStackIndex, testPins, nod
   }
   return pin || (testPins && testPins[nodeId]) || null;
 }
+
+export function normalizeLogEntry(entry, fallbackDate = new Date()) {
+  if (!entry || typeof entry !== 'object') return null;
+  const date = entry.timestampUtc ? new Date(entry.timestampUtc) : fallbackDate;
+  const time = Number.isNaN(date.getTime())
+    ? fallbackDate.toTimeString().slice(0, 8)
+    : date.toTimeString().slice(0, 8);
+  return {
+    time,
+    level: String(entry.level || 'INFO').toUpperCase(),
+    nodeId: entry.nodeId || null,
+    message: String(entry.message || '')
+  };
+}
+
+export function matchesLogFilter(entry, levelFilter = 'all', searchText = '') {
+  if (!entry) return false;
+  const lvl = String(entry.level || 'INFO').toUpperCase();
+  const mode = String(levelFilter || 'all').toLowerCase();
+  if (mode === 'error' && lvl !== 'ERROR') return false;
+  if (mode === 'warn' && lvl !== 'WARN' && lvl !== 'ERROR') return false;
+
+  const q = String(searchText || '').trim().toLowerCase();
+  if (!q) return true;
+  return (
+    String(entry.message || '').toLowerCase().includes(q) ||
+    String(entry.nodeId || '').toLowerCase().includes(q) ||
+    lvl.toLowerCase().includes(q)
+  );
+}
+
+export function filterLogEntries(logs, levelFilter = 'all', searchText = '') {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+  return logs.filter((entry) => matchesLogFilter(entry, levelFilter, searchText));
+}
+
+export function formatLogsForClipboard(logs) {
+  if (!Array.isArray(logs) || logs.length === 0) return '';
+  return logs
+    .map((entry) => {
+      const nodePart = entry.nodeId ? ` [${entry.nodeId}]` : '';
+      return `[${entry.time || ''}] [${String(entry.level || 'INFO').toUpperCase()}]${nodePart} ${String(entry.message || '')}`;
+    })
+    .join('\n');
+}
