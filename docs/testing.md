@@ -29,27 +29,27 @@ pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins
 
 ### .NET Suite (`tests/AetherFlow.Tests/`)
 
-All C# test files share the flat namespace `AetherFlow.Tests` so `--filter` stays short while files are grouped by domain (66 test files plus 4 `TestHelpers` across 13 folders):
+All C# test files share the flat namespace `AetherFlow.Tests` so `--filter` stays short while files are grouped by domain (74 test files plus 4 `TestHelpers` across 13 folders):
 
 - `TestHelpers/` — `ManualTimeProvider` (deterministic `TimeProvider` with `Advance()` and timer control), `FakeGameGateway`, `GraphBuilders`, and `RepoPaths`.
 - `Model/` — Validator, graph/value property tests, edge serialization, graph editor, flow sorter, sub-workflow extraction, annotations, inline validation, and watched item extraction (11 suites).
 - `Expressions/` — Pratt parser, property tests, edge-case depth/length guards, namespaced symbols, and structured JSON/array data helpers (5 suites).
-- `Runtime/` — `WorkflowRunner`, sub-workflows and nested debugging, Levequest micro-loop integration, `MainThreadMicroDispatcher`, completion conditions, debug/dry-run modes, slash commands, stuck watchdog, single-node tests, and `WorkflowTriggerEngine` (11 suites).
-- `Nodes/` — Built-in node catalog, handlers, structured data nodes, sub-workflow contracts, and `TurnInSlotSelector` (5 suites).
+- `Runtime/` — `WorkflowRunner`, sub-workflows and nested debugging, Levequest micro-loop integration, `MainThreadMicroDispatcher`, completion conditions, debug/dry-run modes, pause/resume concurrency, background periodic worker, slash commands, stuck watchdog, single-node tests, and `WorkflowTriggerEngine` (13 suites).
+- `Nodes/` — Built-in node catalog, handlers, extended built-in handlers, loop execution, menu option matching, structured data nodes, sub-workflow contracts, and `TurnInSlotSelector` (7 suites).
 - `Extensions/` — `ExternalStateStore`, Tier 1 declarative pack manifest/handler/manager/poller, and Tier 3 standalone IPC addon engine (4 suites).
 - `Localization/` — `LocalizationTests` (4-locale key parity, fallback rules, and third-party node label fallback).
 - `Safety/` — `SafetyPolicyTests` (edge-latched hotkey, logout, unconsciousness, cutscene, duty pop, Tell, GM chat, and zone change rules) and `EmergencyStopCoordinatorTests`.
-- `Storage/` — `WorkflowRepository`, rolling backups, templates and `AF1:` share codec, and `ExecutionHistoryStore` (5 suites).
-- `Diagnostics/` — `SessionLogFileTests` (bounded async file writer and fail-open behavior).
-- `Web/` — `LocalWebBridge`, loopback security, HTTP/query fuzzing, full protocol, settings bridge, history, expression eval, live pickers, watched inventory, templates/sharing, triggers, and extensions RPCs over real `127.0.0.1` ephemeral ports (12 suites).
-- `Contracts/` — `CorePurityContractTests`, `MainThreadIsolationContractTests`, `NodeRegistryContractTests`, `DocsSyncContractTests`, `WebAssetsContractTests`, `WebUiContractTests`, and `ImGuiDesignContractTests` (7 suites).
+- `Storage/` — `WorkflowRepository`, rolling backups, templates and `AF1:` share codec, `ExecutionHistoryStore`, `ItemCatalogSearch`, and `CoalescedAsyncSaver` (7 suites).
+- `Diagnostics/` — `SessionLogFileTests` (bounded async file writer and fail-open behavior) and `FrameGuardTests` (deterministic `TimeProvider` cooldowns, per-surface rollups, and fail-open isolation) (2 suites).
+- `Web/` — `LocalWebBridge`, loopback security, HTTP/query fuzzing, full protocol, settings bridge, history, expression eval, live pickers, watched inventory, templates/sharing, triggers, and extensions RPCs (including end-to-end assertions for all 11 server push events) over real `127.0.0.1` ephemeral ports (12 suites).
+- `Contracts/` — `CorePurityContractTests`, `MainThreadIsolationContractTests`, `ConfigurationParityContractTests`, `NodeRegistryContractTests`, `DocsSyncContractTests`, `WebAssetsContractTests`, `WebUiContractTests`, and `ImGuiDesignContractTests` (8 suites).
 - `Stress/` — `WorkflowRunnerStressTests` and `LocalWebBridgeStressTests` (rapid state bursts and concurrent WebSocket disconnects).
 
 ### Web Editor JS Suite (`tests/web/`)
 
-25 zero-DOM `node --test` suites covering `src/AetherFlow.Plugin/Resources/Web/graph-store.js` and `node-catalog.js`:
+27 zero-DOM `node --test` suites covering `src/AetherFlow.Plugin/Resources/Web/graph-store.js`, `node-catalog.js`, `ws-client.js`, and `studio-helpers.js`:
 
-- Core store & property tests (`graph-store.test.mjs`, `graph-store.property.test.mjs`, `studio-edge-cases.test.mjs`) — Node/variable CRUD, `core.start` guards, bounded undo/redo, copy/paste/duplicate, Ghost Nodes, Mulberry32 command sequences, and edge cases.
+- Core store, protocol & helpers (`graph-store.test.mjs`, `graph-store.property.test.mjs`, `studio-edge-cases.test.mjs`, `ws-client.test.mjs`, `studio-helpers.test.mjs`) — Node/variable CRUD, `core.start` guards, bounded undo/redo, copy/paste/duplicate, Ghost Nodes, Mulberry32 command sequences, WebSocket RPC/reconnect client logic, escaping/pin/log helpers, and edge cases.
 - Layout, wiring & wayfinding (`wire-and-layout.test.mjs`, `multi-selection.test.mjs`, `port-context-menu.test.mjs`, `canvas-wayfinding.test.mjs`, `shortcuts-and-guardrails.test.mjs`) — Per-wire styles, cycle back-edges, zero-overlap Tidy layout, marquee selection, port menus, annotations, minimap, command palette, and keyboard shortcuts.
 - Runtime, authoring & ecosystem (`node-catalog.test.mjs`, `expression-autocomplete.test.mjs`, `completion-conditions.test.mjs`, `debug-modes.test.mjs`, `execution-history.test.mjs`, `validation-and-loop-progress.test.mjs`, `subworkflow-contracts.test.mjs`, `subworkflow-debugging.test.mjs`, `subworkflow-extraction.test.mjs`, `templates-and-sharing.test.mjs`, `live-pickers.test.mjs`, `watched-inventory.test.mjs`, `workflow-triggers.test.mjs`, `extensions-packs.test.mjs`, `safety-settings.test.mjs`, `json-structured-data.test.mjs`, `i18n.test.mjs`).
 
@@ -73,14 +73,14 @@ Pick the right tool for each subsystem:
    - Installs Dalamud API 15 libraries via `scripts/Get-DalamudLib.ps1` (3-attempt retry + atomic extraction) and runs `dotnet restore src/AetherFlow.Plugin/AetherFlow.Plugin.csproj --locked-mode`.
    - Compiles `AetherFlow.sln` in `Release` with `-warnaserror` and verifies idempotent `scripts/Deploy-DevPlugin.ps1` junction creation.
    - Runs `dotnet test` with `--blame-hang-timeout 30s` and `--logger trx` into `TestResults/`.
-   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`860`). Raise this floor whenever new test suites land.
+   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`937`). Raise this floor whenever new test suites land.
    - **JavaScript syntax, test floor (`MINIMUM_WEB_TESTS`), and coverage gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and single-pass `node --test --experimental-test-coverage --test-coverage-exclude="tests/**" --test-reporter=tap` across `tests/web/*.test.mjs` under Node 22, verifying zero failed/cancelled/skipped tests, passed tests at or above the configured web floor (`196`), and writing a per-file coverage table to `$GITHUB_STEP_SUMMARY`.
 2. **Linux offline & script check (`ubuntu-latest`):**
    - Runs `pwsh -File scripts/Test.ps1` (offline `.NET` tests + JS syntax/tests) and `pwsh -File scripts/Deploy-DevPlugin.ps1 -NoBuild -WhatIf` against a temporary dev-plugin directory.
 
 ## Manual In-Game Verification Checklist
 
-`ECommonsGameGateway`, `GlobalSafetySupervisor`, and `RunnerHudWindow` touch live FFXIV memory and ImGui and cannot run in offline unit tests (`FrameGuard` only wraps `AetherFlowLog` around per-frame callbacks). Verify these in-game before a release or after any change to `src/AetherFlow.Plugin/`:
+`ECommonsGameGateway`, `GlobalSafetySupervisor`, `ItemMetadataCache` (Lumina Excel sheet reads), and `RunnerHudWindow` touch live FFXIV memory, Lumina sheets, and ImGui, while their pure Core logic (`FrameGuard`, `ItemCatalogSearch`, `CoalescedAsyncSaver`, `SafetyPolicy`, `TurnInSlotSelector`, `PluginSettingsSnapshot.Normalize`) runs offline in `tests/AetherFlow.Tests/`. Verify the host integrations in-game before a release or after any change to `src/AetherFlow.Plugin/`:
 
 1. **Dev Deploy, Plugin Load & Zero Hitching:**
    - Run `pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "<devPlugins>"` and load `AetherFlow` in Dalamud.

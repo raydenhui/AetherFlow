@@ -18,10 +18,10 @@ The project is in early development. Expect the workflow JSON schema, node catal
 
 The solution splits into three projects plus offline web tests:
 
-- `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `WorkflowValidator`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, `MainThreadMicroDispatcher`, `SafetyPolicy`, `SessionLogFile`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
-- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, `FrameGuard`, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `icon.png`, `favicon.svg`).
+- `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `WorkflowValidator`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, `MainThreadMicroDispatcher`, `SafetyPolicy`, `FrameGuard`, `SessionLogFile`, `ItemCatalogSearch`, `CoalescedAsyncSaver`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
+- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, the thin `FrameGuard` adapter, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `ws-client.js`, `studio-helpers.js`, `icon.png`, `favicon.svg`).
 - `tests/AetherFlow.Tests` — Pure `net10.0` offline xUnit suite covering unit tests, seeded property tests, contract/docs-sync tests, concurrency stress tests, and real `127.0.0.1` WebSocket security.
-- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES modules `graph-store.js` and `node-catalog.js`.
+- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES modules `graph-store.js`, `node-catalog.js`, `ws-client.js`, and `studio-helpers.js`.
 
 Read these docs before making architectural changes:
 
@@ -66,6 +66,8 @@ pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins
 # Syntax-check and test the embedded web editor modules directly
 node --check src/AetherFlow.Plugin/Resources/Web/graph-store.js
 node --check src/AetherFlow.Plugin/Resources/Web/node-catalog.js
+node --check src/AetherFlow.Plugin/Resources/Web/ws-client.js
+node --check src/AetherFlow.Plugin/Resources/Web/studio-helpers.js
 node --check src/AetherFlow.Plugin/Resources/Web/app.js
 node --test tests/web/*.test.mjs
 ```
