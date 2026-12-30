@@ -14,7 +14,6 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
 {
     public const long DefaultMaxTotalBytes = 25L * 1024 * 1024;
     private const int HotDetailCacheCapacity = 32;
-    private const int CommandChannelCapacity = 256;
 
     private readonly string _directory;
     private readonly string _runsDirectory;
@@ -26,6 +25,11 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
     private readonly List<RunSummary> _summaries = [];
     private readonly Dictionary<string, RunHistoryDetail> _hotDetails = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _hotOrder = new();
+
+    // Accessed exclusively by the single-reader background pump thread.
+    private readonly Dictionary<string, long> _persistedFileSizes = new(StringComparer.Ordinal);
+    private long _persistedTotalBytes;
+    private bool _byteTrackingInitialized;
 
     private IReadOnlyList<RunSummary> _cachedSummaries = [];
     private bool _persistEnabled;
@@ -55,11 +59,10 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
 
         InitializeStorage();
 
-        _channel = Channel.CreateBounded<HistoryCommand>(new BoundedChannelOptions(CommandChannelCapacity)
+        _channel = Channel.CreateUnbounded<HistoryCommand>(new UnboundedChannelOptions
         {
             SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait
+            SingleWriter = false
         });
 
         _pumpTask = Task.Run(PumpCommandsAsync);
@@ -535,15 +538,26 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
 
         try
         {
-            Directory.CreateDirectory(_runsDirectory);
-            var runPath = GetRunFilePath(cmd.Detail.Summary.RunId);
-            WriteAtomic(runPath, WorkflowJson.Serialize(cmd.Detail));
+            EnsureByteTrackingInitialized();
+            var runId = cmd.Detail.Summary.RunId;
 
             if (cmd.PrunedIds is not null)
             {
                 foreach (var id in cmd.PrunedIds)
                     TryDeleteRunFile(id);
             }
+
+            bool isStillIndexed;
+            lock (_stateLock)
+                isStillIndexed = _summaries.Exists(s => string.Equals(s.RunId, runId, StringComparison.Ordinal));
+            if (!isStillIndexed)
+                return;
+
+            Directory.CreateDirectory(_runsDirectory);
+            var runPath = GetRunFilePath(runId);
+            var json = WorkflowJson.Serialize(cmd.Detail);
+            var bytesWritten = WriteAtomic(runPath, json);
+            TrackPersistedFileSize(runId, bytesWritten);
 
             EnforceDiskSizeCapAndRewriteIndex();
         }
@@ -559,6 +573,7 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         {
             if (!_failOpenInMemory && cmd.RunId is not null)
             {
+                EnsureByteTrackingInitialized();
                 TryDeleteRunFile(cmd.RunId);
                 TryWriteIndexAtomic(GetSummaries());
             }
@@ -577,12 +592,15 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         {
             if (!_failOpenInMemory)
             {
+                EnsureByteTrackingInitialized();
                 if (cmd.ClearAllFiles && Directory.Exists(_runsDirectory))
                 {
                     foreach (var file in Directory.EnumerateFiles(_runsDirectory, "*.json"))
                     {
                         try { File.Delete(file); } catch { }
                     }
+                    _persistedFileSizes.Clear();
+                    _persistedTotalBytes = 0;
                 }
                 else if (cmd.PrunedIds is not null)
                 {
@@ -606,6 +624,7 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         if (_failOpenInMemory)
             return;
 
+        EnsureByteTrackingInitialized();
         if (cmd.PrunedIds is not null)
         {
             foreach (var id in cmd.PrunedIds)
@@ -624,6 +643,10 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         var indexedIds = new HashSet<string>(currentSummaries.Select(static s => s.RunId), StringComparer.Ordinal);
         var existingFiles = new HashSet<string>(StringComparer.Ordinal);
 
+        _persistedFileSizes.Clear();
+        _persistedTotalBytes = 0;
+        _byteTrackingInitialized = true;
+
         foreach (var file in Directory.EnumerateFiles(_runsDirectory, "*.json"))
         {
             var runId = Path.GetFileNameWithoutExtension(file);
@@ -634,6 +657,13 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
             else
             {
                 existingFiles.Add(runId);
+                try
+                {
+                    var len = new FileInfo(file).Length;
+                    _persistedFileSizes[runId] = len;
+                    _persistedTotalBytes += len;
+                }
+                catch { }
             }
         }
 
@@ -660,48 +690,83 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         }
     }
 
+    private void EnsureByteTrackingInitialized()
+    {
+        if (_byteTrackingInitialized || _failOpenInMemory)
+            return;
+
+        _persistedFileSizes.Clear();
+        _persistedTotalBytes = 0;
+        if (Directory.Exists(_runsDirectory))
+        {
+            foreach (var file in Directory.EnumerateFiles(_runsDirectory, "*.json"))
+            {
+                try
+                {
+                    var len = new FileInfo(file).Length;
+                    var runId = Path.GetFileNameWithoutExtension(file);
+                    _persistedFileSizes[runId] = len;
+                    _persistedTotalBytes += len;
+                }
+                catch { }
+            }
+        }
+        _byteTrackingInitialized = true;
+    }
+
+    private void TrackPersistedFileSize(string runId, long newSize)
+    {
+        if (_persistedFileSizes.TryGetValue(runId, out var oldSize))
+            _persistedTotalBytes -= oldSize;
+        _persistedFileSizes[runId] = newSize;
+        _persistedTotalBytes += newSize;
+    }
+
+    private void UntrackPersistedFileSize(string runId)
+    {
+        if (_persistedFileSizes.Remove(runId, out var oldSize))
+            _persistedTotalBytes = Math.Max(0, _persistedTotalBytes - oldSize);
+    }
+
     private void EnforceDiskSizeCapAndRewriteIndex()
     {
         if (_failOpenInMemory || !Directory.Exists(_runsDirectory))
             return;
 
-        long totalBytes = 0;
-        var sizesByRunId = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var file in Directory.EnumerateFiles(_runsDirectory, "*.json"))
-        {
-            try
-            {
-                var len = new FileInfo(file).Length;
-                totalBytes += len;
-                sizesByRunId[Path.GetFileNameWithoutExtension(file)] = len;
-            }
-            catch { }
-        }
+        EnsureByteTrackingInitialized();
 
-        var extraPruned = false;
+        List<string>? idsToDelete = null;
         List<RunSummary> finalSummaries;
+        var remainingBytes = _persistedTotalBytes;
+
         lock (_stateLock)
         {
             // Keep at least the newest single run even if a single test file is large.
-            while (totalBytes > _maxTotalBytes && _summaries.Count > 1)
+            while (remainingBytes > _maxTotalBytes && _summaries.Count > 1)
             {
                 var oldest = _summaries[^1];
                 _summaries.RemoveAt(_summaries.Count - 1);
                 RemoveHotDetailLocked(oldest.RunId);
-                TryDeleteRunFile(oldest.RunId);
-                if (sizesByRunId.TryGetValue(oldest.RunId, out var removedSize))
-                    totalBytes -= removedSize;
-                extraPruned = true;
+                idsToDelete ??= [];
+                idsToDelete.Add(oldest.RunId);
+                if (_persistedFileSizes.TryGetValue(oldest.RunId, out var removedSize))
+                    remainingBytes -= removedSize;
             }
 
             finalSummaries = [.. _summaries];
-            if (extraPruned)
+            if (idsToDelete is not null)
                 Volatile.Write(ref _cachedSummaries, finalSummaries);
+        }
+
+        if (idsToDelete is not null)
+        {
+            foreach (var id in idsToDelete)
+                TryDeleteRunFile(id);
         }
 
         TryWriteIndexAtomic(finalSummaries);
 
-        if (extraPruned)
+        if (idsToDelete is not null)
             RaiseChanged(new ExecutionHistoryChangedEventArgs(ExecutionHistoryChangeKind.Pruned, null, finalSummaries.Count));
     }
 
@@ -739,18 +804,7 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         if (Volatile.Read(ref _disposed) != 0)
             return false;
 
-        if (_channel.Writer.TryWrite(cmd))
-            return true;
-
-        try
-        {
-            _channel.Writer.WriteAsync(cmd).AsTask().GetAwaiter().GetResult();
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        return _channel.Writer.TryWrite(cmd);
     }
 
     private void TryWriteIndexAtomic(IReadOnlyList<RunSummary> summaries)
@@ -761,7 +815,7 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         try
         {
             Directory.CreateDirectory(_directory);
-            WriteAtomic(_indexPath, WorkflowJson.Serialize(summaries));
+            _ = WriteAtomic(_indexPath, WorkflowJson.Serialize(summaries));
         }
         catch (Exception ex)
         {
@@ -769,13 +823,15 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
         }
     }
 
-    private static void WriteAtomic(string destinationPath, string json)
+    private static long WriteAtomic(string destinationPath, string json)
     {
         var temp = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(temp, json);
+            var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+            File.WriteAllBytes(temp, bytes);
             File.Move(temp, destinationPath, overwrite: true);
+            return bytes.LongLength;
         }
         catch
         {
@@ -801,6 +857,10 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
                 File.Delete(path);
         }
         catch { }
+        finally
+        {
+            UntrackPersistedFileSize(runId);
+        }
     }
 
     private string GetRunFilePath(string runId)

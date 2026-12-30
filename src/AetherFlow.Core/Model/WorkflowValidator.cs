@@ -14,7 +14,6 @@ namespace AetherFlow.Core.Model;
 /// </summary>
 public static class WorkflowValidator
 {
-    private const int MaxStaticSubWorkflowDepth = 32;
 
     public static IReadOnlyList<ValidationIssue> ValidateForSave(
         WorkflowGraph graph,
@@ -174,9 +173,17 @@ public static class WorkflowValidator
                 }
             }
 
+            INodeHandler? handler = null;
+            var unknownNodeType = false;
+            if (registry is not null && !string.IsNullOrWhiteSpace(node.Type))
+            {
+                if (!registry.TryGet(node.Type, out handler))
+                    unknownNodeType = true;
+            }
+
             ValidateNodeResilience(node, issues);
-            ValidateNodeCompletion(node, issues);
-            ValidateNodeParameters(graph, node, registry, resolver, strictRunMode, issues);
+            ValidateNodeCompletion(node, handler, issues);
+            ValidateNodeParameters(graph, node, handler, unknownNodeType, registry, resolver, strictRunMode, issues);
         }
 
         if (startNodes.Count == 0)
@@ -533,7 +540,7 @@ public static class WorkflowValidator
         }
     }
 
-    private static void ValidateNodeCompletion(WorkflowNode node, List<ValidationIssue> issues)
+    private static void ValidateNodeCompletion(WorkflowNode node, INodeHandler? handler, List<ValidationIssue> issues)
     {
         if (node.Completion is not { } comp)
             return;
@@ -586,6 +593,15 @@ public static class WorkflowValidator
 
         if (!comp.Enabled)
             return;
+
+        if (handler is not null && !handler.Definition.SupportsCompletionCondition)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "UNSUPPORTED_COMPLETION_CONDITION",
+                $"Node '{node.Id}' ({node.Type}) does not support Wait for Completion.",
+                NodeId: node.Id));
+        }
 
         if (validPreset)
         {
@@ -651,22 +667,20 @@ public static class WorkflowValidator
     private static void ValidateNodeParameters(
         WorkflowGraph graph,
         WorkflowNode node,
+        INodeHandler? handler,
+        bool unknownNodeType,
         INodeRegistry? registry,
         IWorkflowResolver? resolver,
         bool strictRunMode,
         List<ValidationIssue> issues)
     {
-        INodeHandler? handler = null;
-        if (registry is not null && !string.IsNullOrWhiteSpace(node.Type))
+        if (unknownNodeType)
         {
-            if (!registry.TryGet(node.Type, out handler))
-            {
-                issues.Add(new ValidationIssue(
-                    strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
-                    "UNKNOWN_NODE_TYPE",
-                    $"Node '{node.Id}' uses unknown or unloaded node type '{node.Type}'.",
-                    NodeId: node.Id));
-            }
+            issues.Add(new ValidationIssue(
+                strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
+                "UNKNOWN_NODE_TYPE",
+                $"Node '{node.Id}' uses unknown or unloaded node type '{node.Type}'.",
+                NodeId: node.Id));
         }
 
         var checkedKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -785,7 +799,8 @@ public static class WorkflowValidator
                         ValidationSeverity.Error,
                         "INVALID_EXPRESSION",
                         $"Node '{node.Id}' parameter 'itemsExpression' has invalid expression syntax: {exprErr}",
-                        NodeId: node.Id));
+                        NodeId: node.Id,
+                        ParamKey: "itemsExpression"));
                 }
             }
         }
@@ -810,328 +825,63 @@ public static class WorkflowValidator
             }
         }
 
-        // Static literal bounds for loop/timing/data nodes.
-        if (string.Equals(node.Type, "core.for", StringComparison.Ordinal) &&
-            TryGetLiteralInt(node.Config, "step", out var stepVal) &&
-            stepVal <= 0)
+        var validationContext = new NodeValidationContext(graph, registry, resolver, strictRunMode);
+        if (handler is INodeValidator nodeValidator)
         {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "INVALID_FOR_STEP",
-                $"Node '{node.Id}' For loop 'step' must be greater than 0 (got {stepVal}).",
-                NodeId: node.Id,
-                ParamKey: "step"));
+            nodeValidator.Validate(node, validationContext, issues);
         }
-
-        if (string.Equals(node.Type, "core.while", StringComparison.Ordinal) &&
-            TryGetLiteralInt(node.Config, "maxIterations", out var maxIter) &&
-            maxIter <= 0)
+        else if (handler is null)
         {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "INVALID_MAX_ITERATIONS",
-                $"Node '{node.Id}' While loop 'maxIterations' must be greater than 0 (got {maxIter}).",
-                NodeId: node.Id,
-                ParamKey: "maxIterations"));
+            ValidateBuiltInNodeParameters(node, validationContext, issues);
         }
+    }
 
-        if (string.Equals(node.Type, "core.forEach", StringComparison.Ordinal))
+    private static void ValidateBuiltInNodeParameters(
+        WorkflowNode node,
+        NodeValidationContext context,
+        List<ValidationIssue> issues)
+    {
+        switch (node.Type)
         {
-            if (TryGetLiteralInt(node.Config, "batchSize", out var batchSize) && (batchSize < 1 || batchSize > 1000))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_BATCH_SIZE",
-                    $"Node '{node.Id}' ForEach 'batchSize' must be between 1 and 1000 (got {batchSize}).",
-                    NodeId: node.Id,
-                    ParamKey: "batchSize"));
-            }
-            if (TryGetLiteralInt(node.Config, "maxIterations", out var feMaxIter) && (feMaxIter < 1 || feMaxIter > 10_000))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_MAX_ITERATIONS",
-                    $"Node '{node.Id}' ForEach 'maxIterations' must be between 1 and 10000 (got {feMaxIter}).",
-                    NodeId: node.Id,
-                    ParamKey: "maxIterations"));
-            }
-        }
-
-        if (string.Equals(node.Type, "core.switch", StringComparison.Ordinal))
-        {
-            var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
-                ? modeVal.StringValue?.Trim()
-                : "value";
-            if (!string.IsNullOrEmpty(mode) &&
-                !mode.Contains("{{", StringComparison.Ordinal) &&
-                !string.Equals(mode, "value", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(mode, "rules", StringComparison.OrdinalIgnoreCase))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_SWITCH_MODE",
-                    $"Node '{node.Id}' has invalid switch mode '{mode}'. Use 'value' or 'rules'.",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-
-            if (TryGetLiteralInt(node.Config, "caseCount", out var caseCount) && (caseCount < 2 || caseCount > 4))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_SWITCH_CASES",
-                    $"Node '{node.Id}' Switch 'caseCount' must be between 2 and 4 (got {caseCount}).",
-                    NodeId: node.Id,
-                    ParamKey: "caseCount"));
-            }
-        }
-
-        if (string.Equals(node.Type, "core.transform", StringComparison.Ordinal))
-        {
-            var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
-                ? (modeVal.StringValue ?? "setFields").Trim()
-                : "setFields";
-            if (!mode.Contains("{{", StringComparison.Ordinal) &&
-                mode is not ("setFields" or "parseJson" or "filterArray" or "mapArray"))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_TRANSFORM_MODE",
-                    $"Node '{node.Id}' has invalid transform mode '{mode}'. Use 'setFields', 'parseJson', 'filterArray', or 'mapArray'.",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-
-            if (mode is "setFields" or "mapArray" &&
-                node.Config.TryGetValue("fields", out var fieldsVal) &&
-                fieldsVal.Kind == WorkflowValueKind.String &&
-                fieldsVal.StringValue is not null)
-            {
-                if (!Nodes.TransformNodeHandler.TryParseFieldsObject(fieldsVal.StringValue, out var fieldsDoc, out var parseErr))
-                {
-                    issues.Add(new ValidationIssue(
-                        ValidationSeverity.Error,
-                        "INVALID_TRANSFORM_CONFIG",
-                        $"Node '{node.Id}' parameter 'fields' is not a valid JSON object: {parseErr}",
-                        NodeId: node.Id,
-                        ParamKey: "fields"));
-                }
-                else
-                {
-                    using (fieldsDoc)
-                    {
-                        ValidateJsonObjectFieldExpressions(node.Id, "fields", "transform field", fieldsDoc.RootElement, issues);
-                    }
-                }
-            }
-        }
-
-        if (string.Equals(node.Type, "core.return", StringComparison.Ordinal) &&
-            node.Config.TryGetValue("returnFields", out var retFieldsVal) &&
-            retFieldsVal.Kind == WorkflowValueKind.String &&
-            retFieldsVal.StringValue is not null)
-        {
-            if (!Nodes.TransformNodeHandler.TryParseFieldsObject(retFieldsVal.StringValue, out var retDoc, out var retErr))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_RETURN_CONFIG",
-                    $"Node '{node.Id}' parameter 'returnFields' is not a valid JSON object: {retErr}",
-                    NodeId: node.Id,
-                    ParamKey: "returnFields"));
-            }
-            else
-            {
-                using (retDoc)
-                {
-                    ValidateJsonObjectFieldExpressions(node.Id, "returnFields", "return field", retDoc.RootElement, issues);
-                }
-            }
-        }
-
-        if (string.Equals(node.Type, "core.delay", StringComparison.Ordinal) &&
-            TryGetLiteralInt(node.Config, "durationMs", out var durationMs) &&
-            durationMs < 0)
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "INVALID_DELAY",
-                $"Node '{node.Id}' Delay 'durationMs' cannot be negative (got {durationMs}).",
-                NodeId: node.Id,
-                ParamKey: "durationMs"));
-        }
-
-        if (string.Equals(node.Type, "core.waitUntil", StringComparison.Ordinal) &&
-            TryGetLiteralInt(node.Config, "pollIntervalMs", out var pollMs) &&
-            pollMs <= 0)
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "INVALID_POLL_INTERVAL",
-                $"Node '{node.Id}' WaitUntil 'pollIntervalMs' must be greater than 0 (got {pollMs}).",
-                NodeId: node.Id,
-                ParamKey: "pollIntervalMs"));
-        }
-
-        // Regex and addonName validation on game.selectMenu.
-        if (string.Equals(node.Type, "game.selectMenu", StringComparison.Ordinal))
-        {
-            if (node.Config.TryGetValue("addonName", out var menuAddonVal) &&
-                menuAddonVal.Kind == WorkflowValueKind.String &&
-                !string.IsNullOrWhiteSpace(menuAddonVal.StringValue) &&
-                !menuAddonVal.StringValue.Contains("{{", StringComparison.Ordinal))
-            {
-                var normalizedMenuAddon = menuAddonVal.StringValue.Trim();
-                if (!string.Equals(normalizedMenuAddon, "auto", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(normalizedMenuAddon, "SelectString", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(normalizedMenuAddon, "SelectIconString", StringComparison.OrdinalIgnoreCase))
-                {
-                    issues.Add(new ValidationIssue(
-                        ValidationSeverity.Error,
-                        "INVALID_MENU_ADDON",
-                        $"Node '{node.Id}' has invalid menu addon '{menuAddonVal.StringValue}'. Use 'auto', 'SelectString', or 'SelectIconString'.",
-                        NodeId: node.Id,
-                        ParamKey: "addonName"));
-                }
-            }
-
-            if (node.Config.TryGetValue("textPattern", out var patVal) &&
-                patVal.Kind == WorkflowValueKind.String &&
-                !string.IsNullOrWhiteSpace(patVal.StringValue) &&
-                !patVal.StringValue.Contains("{{", StringComparison.Ordinal))
-            {
-                try
-                {
-                    _ = new Regex(patVal.StringValue, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
-                }
-                catch (ArgumentException ex)
-                {
-                    issues.Add(new ValidationIssue(
-                        ValidationSeverity.Error,
-                        "INVALID_REGEX",
-                        $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
-                        NodeId: node.Id,
-                        ParamKey: "textPattern"));
-                }
-            }
-
-            if (node.Config.TryGetValue("localePatterns", out var localePatternsVal) &&
-                localePatternsVal.Kind == WorkflowValueKind.String &&
-                !string.IsNullOrWhiteSpace(localePatternsVal.StringValue) &&
-                !localePatternsVal.StringValue.Contains("{{", StringComparison.Ordinal))
-            {
-                foreach (var kv in Nodes.SelectMenuNodeHandler.ParseLocalePatterns(localePatternsVal.StringValue))
-                {
-                    try
-                    {
-                        _ = new Regex(kv.Value, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50));
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        issues.Add(new ValidationIssue(
-                            ValidationSeverity.Error,
-                            "INVALID_LOCALE_PATTERN",
-                            $"Node '{node.Id}' has invalid regex in localePatterns[{kv.Key}]: {ex.Message}",
-                            NodeId: node.Id,
-                            ParamKey: "localePatterns"));
-                    }
-                }
-            }
-
-            if (node.Config.TryGetValue("luminaSheetRef", out var sheetRefVal) &&
-                sheetRefVal.Kind == WorkflowValueKind.String &&
-                !string.IsNullOrWhiteSpace(sheetRefVal.StringValue) &&
-                !sheetRefVal.StringValue.Contains("{{", StringComparison.Ordinal) &&
-                !Nodes.SelectMenuNodeHandler.IsValidLuminaSheetRef(sheetRefVal.StringValue))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_LUMINA_SHEET_REF",
-                    $"Node '{node.Id}' has invalid luminaSheetRef '{sheetRefVal.StringValue}'. Expected 'Sheet:RowId[:ColumnIndex]' (e.g. 'Addon:1234' or 'CustomSheet:100:2').",
-                    NodeId: node.Id,
-                    ParamKey: "luminaSheetRef"));
-            }
-        }
-
-        // Deprecation guidance and mode check for legacy game.leveAction modes moved to dedicated nodes.
-        if (string.Equals(node.Type, "game.leveAction", StringComparison.Ordinal) &&
-            node.Config.TryGetValue("mode", out var legacyModeVal) &&
-            legacyModeVal.Kind == WorkflowValueKind.String &&
-            !string.IsNullOrWhiteSpace(legacyModeVal.StringValue) &&
-            !legacyModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
-        {
-            var normalized = legacyModeVal.StringValue.Trim().ToLowerInvariant();
-            if (normalized == "complete")
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Warning,
-                    "DEPRECATED_LEVE_ACTION_MODE",
-                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'complete'. Replace it with 'Complete Turn-In' (game.completeTurnIn).",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-            else if (normalized == "close")
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Warning,
-                    "DEPRECATED_LEVE_ACTION_MODE",
-                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'close'. Replace it with 'Close Windows' (game.closeAddons).",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-            else if (normalized != "accept")
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_LEVE_ACTION_MODE",
-                    $"Node '{node.Id}' has unsupported legacy mode '{legacyModeVal.StringValue}'. Remove 'mode' or use 'Complete Turn-In' / 'Close Windows'.",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-        }
-
-        // Action validation on game.completeTurnIn.
-        if (string.Equals(node.Type, "game.completeTurnIn", StringComparison.Ordinal) &&
-            node.Config.TryGetValue("action", out var journalActionVal) &&
-            journalActionVal.Kind == WorkflowValueKind.String &&
-            !string.IsNullOrWhiteSpace(journalActionVal.StringValue) &&
-            !journalActionVal.StringValue.Contains("{{", StringComparison.Ordinal))
-        {
-            var normalizedAction = journalActionVal.StringValue.Trim().ToLowerInvariant();
-            if (normalizedAction is not ("complete" or "accept" or "decline"))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_JOURNAL_ACTION",
-                    $"Node '{node.Id}' has invalid action '{journalActionVal.StringValue}'. Use 'complete', 'accept', or 'decline'.",
-                    NodeId: node.Id,
-                    ParamKey: "action"));
-            }
-        }
-
-        // Mode validation on game.closeAddons.
-        if (string.Equals(node.Type, "game.closeAddons", StringComparison.Ordinal) &&
-            node.Config.TryGetValue("mode", out var closeModeVal) &&
-            closeModeVal.Kind == WorkflowValueKind.String &&
-            !string.IsNullOrWhiteSpace(closeModeVal.StringValue) &&
-            !closeModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
-        {
-            var normalizedClose = closeModeVal.StringValue.Trim().ToLowerInvariant();
-            if (normalizedClose is not ("all" or "specific"))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_CLOSE_MODE",
-                    $"Node '{node.Id}' has invalid close mode '{closeModeVal.StringValue}'. Use 'all' or 'specific'.",
-                    NodeId: node.Id,
-                    ParamKey: "mode"));
-            }
-        }
-
-        // Sub-workflow reference & cycle validation.
-        if (string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
-        {
-            ValidateSubWorkflowNode(graph, node, resolver, strictRunMode, issues);
+            case "core.for":
+                Nodes.ForNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.while":
+                Nodes.WhileNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.forEach":
+                Nodes.ForEachNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.switch":
+                Nodes.SwitchNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.transform":
+                Nodes.TransformNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.return":
+                Nodes.ReturnNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.delay":
+                Nodes.DelayNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.waitUntil":
+                Nodes.WaitUntilNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "game.selectMenu":
+                Nodes.SelectMenuNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "game.leveAction":
+                Nodes.LeveActionNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "game.completeTurnIn":
+                Nodes.CompleteTurnInNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "game.closeAddons":
+                Nodes.CloseAddonsNodeHandler.ValidateParameters(node, context, issues);
+                break;
+            case "core.subWorkflow":
+                Nodes.SubWorkflowNodeHandler.ValidateParameters(node, context, issues);
+                break;
         }
     }
 
@@ -1140,7 +890,7 @@ public static class WorkflowValidator
         || (string.Equals(nodeType, "core.transform", StringComparison.Ordinal) && string.Equals(paramKey, "fields", StringComparison.Ordinal))
         || (string.Equals(nodeType, "core.return", StringComparison.Ordinal) && string.Equals(paramKey, "returnFields", StringComparison.Ordinal));
 
-    private static void ValidateJsonObjectFieldExpressions(
+    internal static void ValidateJsonObjectFieldExpressions(
         string nodeId,
         string paramKey,
         string fieldLabel,
@@ -1182,226 +932,7 @@ public static class WorkflowValidator
         }
     }
 
-    private static void ValidateSubWorkflowNode(
-        WorkflowGraph rootGraph,
-        WorkflowNode node,
-        IWorkflowResolver? resolver,
-        bool strictRunMode,
-        List<ValidationIssue> issues)
-    {
-        // Validate inputBindings and outputBindings syntax regardless of whether workflowId is dynamic.
-        Dictionary<string, (string RawExpr, bool IsTemplate, bool IsLiteral)>? parsedInputs = null;
-        if (node.Config.TryGetValue("inputBindings", out var rawInBindings))
-        {
-            if (!Nodes.SubWorkflowNodeHandler.TryParseInputBindingExpressions(rawInBindings, out parsedInputs, out var inErr))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_INPUT_BINDINGS",
-                    $"Sub-workflow node '{node.Id}' has invalid inputBindings: {inErr}",
-                    NodeId: node.Id,
-                    ParamKey: "inputBindings"));
-            }
-            else
-            {
-                foreach (var (childKey, entry) in parsedInputs)
-                {
-                    if (entry.IsLiteral)
-                        continue;
-
-                    if (entry.IsTemplate)
-                    {
-                        var tmplErr = ExpressionEvaluator.ValidateTemplate(entry.RawExpr);
-                        if (tmplErr is not null)
-                        {
-                            issues.Add(new ValidationIssue(
-                                ValidationSeverity.Error,
-                                "INVALID_TEMPLATE",
-                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid template syntax: {tmplErr}",
-                                NodeId: node.Id,
-                                ParamKey: "inputBindings"));
-                        }
-                    }
-                    else
-                    {
-                        var exprErr = ExpressionEvaluator.ValidateSyntax(entry.RawExpr);
-                        if (exprErr is not null)
-                        {
-                            issues.Add(new ValidationIssue(
-                                ValidationSeverity.Error,
-                                "INVALID_EXPRESSION",
-                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid expression syntax: {exprErr}",
-                                NodeId: node.Id,
-                                ParamKey: "inputBindings"));
-                        }
-                    }
-                }
-            }
-        }
-
-        Dictionary<string, string>? parsedOutputs = null;
-        if (node.Config.TryGetValue("outputBindings", out var rawOutBindings))
-        {
-            if (!Nodes.SubWorkflowNodeHandler.TryParseOutputBindingMap(rawOutBindings, out parsedOutputs, out var outErr))
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Error,
-                    "INVALID_OUTPUT_BINDINGS",
-                    $"Sub-workflow node '{node.Id}' has invalid outputBindings: {outErr}",
-                    NodeId: node.Id));
-            }
-        }
-
-        if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
-            wfIdVal.Kind != WorkflowValueKind.String ||
-            string.IsNullOrWhiteSpace(wfIdVal.StringValue))
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "MISSING_SUBWORKFLOW_ID",
-                $"Sub-workflow node '{node.Id}' requires a non-empty 'workflowId'.",
-                NodeId: node.Id,
-                ParamKey: "workflowId"));
-            return;
-        }
-
-        var targetId = wfIdVal.StringValue.Trim();
-        if (targetId.Contains("{{", StringComparison.Ordinal))
-            return;
-
-        if (!WorkflowGraph.IsValidId(targetId))
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "INVALID_SUBWORKFLOW_ID",
-                $"Sub-workflow node '{node.Id}' has invalid target workflowId '{targetId}'.",
-                NodeId: node.Id,
-                ParamKey: "workflowId"));
-            return;
-        }
-
-        if (string.Equals(targetId, rootGraph.Id, StringComparison.Ordinal))
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "SUBWORKFLOW_CYCLE",
-                $"Sub-workflow node '{node.Id}' directly references its own workflow '{rootGraph.Id}'.",
-                NodeId: node.Id,
-                ParamKey: "workflowId"));
-            return;
-        }
-
-        if (resolver is null)
-            return;
-
-        var targetGraph = resolver.Get(targetId);
-        if (targetGraph is null)
-        {
-            issues.Add(new ValidationIssue(
-                strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
-                "MISSING_SUBWORKFLOW",
-                $"Sub-workflow node '{node.Id}' references missing workflow '{targetId}'.",
-                NodeId: node.Id,
-                ParamKey: "workflowId"));
-            return;
-        }
-
-        // Contract check 1: Required child inputs without binding or non-empty default.
-        var contract = WorkflowContractInfo.FromGraph(targetGraph);
-        foreach (var reqInput in contract.Inputs)
-        {
-            if (!reqInput.Required)
-                continue;
-
-            var hasBinding = parsedInputs is not null && parsedInputs.ContainsKey(reqInput.Name);
-            var hasDefault = reqInput.Default.Kind != WorkflowValueKind.Null &&
-                             !(reqInput.Default.Kind == WorkflowValueKind.String && string.IsNullOrWhiteSpace(reqInput.Default.StringValue));
-
-            if (!hasBinding && !hasDefault)
-            {
-                issues.Add(new ValidationIssue(
-                    ValidationSeverity.Warning,
-                    "MISSING_REQUIRED_SUBWORKFLOW_INPUT",
-                    $"Sub-workflow node '{node.Id}' does not bind required input '{reqInput.Name}' of '{targetGraph.Name}' ({targetId}).",
-                    NodeId: node.Id));
-            }
-        }
-
-        // Contract check 2: Output bindings referencing undeclared child variables/return fields.
-        if (parsedOutputs is { Count: > 0 })
-        {
-            var declaredChildOutputs = new HashSet<string>(targetGraph.Variables.Keys, StringComparer.Ordinal);
-            foreach (var o in contract.Outputs)
-                declaredChildOutputs.Add(o.Name);
-
-            foreach (var (parentVar, childKey) in parsedOutputs)
-            {
-                if (!declaredChildOutputs.Contains(childKey))
-                {
-                    issues.Add(new ValidationIssue(
-                        ValidationSeverity.Warning,
-                        "UNDECLARED_SUBWORKFLOW_OUTPUT",
-                        $"Sub-workflow node '{node.Id}' binds '{parentVar}' from undeclared child output '{childKey}' on '{targetGraph.Name}' ({targetId}).",
-                        NodeId: node.Id));
-                }
-            }
-        }
-
-        var stack = new HashSet<string>(StringComparer.Ordinal) { rootGraph.Id };
-        if (HasSubWorkflowCycle(targetGraph, resolver, stack, 1))
-        {
-            issues.Add(new ValidationIssue(
-                ValidationSeverity.Error,
-                "SUBWORKFLOW_CYCLE",
-                $"Sub-workflow node '{node.Id}' creates a cyclic call chain through '{targetId}'.",
-                NodeId: node.Id,
-                ParamKey: "workflowId"));
-        }
-    }
-
-    private static bool HasSubWorkflowCycle(
-        WorkflowGraph current,
-        IWorkflowResolver resolver,
-        HashSet<string> activePath,
-        int depth)
-    {
-        if (depth > MaxStaticSubWorkflowDepth)
-            return true;
-
-        if (!activePath.Add(current.Id))
-            return true;
-
-        try
-        {
-            foreach (var node in current.Nodes)
-            {
-                if (!string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
-                    continue;
-                if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
-                    wfIdVal.Kind != WorkflowValueKind.String ||
-                    string.IsNullOrWhiteSpace(wfIdVal.StringValue))
-                    continue;
-
-                var nextId = wfIdVal.StringValue.Trim();
-                if (nextId.Contains("{{", StringComparison.Ordinal) || !WorkflowGraph.IsValidId(nextId))
-                    continue;
-
-                if (activePath.Contains(nextId))
-                    return true;
-
-                var nextGraph = resolver.Get(nextId);
-                if (nextGraph is not null && HasSubWorkflowCycle(nextGraph, resolver, activePath, depth + 1))
-                    return true;
-            }
-            return false;
-        }
-        finally
-        {
-            activePath.Remove(current.Id);
-        }
-    }
-
-    private static bool TryGetLiteralInt(Dictionary<string, WorkflowValue> config, string key, out long value)
+    internal static bool TryGetLiteralInt(Dictionary<string, WorkflowValue> config, string key, out long value)
     {
         value = 0;
         if (!config.TryGetValue(key, out var raw))

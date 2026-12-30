@@ -127,13 +127,95 @@ public sealed class TalkAdvanceNodeHandler : INodeHandler
     }
 }
 
-public sealed class SelectMenuNodeHandler : INodeHandler
+public sealed class SelectMenuNodeHandler : INodeHandler, INodeValidator
 {
     private const int MaxLuminaSheetRefLength = 128;
     private static readonly System.Text.RegularExpressions.Regex LuminaSheetRefRegex =
         new(@"^[A-Za-z0-9_/]+:\d+(?::\d+)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     public string TypeId => "game.selectMenu";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (node.Config.TryGetValue("addonName", out var menuAddonVal) &&
+            menuAddonVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(menuAddonVal.StringValue) &&
+            !menuAddonVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedMenuAddon = menuAddonVal.StringValue.Trim();
+            if (!string.Equals(normalizedMenuAddon, "auto", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(normalizedMenuAddon, "SelectString", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(normalizedMenuAddon, "SelectIconString", StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_MENU_ADDON",
+                    $"Node '{node.Id}' has invalid menu addon '{menuAddonVal.StringValue}'. Use 'auto', 'SelectString', or 'SelectIconString'.",
+                    NodeId: node.Id,
+                    ParamKey: "addonName"));
+            }
+        }
+
+        if (node.Config.TryGetValue("textPattern", out var patVal) &&
+            patVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(patVal.StringValue) &&
+            !patVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            try
+            {
+                _ = new System.Text.RegularExpressions.Regex(patVal.StringValue, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            }
+            catch (ArgumentException ex)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_REGEX",
+                    $"Node '{node.Id}' has invalid regex pattern '{patVal.StringValue}': {ex.Message}",
+                    NodeId: node.Id,
+                    ParamKey: "textPattern"));
+            }
+        }
+
+        if (node.Config.TryGetValue("localePatterns", out var localePatternsVal) &&
+            localePatternsVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(localePatternsVal.StringValue) &&
+            !localePatternsVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            foreach (var kv in ParseLocalePatterns(localePatternsVal.StringValue))
+            {
+                try
+                {
+                    _ = new System.Text.RegularExpressions.Regex(kv.Value, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50));
+                }
+                catch (ArgumentException ex)
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Error,
+                        "INVALID_LOCALE_PATTERN",
+                        $"Node '{node.Id}' has invalid regex in localePatterns[{kv.Key}]: {ex.Message}",
+                        NodeId: node.Id,
+                        ParamKey: "localePatterns"));
+                }
+            }
+        }
+
+        if (node.Config.TryGetValue("luminaSheetRef", out var sheetRefVal) &&
+            sheetRefVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(sheetRefVal.StringValue) &&
+            !sheetRefVal.StringValue.Contains("{{", StringComparison.Ordinal) &&
+            !IsValidLuminaSheetRef(sheetRefVal.StringValue))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_LUMINA_SHEET_REF",
+                $"Node '{node.Id}' has invalid luminaSheetRef '{sheetRefVal.StringValue}'. Expected 'Sheet:RowId[:ColumnIndex]' (e.g. 'Addon:1234' or 'CustomSheet:100:2').",
+                NodeId: node.Id,
+                ParamKey: "luminaSheetRef"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.selectMenu",
@@ -519,9 +601,50 @@ public sealed class SelectYesNoNodeHandler : INodeHandler
     }
 }
 
-public sealed class LeveActionNodeHandler : INodeHandler
+public sealed class LeveActionNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "game.leveAction";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (node.Config.TryGetValue("mode", out var legacyModeVal) &&
+            legacyModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(legacyModeVal.StringValue) &&
+            !legacyModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalized = legacyModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalized == "complete")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'complete'. Replace it with 'Complete Turn-In' (game.completeTurnIn).",
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
+            }
+            else if (normalized == "close")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "DEPRECATED_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' uses deprecated game.leveAction mode 'close'. Replace it with 'Close Windows' (game.closeAddons).",
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
+            }
+            else if (normalized != "accept")
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_LEVE_ACTION_MODE",
+                    $"Node '{node.Id}' has unsupported legacy mode '{legacyModeVal.StringValue}'. Remove 'mode' or use 'Complete Turn-In' / 'Close Windows'.",
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
+            }
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.leveAction",
@@ -638,9 +761,32 @@ public sealed class LeveActionNodeHandler : INodeHandler
     }
 }
 
-public sealed class CompleteTurnInNodeHandler : INodeHandler
+public sealed class CompleteTurnInNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "game.completeTurnIn";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (node.Config.TryGetValue("action", out var journalActionVal) &&
+            journalActionVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(journalActionVal.StringValue) &&
+            !journalActionVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedAction = journalActionVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedAction is not ("complete" or "accept" or "decline"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_JOURNAL_ACTION",
+                    $"Node '{node.Id}' has invalid action '{journalActionVal.StringValue}'. Use 'complete', 'accept', or 'decline'.",
+                    NodeId: node.Id,
+                    ParamKey: "action"));
+            }
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "game.completeTurnIn",
@@ -791,9 +937,32 @@ public sealed class HandOverItemNodeHandler : INodeHandler
     }
 }
 
-public sealed class CloseAddonsNodeHandler : INodeHandler
+public sealed class CloseAddonsNodeHandler : INodeHandler, INodeValidator
 {
     public const int MaxClosePasses = 12;
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (node.Config.TryGetValue("mode", out var closeModeVal) &&
+            closeModeVal.Kind == WorkflowValueKind.String &&
+            !string.IsNullOrWhiteSpace(closeModeVal.StringValue) &&
+            !closeModeVal.StringValue.Contains("{{", StringComparison.Ordinal))
+        {
+            var normalizedClose = closeModeVal.StringValue.Trim().ToLowerInvariant();
+            if (normalizedClose is not ("all" or "specific"))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_CLOSE_MODE",
+                    $"Node '{node.Id}' has invalid close mode '{closeModeVal.StringValue}'. Use 'all' or 'specific'.",
+                    NodeId: node.Id,
+                    ParamKey: "mode"));
+            }
+        }
+    }
 
     /// <summary>
     /// Modal confirmations and child windows come before parent selection menus so cascading closes exit cleanly.

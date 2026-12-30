@@ -2,6 +2,46 @@ using AetherFlow.Core.Model;
 
 namespace AetherFlow.Core.Runtime;
 
+public sealed class CompiledGraphMetadata
+{
+    internal CompiledGraphMetadata(
+        Dictionary<string, WorkflowNode> nodesById,
+        Dictionary<(string FromNode, string FromPort), WorkflowEdge> edgesBySource,
+        WorkflowNode? entryStartNode,
+        Dictionary<string, HashSet<string>> loopPostDone,
+        Dictionary<string, HashSet<string>> loopBodyReachable,
+        Dictionary<string, HashSet<string>> dominators)
+    {
+        NodesById = nodesById;
+        EdgesBySource = edgesBySource;
+        EntryStartNode = entryStartNode;
+        LoopPostDone = loopPostDone;
+        LoopBodyReachable = loopBodyReachable;
+        Dominators = dominators;
+    }
+
+    public Dictionary<string, WorkflowNode> NodesById { get; }
+    public Dictionary<(string FromNode, string FromPort), WorkflowEdge> EdgesBySource { get; }
+    public WorkflowNode? EntryStartNode { get; }
+    public Dictionary<string, HashSet<string>> LoopPostDone { get; }
+    public Dictionary<string, HashSet<string>> LoopBodyReachable { get; }
+    public Dictionary<string, HashSet<string>> Dominators { get; }
+
+    public static CompiledGraphMetadata Build(WorkflowGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        var nodesById = graph.Nodes.ToDictionary(static n => n.Id, StringComparer.Ordinal);
+        var edgesBySource = graph.Edges
+            .GroupBy(static e => (e.FromNode, e.FromPort))
+            .ToDictionary(static g => g.Key, static g => g.First());
+        var entryStartNode = graph.Nodes.FirstOrDefault(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
+        var (postDone, bodyReachable, dominators) = ExecutionFrame.BuildLoopMetadata(nodesById, edgesBySource, entryStartNode?.Id);
+
+        return new CompiledGraphMetadata(nodesById, edgesBySource, entryStartNode, postDone, bodyReachable, dominators);
+    }
+}
+
 /// <summary>
 /// Isolated per-workflow execution frame pushed onto WorkflowRunner's call stack
 /// for the root workflow and each nested core.subWorkflow invocation.
@@ -41,7 +81,46 @@ public sealed class ExecutionFrame
         LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
         LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
 
-        (_loopPostDone, _loopBodyReachable, _dominators) = BuildLoopMetadata(nodesById, edgesBySource, currentNode?.Id);
+        // Compute dominators from core.start when present so Run From Here inside a loop body
+        // still recognizes back-edges to the loop header instead of resetting the loop counter.
+        var dominatorRootId = nodesById.Values
+            .FirstOrDefault(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal))?.Id
+            ?? currentNode?.Id;
+        (_loopPostDone, _loopBodyReachable, _dominators) = BuildLoopMetadata(nodesById, edgesBySource, dominatorRootId);
+    }
+
+    public ExecutionFrame(
+        WorkflowGraph graph,
+        Dictionary<string, WorkflowValue> variables,
+        CompiledGraphMetadata metadata,
+        WorkflowNode? currentNode,
+        int depth,
+        long startedTimestamp,
+        string? callingNodeId = null,
+        IReadOnlyDictionary<string, string>? outputBindings = null,
+        WorkflowValue? triggerValue = null)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        Graph = graph;
+        Variables = variables;
+        NodesById = metadata.NodesById;
+        EdgesBySource = metadata.EdgesBySource;
+        CurrentNode = currentNode;
+        Depth = depth;
+        StartedTimestamp = startedTimestamp;
+        CallingNodeId = callingNodeId;
+        OutputBindings = outputBindings ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        TriggerValue = triggerValue;
+        NodeOutputs = new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal);
+        NodePins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
+        LoopCounters = new Dictionary<string, int>(StringComparer.Ordinal);
+        LoopState = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        if (metadata.EntryStartNode is null && currentNode is not null && metadata.Dominators.Count == 0)
+            (_loopPostDone, _loopBodyReachable, _dominators) = BuildLoopMetadata(metadata.NodesById, metadata.EdgesBySource, currentNode.Id);
+        else
+            (_loopPostDone, _loopBodyReachable, _dominators) = (metadata.LoopPostDone, metadata.LoopBodyReachable, metadata.Dominators);
     }
 
     public WorkflowGraph Graph { get; }
@@ -206,7 +285,7 @@ public sealed class ExecutionFrame
         return true;
     }
 
-    private static (
+    internal static (
         Dictionary<string, HashSet<string>> PostDone,
         Dictionary<string, HashSet<string>> BodyReachable,
         Dictionary<string, HashSet<string>> Dominators) BuildLoopMetadata(
@@ -360,7 +439,10 @@ public sealed class ExecutionFrame
             CallingNodeId: CallingNodeId,
             LastEdgeId: LastEdgeId,
             Variables: new Dictionary<string, WorkflowValue>(Variables, StringComparer.Ordinal),
-            NodePins: new Dictionary<string, NodePinSnapshot>(NodePins, StringComparer.Ordinal));
+            NodePins: new Dictionary<string, NodePinSnapshot>(NodePins, StringComparer.Ordinal),
+            CurrentItem: CurrentItem,
+            CurrentIndex: CurrentIndex,
+            Trigger: TriggerValue);
 
     public static ExecutionFrame Create(
         WorkflowGraph graph,
@@ -371,7 +453,8 @@ public sealed class ExecutionFrame
         IReadOnlyDictionary<string, string>? outputBindings = null,
         string? startFromNodeId = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededNodeOutputs = null,
-        WorkflowValue? triggerValue = null)
+        WorkflowValue? triggerValue = null,
+        CompiledGraphMetadata? prebuiltMetadata = null)
     {
         var variables = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
         foreach (var (k, v) in graph.Variables)
@@ -382,27 +465,23 @@ public sealed class ExecutionFrame
                 variables[k] = v;
         }
 
-        var nodesById = graph.Nodes.ToDictionary(static n => n.Id, StringComparer.Ordinal);
-        var edgesBySource = graph.Edges
-            .GroupBy(static e => (e.FromNode, e.FromPort))
-            .ToDictionary(static g => g.Key, static g => g.First());
+        var metadata = prebuiltMetadata ?? CompiledGraphMetadata.Build(graph);
 
         WorkflowNode? startNode;
         if (!string.IsNullOrWhiteSpace(startFromNodeId))
         {
-            if (!nodesById.TryGetValue(startFromNodeId, out startNode))
+            if (!metadata.NodesById.TryGetValue(startFromNodeId, out startNode))
                 throw new InvalidOperationException($"Start node '{startFromNodeId}' was not found in workflow '{graph.Id}'.");
         }
         else
         {
-            startNode = graph.Nodes.FirstOrDefault(static n => string.Equals(n.Type, "core.start", StringComparison.Ordinal));
+            startNode = metadata.EntryStartNode;
         }
 
         var frame = new ExecutionFrame(
             graph,
             variables,
-            nodesById,
-            edgesBySource,
+            metadata,
             startNode,
             depth,
             startedTimestamp,

@@ -44,9 +44,52 @@ public sealed class SetVariableNodeHandler : INodeHandler
     }
 }
 
-public sealed class TransformNodeHandler : INodeHandler
+public sealed class TransformNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.transform";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
+            ? (modeVal.StringValue ?? "setFields").Trim()
+            : "setFields";
+        if (!mode.Contains("{{", StringComparison.Ordinal) &&
+            mode is not ("setFields" or "parseJson" or "filterArray" or "mapArray"))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_TRANSFORM_MODE",
+                $"Node '{node.Id}' has invalid transform mode '{mode}'. Use 'setFields', 'parseJson', 'filterArray', or 'mapArray'.",
+                NodeId: node.Id,
+                ParamKey: "mode"));
+        }
+
+        if (mode is "setFields" or "mapArray" &&
+            node.Config.TryGetValue("fields", out var fieldsVal) &&
+            fieldsVal.Kind == WorkflowValueKind.String &&
+            fieldsVal.StringValue is not null)
+        {
+            if (!TryParseFieldsObject(fieldsVal.StringValue, out var fieldsDoc, out var parseErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_TRANSFORM_CONFIG",
+                    $"Node '{node.Id}' parameter 'fields' is not a valid JSON object: {parseErr}",
+                    NodeId: node.Id,
+                    ParamKey: "fields"));
+            }
+            else
+            {
+                using (fieldsDoc)
+                {
+                    WorkflowValidator.ValidateJsonObjectFieldExpressions(node.Id, "fields", "transform field", fieldsDoc.RootElement, issues);
+                }
+            }
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.transform",

@@ -71,6 +71,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     private int _repoRebuildRunning;
 
     private readonly CancellationTokenSource _loopCts = new();
+    private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private readonly Task? _loopTask;
 
     public WorkflowTriggerEngine(
@@ -138,14 +139,36 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0 || !HasActiveChatTriggers)
             return;
-        _chatChannel.Writer.TryWrite(evt);
+        if (_chatChannel.Writer.TryWrite(evt))
+            SignalWake();
     }
 
     public void EnqueueHotkeyEvent(HotkeyTriggerEvent evt)
     {
         if (Volatile.Read(ref _disposed) != 0 || !IsArmed)
             return;
-        _hotkeyChannel.Writer.TryWrite(evt);
+        if (_hotkeyChannel.Writer.TryWrite(evt))
+            SignalWake();
+    }
+
+    private void SignalWake()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        try
+        {
+            if (_wakeSignal.CurrentCount == 0)
+                _wakeSignal.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Already signaled; coalesce harmlessly.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Engine is shutting down.
+        }
     }
 
     public TriggerStatusSnapshot SetArmed(bool armed, string? reason = null)
@@ -232,6 +255,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                         Volatile.Write(ref _armed, true);
                         if (!expectedArmState.HasValue)
                             postArmState = AdvanceArmStateClearKillSwitchLocked();
+                        SignalWake();
                     }
                     else
                     {
@@ -755,9 +779,12 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
             _appliedRebuildSeq = gen;
             _index = indexed;
+            PruneStaleStateLocked(indexed);
             status = RebuildActiveBindingsAndStatusLocked();
             armState = Volatile.Read(ref _armState);
         }
+
+        SignalWake();
 
         if (Volatile.Read(ref _disposed) == 0)
         {
@@ -1590,6 +1617,106 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         ReconcileExternalSettingsIfPending();
     }
 
+    private void PruneStaleStateLocked(IReadOnlyList<IndexedWorkflowTriggers> indexed)
+    {
+        var liveWorkflowIds = new HashSet<string>(StringComparer.Ordinal);
+        var liveStateKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in indexed)
+        {
+            liveWorkflowIds.Add(entry.Graph.Id);
+            foreach (var c in entry.Triggers)
+                liveStateKeys.Add(c.StateKey);
+        }
+
+        PruneDictionary(_runtimeStates, key => !liveStateKeys.Contains(key));
+        PruneDictionary(_lastFiredByWorkflow, key => !liveWorkflowIds.Contains(key));
+        PruneDictionary(_lastInvalidWarnAt, key =>
+        {
+            if (key.StartsWith("regex:", StringComparison.Ordinal))
+                return !liveStateKeys.Contains(key[6..]);
+            if (key.StartsWith("invalid:", StringComparison.Ordinal))
+                return !liveWorkflowIds.Contains(key[8..]);
+            if (key.StartsWith("launch:", StringComparison.Ordinal))
+                return !liveWorkflowIds.Contains(key[7..]);
+            if (key.StartsWith("expr:", StringComparison.Ordinal))
+            {
+                var rest = key[5..];
+                var sep = rest.IndexOf(':');
+                var wfId = sep >= 0 ? rest[..sep] : rest;
+                return !liveWorkflowIds.Contains(wfId);
+            }
+            return false;
+        });
+    }
+
+    private static void PruneDictionary<TValue>(Dictionary<string, TValue> dict, Func<string, bool> shouldRemove)
+    {
+        if (dict.Count == 0)
+            return;
+
+        List<string>? toRemove = null;
+        foreach (var key in dict.Keys)
+        {
+            if (shouldRemove(key))
+            {
+                toRemove ??= [];
+                toRemove.Add(key);
+            }
+        }
+
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+                dict.Remove(key);
+        }
+    }
+
+    internal (int RuntimeStates, int LastFiredByWorkflow, int LastInvalidWarnAt) GetInternalStateCountsForTests()
+    {
+        lock (_gate)
+            return (_runtimeStates.Count, _lastFiredByWorkflow.Count, _lastInvalidWarnAt.Count);
+    }
+
+    private int ComputeLoopDelayMs()
+    {
+        IReadOnlyList<IndexedWorkflowTriggers> snapshotIndex;
+        bool armed;
+        lock (_gate)
+        {
+            snapshotIndex = _index;
+            armed = _armed && !IsKillSwitchActive(Volatile.Read(ref _armState));
+        }
+
+        if (!armed)
+            return TickIntervalMs;
+
+        var snap = _game.LatestSnapshot;
+        var minPoll = TickIntervalMs;
+        foreach (var entry in snapshotIndex)
+        {
+            if (!entry.Graph.TriggersEnabled)
+                continue;
+
+            foreach (var compiled in entry.Triggers)
+            {
+                if (!compiled.Trigger.Enabled)
+                    continue;
+
+                if (compiled.Trigger.Kind == WorkflowTriggerKind.GameState)
+                {
+                    var minAllowed = NeedsUnwatchedGatewayDispatch(compiled, snap)
+                        ? WorkflowTrigger.MinGatewayDispatchPollIntervalMs
+                        : WorkflowTrigger.MinPollIntervalMs;
+                    var poll = Math.Max(minAllowed, compiled.Trigger.PollIntervalMs);
+                    if (poll < minPoll)
+                        minPoll = poll;
+                }
+            }
+        }
+
+        return Math.Clamp(minPoll, WorkflowTrigger.MinPollIntervalMs, TickIntervalMs);
+    }
+
     private async Task RunLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -1607,14 +1734,27 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                 LogRateLimitedWarn("loop-error", $"Trigger engine tick error: {ex.Message}", _time.GetUtcNow());
             }
 
+            if (ct.IsCancellationRequested)
+                break;
+
+            var delayMs = ComputeLoopDelayMs();
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var delayTask = Task.Delay(TimeSpan.FromMilliseconds(delayMs), _time, delayCts.Token);
+            var wakeTask = _wakeSignal.WaitAsync(delayCts.Token);
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(TickIntervalMs), _time, ct).ConfigureAwait(false);
+                _ = await Task.WhenAny(delayTask, wakeTask).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            finally
             {
-                break;
+                delayCts.Cancel();
             }
+
+            try { await delayTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+            try { await wakeTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+
+            if (ct.IsCancellationRequested)
+                break;
         }
     }
 
@@ -1662,15 +1802,19 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         _chatChannel.Writer.TryComplete();
         _hotkeyChannel.Writer.TryComplete();
 
+        var loopStopped = true;
         try
         {
-            _loopTask?.Wait(TimeSpan.FromSeconds(2));
+            if (_loopTask is not null)
+                loopStopped = _loopTask.Wait(TimeSpan.FromSeconds(2));
         }
         catch
         {
             // Never throw out of plugin unload.
         }
 
+        if (loopStopped)
+            _wakeSignal.Dispose();
         _loopCts.Dispose();
     }
 

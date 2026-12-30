@@ -67,9 +67,25 @@ public sealed class IfNodeHandler : INodeHandler
     }
 }
 
-public sealed class WhileNodeHandler : INodeHandler
+public sealed class WhileNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.while";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "maxIterations", out var maxIter) && maxIter <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_MAX_ITERATIONS",
+                $"Node '{node.Id}' While loop 'maxIterations' must be greater than 0 (got {maxIter}).",
+                NodeId: node.Id,
+                ParamKey: "maxIterations"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.while",
@@ -130,9 +146,25 @@ public sealed class WhileNodeHandler : INodeHandler
     }
 }
 
-public sealed class ForNodeHandler : INodeHandler
+public sealed class ForNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.for";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "step", out var stepVal) && stepVal <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_FOR_STEP",
+                $"Node '{node.Id}' For loop 'step' must be greater than 0 (got {stepVal}).",
+                NodeId: node.Id,
+                ParamKey: "step"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.for",
@@ -191,9 +223,25 @@ public sealed class ForNodeHandler : INodeHandler
     }
 }
 
-public sealed class DelayNodeHandler : INodeHandler
+public sealed class DelayNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.delay";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "durationMs", out var durationMs) && durationMs < 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_DELAY",
+                $"Node '{node.Id}' Delay 'durationMs' cannot be negative (got {durationMs}).",
+                NodeId: node.Id,
+                ParamKey: "durationMs"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.delay",
@@ -221,9 +269,25 @@ public sealed class DelayNodeHandler : INodeHandler
     }
 }
 
-public sealed class WaitUntilNodeHandler : INodeHandler
+public sealed class WaitUntilNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.waitUntil";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "pollIntervalMs", out var pollMs) && pollMs <= 0)
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_POLL_INTERVAL",
+                $"Node '{node.Id}' WaitUntil 'pollIntervalMs' must be greater than 0 (got {pollMs}).",
+                NodeId: node.Id,
+                ParamKey: "pollIntervalMs"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.waitUntil",
@@ -267,9 +331,41 @@ public sealed class WaitUntilNodeHandler : INodeHandler
     }
 }
 
-public sealed class SwitchNodeHandler : INodeHandler
+public sealed class SwitchNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.switch";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        var mode = node.Config.TryGetValue("mode", out var modeVal) && modeVal.Kind == WorkflowValueKind.String
+            ? modeVal.StringValue?.Trim()
+            : "value";
+        if (!string.IsNullOrEmpty(mode) &&
+            !mode.Contains("{{", StringComparison.Ordinal) &&
+            !string.Equals(mode, "value", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(mode, "rules", StringComparison.OrdinalIgnoreCase))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_SWITCH_MODE",
+                $"Node '{node.Id}' has invalid switch mode '{mode}'. Use 'value' or 'rules'.",
+                NodeId: node.Id,
+                ParamKey: "mode"));
+        }
+
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "caseCount", out var caseCount) && (caseCount < 2 || caseCount > 4))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_SWITCH_CASES",
+                $"Node '{node.Id}' Switch 'caseCount' must be between 2 and 4 (got {caseCount}).",
+                NodeId: node.Id,
+                ParamKey: "caseCount"));
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.switch",
@@ -410,10 +506,35 @@ public sealed class SwitchNodeHandler : INodeHandler
     }
 }
 
-public sealed class ForEachNodeHandler : INodeHandler
+public sealed class ForEachNodeHandler : INodeHandler, INodeValidator
 {
     public const int DefaultMaxIterations = 200;
     public const int HardMaxIterations = 10_000;
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "batchSize", out var batchSize) && (batchSize < 1 || batchSize > 1000))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_BATCH_SIZE",
+                $"Node '{node.Id}' ForEach 'batchSize' must be between 1 and 1000 (got {batchSize}).",
+                NodeId: node.Id,
+                ParamKey: "batchSize"));
+        }
+        if (WorkflowValidator.TryGetLiteralInt(node.Config, "maxIterations", out var feMaxIter) && (feMaxIter < 1 || feMaxIter > 10_000))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_MAX_ITERATIONS",
+                $"Node '{node.Id}' ForEach 'maxIterations' must be between 1 and 10000 (got {feMaxIter}).",
+                NodeId: node.Id,
+                ParamKey: "maxIterations"));
+        }
+    }
 
     private sealed class ForEachLoopState(WorkflowValue[] items)
     {
@@ -548,9 +669,37 @@ public sealed class ForEachNodeHandler : INodeHandler
     }
 }
 
-public sealed class ReturnNodeHandler : INodeHandler
+public sealed class ReturnNodeHandler : INodeHandler, INodeValidator
 {
     public string TypeId => "core.return";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        if (node.Config.TryGetValue("returnFields", out var retFieldsVal) &&
+            retFieldsVal.Kind == WorkflowValueKind.String &&
+            retFieldsVal.StringValue is not null)
+        {
+            if (!TransformNodeHandler.TryParseFieldsObject(retFieldsVal.StringValue, out var retDoc, out var retErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_RETURN_CONFIG",
+                    $"Node '{node.Id}' parameter 'returnFields' is not a valid JSON object: {retErr}",
+                    NodeId: node.Id,
+                    ParamKey: "returnFields"));
+            }
+            else
+            {
+                using (retDoc)
+                {
+                    WorkflowValidator.ValidateJsonObjectFieldExpressions(node.Id, "returnFields", "return field", retDoc.RootElement, issues);
+                }
+            }
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.return",
