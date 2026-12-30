@@ -544,6 +544,55 @@ public sealed class WorkflowTriggerEngineTests : IDisposable
         Assert.Equal("wf-burst-19", finalHotkeys[0].WorkflowId);
     }
 
+    [Fact]
+    public async Task HotkeyEnqueuedImmediatelyAfterArming_IsNotDroppedByInitialReseedTick()
+    {
+        var repo = new WorkflowRepository(Path.Combine(_tempDir, "wf-post-arm-hk"));
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, Gil = 1000 } };
+
+        repo.Save(MakeSimpleWorkflow("wf-gs-true", true,
+        [
+            new WorkflowTrigger
+            {
+                Id = "t_gs",
+                Kind = WorkflowTriggerKind.GameState,
+                Condition = "character.gil >= 500",
+                PollIntervalMs = 50,
+                HoldMs = 0,
+                CooldownMs = 500
+            }
+        ]));
+        repo.Save(MakeSimpleWorkflow("wf-hk-fast", true,
+        [
+            new WorkflowTrigger
+            {
+                Id = "t_hk",
+                Kind = WorkflowTriggerKind.Hotkey,
+                Hotkey = "Ctrl+Alt+2",
+                CooldownMs = 500
+            }
+        ]));
+
+        using var runner = new WorkflowRunner(_registry, gw, workflowResolver: repo, time: clock);
+        using var engine = new WorkflowTriggerEngine(runner, repo, _registry, gw, time: clock, autoStart: false);
+
+        var fired = new List<TriggerFiredEvent>();
+        engine.TriggerFired += fired.Add;
+
+        engine.RebuildIndex();
+        engine.SetArmed(true);
+        engine.EnqueueHotkeyEvent(new HotkeyTriggerEvent(clock.GetUtcNow(), "wf-hk-fast", "t_hk", "Ctrl+Alt+2"));
+
+        await engine.TickOnceAsync();
+        await WaitUntilRunCompletesAsync(runner);
+
+        Assert.Contains(fired, static e => e.WorkflowId == "wf-hk-fast" && e.Outcome == "started");
+        Assert.DoesNotContain(fired, static e => e.WorkflowId == "wf-gs-true");
+        Assert.Equal("wf-hk-fast", runner.LatestSnapshot.WorkflowId);
+        Assert.Equal("trigger:hotkey", runner.LatestSnapshot.Variables["capturedSource"].AsString());
+    }
+
     private sealed class CountingFakeGateway : IGameGateway
     {
         private readonly FakeGameGateway _inner = new();

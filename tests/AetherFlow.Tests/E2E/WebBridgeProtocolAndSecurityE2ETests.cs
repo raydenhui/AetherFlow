@@ -65,13 +65,13 @@ public sealed class WebBridgeProtocolAndSecurityE2ETests
         await client.RpcAsync("workflow.save", new { workflow = wf });
         var wfEvt = await client.WaitForEventAsync("workflow.changed", static p => p.GetProperty("workflowId").GetString() == "d5-11-evt", cursor);
         Assert.Equal("d5-11-evt", wfEvt.GetProperty("workflowId").GetString());
+        harness.TriggerEngine.RebuildIndex();
 
         // 4. triggers.state + 5. triggers.fired
         await client.RpcAsync("triggers.setArmed", new { armed = true });
         var trigStateEvt = await client.WaitForEventAsync("triggers.state", static p => p.GetProperty("armed").GetBoolean(), cursor);
         Assert.True(trigStateEvt.GetProperty("armed").GetBoolean());
 
-        harness.TriggerEngine.RebuildIndex();
         harness.TriggerEngine.EnqueueHotkeyEvent(new HotkeyTriggerEvent(harness.Time.GetUtcNow(), "d5-11-evt", "tr_hk", "Ctrl+Alt+Z"));
         var trigFiredEvt = await client.WaitForEventAsync("triggers.fired", static p => p.GetProperty("workflowId").GetString() == "d5-11-evt", cursor);
         Assert.Equal("d5-11-evt", trigFiredEvt.GetProperty("workflowId").GetString());

@@ -252,6 +252,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
                         // Populate bindings before publishing _armed = true and clearing bit 0 so lock-free readers
                         // observe populated chat/hotkey caches the instant IsArmed becomes true.
                         status = RebuildActiveBindingsAndStatusLocked(effectivelyArmedOverride: true);
+                        DrainPendingChannelsLocked();
                         Volatile.Write(ref _armed, true);
                         if (!expectedArmState.HasValue)
                             postArmState = AdvanceArmStateClearKillSwitchLocked();
@@ -861,8 +862,6 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         if (shouldReseed)
         {
             await SeedGameStateAndIntervalEdgesAsync(snapshotIndex, gameSnap, now, ct).ConfigureAwait(false);
-            DrainPendingChannels();
-            return;
         }
 
         if (!IsArmed)
@@ -870,6 +869,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             DrainPendingChannels();
             return;
         }
+
+        lock (_gate)
+            snapshotIndex = _index;
 
         // 1. Drain queued triggers if runner is free.
         await TryLaunchQueuedTriggerAsync(now, ct).ConfigureAwait(false);
@@ -885,6 +887,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
         {
             await EvaluateHotkeyEventAsync(snapshotIndex, hkEvt, now, ct).ConfigureAwait(false);
         }
+
+        if (shouldReseed)
+            return;
 
         if (!IsArmed)
         {
