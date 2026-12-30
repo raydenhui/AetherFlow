@@ -61,7 +61,21 @@ public static class WorkflowTemplates
             Category: "Patterns",
             Description: "Invokes a reusable child workflow inside a counted loop with parameterized target workflow ID and settle pacing.",
             Tags: ["subworkflow", "modular", "reusable", "batch"],
-            Factory: BuildSubWorkflowCallerTemplate)
+            Factory: BuildSubWorkflowCallerTemplate),
+        new(
+            Id: "json-batch-pipeline",
+            Name: "JSON Batch Pipeline & Switch Router",
+            Category: "Patterns",
+            Description: "Parses a JSON array via core.transform, loops with core.forEach ($item/$index), routes tiers with core.switch, and documents stages with sticky notes.",
+            Tags: ["json", "transform", "foreach", "switch", "annotations"],
+            Factory: BuildJsonBatchPipelineTemplate),
+        new(
+            Id: "typed-subworkflow-worker",
+            Name: "Typed Sub-Workflow Worker Blueprint",
+            Category: "Patterns",
+            Description: "Demonstrates typed input/output variable contracts, Wait for Completion presets, and structured core.return payloads on success and error paths.",
+            Tags: ["subworkflow", "contract", "completion", "return"],
+            Factory: BuildTypedSubWorkflowWorkerTemplate)
     ];
 
     private static readonly IReadOnlyList<WorkflowTemplateSummary> CachedSummaries = BuildSummaries();
@@ -655,6 +669,405 @@ public static class WorkflowTemplates
             new() { Id = "e4", FromNode = "n_sub", FromPort = "exec.out", ToNode = "n_delay", ToPort = "exec.in" },
             new() { Id = "e5", FromNode = "n_delay", FromPort = "exec.out", ToNode = "n_for", ToPort = "exec.in" },
             new() { Id = "e6", FromNode = "n_for", FromPort = "exec.done", ToNode = "n_done", ToPort = "exec.in" }
+        ]
+    };
+
+    private static WorkflowGraph BuildJsonBatchPipelineTemplate() => new()
+    {
+        Id = "json-batch-pipeline",
+        Name = "JSON Batch Pipeline & Switch Router",
+        Description = "Parses a JSON array via core.transform, loops with core.forEach ($item/$index), routes tiers with core.switch, and annotates each stage.",
+        Variables = new(StringComparer.Ordinal)
+        {
+            ["rawBatchJson"] = new()
+            {
+                Type = "string",
+                Default = WorkflowValue.FromString("[{\"name\":\"Potion\",\"tier\":\"high\"},{\"name\":\"Ether\",\"tier\":\"normal\"},{\"name\":\"Elixir\",\"tier\":\"high\"}]"),
+                Exposed = true,
+                Label = "Batch Items (JSON)"
+            },
+            ["parsedItems"] = new() { Type = "json", Default = WorkflowValue.FromJsonStrict("[]") },
+            ["processedCount"] = new() { Type = "int", Default = WorkflowValue.FromInt(0) },
+            ["highTierCount"] = new() { Type = "int", Default = WorkflowValue.FromInt(0) },
+            ["item"] = new() { Type = "json", Default = WorkflowValue.Null },
+            ["index"] = new() { Type = "int", Default = WorkflowValue.FromInt(0) }
+        },
+        Nodes =
+        [
+            new() { Id = "n_start", Type = "core.start", Label = "Start", Position = new(40, 180) },
+            new()
+            {
+                Id = "n_reset_total",
+                Type = "core.setVariable",
+                Label = "Reset Total",
+                Position = new(240, 180),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("processedCount"),
+                    ["expression"] = WorkflowValue.FromString("0")
+                }
+            },
+            new()
+            {
+                Id = "n_reset_high",
+                Type = "core.setVariable",
+                Label = "Reset High-Tier",
+                Position = new(460, 180),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("highTierCount"),
+                    ["expression"] = WorkflowValue.FromString("0")
+                }
+            },
+            new()
+            {
+                Id = "n_parse",
+                Type = "core.transform",
+                Label = "Parse JSON Array",
+                Position = new(680, 180),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["mode"] = WorkflowValue.FromString("parseJson"),
+                    ["sourceExpression"] = WorkflowValue.FromString("vars.rawBatchJson"),
+                    ["targetVar"] = WorkflowValue.FromString("parsedItems")
+                }
+            },
+            new()
+            {
+                Id = "n_each",
+                Type = "core.forEach",
+                Label = "Iterate Batch Items",
+                Position = new(920, 180),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["itemsExpression"] = WorkflowValue.FromString("vars.parsedItems"),
+                    ["batchSize"] = WorkflowValue.FromInt(1),
+                    ["itemVar"] = WorkflowValue.FromString("item"),
+                    ["indexVar"] = WorkflowValue.FromString("index"),
+                    ["maxIterations"] = WorkflowValue.FromInt(100)
+                }
+            },
+            new()
+            {
+                Id = "n_route",
+                Type = "core.switch",
+                Label = "Route By Tier",
+                Position = new(1180, 100),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["mode"] = WorkflowValue.FromString("value"),
+                    ["valueExpression"] = WorkflowValue.FromString("$item.tier ?? 'normal'"),
+                    ["caseCount"] = WorkflowValue.FromString("2"),
+                    ["case1"] = WorkflowValue.FromString("'high'"),
+                    ["case2"] = WorkflowValue.FromString("'normal'")
+                }
+            },
+            new()
+            {
+                Id = "n_high_log",
+                Type = "core.log",
+                Label = "Log High-Tier",
+                Position = new(1460, 20),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["level"] = WorkflowValue.FromString("INFO"),
+                    ["message"] = WorkflowValue.FromString("High-tier item #{{ ($index ?? 0) + 1 }}: {{ $item.name ?? 'unknown' }}")
+                }
+            },
+            new()
+            {
+                Id = "n_high_inc",
+                Type = "core.setVariable",
+                Label = "Count High-Tier",
+                Position = new(1700, 20),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("highTierCount"),
+                    ["expression"] = WorkflowValue.FromString("vars.highTierCount + 1")
+                }
+            },
+            new()
+            {
+                Id = "n_norm_log",
+                Type = "core.log",
+                Label = "Log Normal-Tier",
+                Position = new(1460, 140),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["level"] = WorkflowValue.FromString("INFO"),
+                    ["message"] = WorkflowValue.FromString("Normal-tier item #{{ ($index ?? 0) + 1 }}: {{ $item.name ?? 'unknown' }}")
+                }
+            },
+            new()
+            {
+                Id = "n_other_log",
+                Type = "core.log",
+                Label = "Log Unclassified",
+                Position = new(1460, 260),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["level"] = WorkflowValue.FromString("WARN"),
+                    ["message"] = WorkflowValue.FromString("Unclassified item #{{ ($index ?? 0) + 1 }}: {{ $item.name ?? 'unknown' }}")
+                }
+            },
+            new()
+            {
+                Id = "n_proc_inc",
+                Type = "core.setVariable",
+                Label = "Count Processed",
+                Position = new(1940, 140),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("processedCount"),
+                    ["expression"] = WorkflowValue.FromString("vars.processedCount + 1")
+                }
+            },
+            new()
+            {
+                Id = "n_done",
+                Type = "core.log",
+                Label = "Log Summary",
+                Position = new(1180, 360),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["level"] = WorkflowValue.FromString("INFO"),
+                    ["message"] = WorkflowValue.FromString("Batch finished: {{ vars.processedCount }} processed, {{ vars.highTierCount }} high-tier.")
+                }
+            }
+        ],
+        Edges =
+        [
+            new() { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_reset_total", ToPort = "exec.in" },
+            new() { Id = "e2", FromNode = "n_reset_total", FromPort = "exec.out", ToNode = "n_reset_high", ToPort = "exec.in" },
+            new() { Id = "e3", FromNode = "n_reset_high", FromPort = "exec.out", ToNode = "n_parse", ToPort = "exec.in" },
+            new() { Id = "e4", FromNode = "n_parse", FromPort = "exec.out", ToNode = "n_each", ToPort = "exec.in" },
+            new() { Id = "e5", FromNode = "n_each", FromPort = "exec.body", ToNode = "n_route", ToPort = "exec.in" },
+            new() { Id = "e6", FromNode = "n_route", FromPort = "exec.case1", ToNode = "n_high_log", ToPort = "exec.in" },
+            new() { Id = "e7", FromNode = "n_high_log", FromPort = "exec.out", ToNode = "n_high_inc", ToPort = "exec.in" },
+            new() { Id = "e8", FromNode = "n_high_inc", FromPort = "exec.out", ToNode = "n_proc_inc", ToPort = "exec.in" },
+            new() { Id = "e9", FromNode = "n_route", FromPort = "exec.case2", ToNode = "n_norm_log", ToPort = "exec.in" },
+            new() { Id = "e10", FromNode = "n_norm_log", FromPort = "exec.out", ToNode = "n_proc_inc", ToPort = "exec.in" },
+            new() { Id = "e11", FromNode = "n_route", FromPort = "exec.default", ToNode = "n_other_log", ToPort = "exec.in" },
+            new() { Id = "e12", FromNode = "n_other_log", FromPort = "exec.out", ToNode = "n_proc_inc", ToPort = "exec.in" },
+            new() { Id = "e13", FromNode = "n_proc_inc", FromPort = "exec.out", ToNode = "n_each", ToPort = "exec.in" },
+            new() { Id = "e14", FromNode = "n_each", FromPort = "exec.done", ToNode = "n_done", ToPort = "exec.in" }
+        ],
+        Annotations =
+        [
+            new()
+            {
+                Id = "ann_stage_parse",
+                Kind = "note",
+                Title = "1. Parse Stage",
+                Text = "core.transform parses rawBatchJson into parsedItems so downstream loops read typed JSON objects.",
+                Position = new(640, 20),
+                Width = 240,
+                Height = 120,
+                Color = "amber"
+            },
+            new()
+            {
+                Id = "ann_stage_route",
+                Kind = "note",
+                Title = "2. Loop & Route",
+                Text = "core.forEach binds $item and $index per entry. core.switch dispatches high/normal tiers with a fallback branch.",
+                Position = new(1150, -140),
+                Width = 270,
+                Height = 120,
+                Color = "blue"
+            }
+        ]
+    };
+
+    private static WorkflowGraph BuildTypedSubWorkflowWorkerTemplate() => new()
+    {
+        Id = "typed-subworkflow-worker",
+        Name = "Typed Sub-Workflow Worker Blueprint",
+        Description = "Reusable child workflow showcasing typed input/output variable contracts, Wait for Completion presets, and structured core.return outputs.",
+        Variables = new(StringComparer.Ordinal)
+        {
+            ["npcDataId"] = new()
+            {
+                Type = "int",
+                Default = WorkflowValue.FromInt(1037282),
+                Exposed = true,
+                Label = "NPC BaseId",
+                Direction = "input",
+                Required = true,
+                Description = "Target NPC BaseId for turn-in."
+            },
+            ["itemId"] = new()
+            {
+                Type = "int",
+                Default = WorkflowValue.FromInt(36116),
+                Exposed = true,
+                Label = "Turn-In Item ID",
+                Direction = "input",
+                Required = true,
+                Description = "Item ID to hand over."
+            },
+            ["quantity"] = new()
+            {
+                Type = "int",
+                Default = WorkflowValue.FromInt(3),
+                Exposed = true,
+                Label = "Turn-In Quantity",
+                Direction = "input",
+                Required = false,
+                Description = "Items handed over per call."
+            },
+            ["completed"] = new()
+            {
+                Type = "bool",
+                Default = WorkflowValue.FromBool(false),
+                Label = "Completed",
+                Direction = "output",
+                Description = "True when turn-in succeeded."
+            },
+            ["remainingAllowances"] = new()
+            {
+                Type = "int",
+                Default = WorkflowValue.FromInt(0),
+                Label = "Remaining Allowances",
+                Direction = "output",
+                Description = "Leve allowances observed after execution."
+            }
+        },
+        Nodes =
+        [
+            new() { Id = "n_start", Type = "core.start", Label = "Start", Position = new(40, 140) },
+            new()
+            {
+                Id = "n_npc",
+                Type = "game.interactNpc",
+                Label = "Talk to Turn-In NPC",
+                Position = new(260, 140),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["dataId"] = WorkflowValue.FromString("{{ vars.npcDataId }}"),
+                    ["maxDistance"] = WorkflowValue.FromDouble(6.0),
+                    ["expectedAddon"] = WorkflowValue.FromString("SelectString"),
+                    ["settleMs"] = WorkflowValue.FromInt(450)
+                },
+                Resilience = new() { TimeoutMs = 8000, MaxRetries = 1, RetryDelayMs = 500 },
+                Completion = new()
+                {
+                    Enabled = true,
+                    Preset = "addonOpened",
+                    PresetTarget = "SelectString",
+                    PollIntervalMs = 150,
+                    TimeoutMs = 4000,
+                    StableForMs = 150
+                }
+            },
+            new()
+            {
+                Id = "n_handover",
+                Type = "game.handOverItem",
+                Label = "Hand Over Item",
+                Position = new(540, 140),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["itemId"] = WorkflowValue.FromString("{{ vars.itemId }}"),
+                    ["hqOnly"] = WorkflowValue.FromBool(true),
+                    ["quantity"] = WorkflowValue.FromString("{{ vars.quantity }}"),
+                    ["settleMs"] = WorkflowValue.FromInt(600)
+                },
+                Resilience = new() { TimeoutMs = 8000, MaxRetries = 1, RetryDelayMs = 500 }
+            },
+            new()
+            {
+                Id = "n_complete",
+                Type = "game.completeTurnIn",
+                Label = "Complete Turn-In",
+                Position = new(820, 140),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["action"] = WorkflowValue.FromString("complete"),
+                    ["settleMs"] = WorkflowValue.FromInt(600)
+                },
+                Resilience = new() { TimeoutMs = 8000, MaxRetries = 1, RetryDelayMs = 500 },
+                Completion = new()
+                {
+                    Enabled = true,
+                    Preset = "levesDecreased",
+                    PollIntervalMs = 200,
+                    TimeoutMs = 5000,
+                    StableForMs = 200
+                }
+            },
+            new()
+            {
+                Id = "n_mark_ok",
+                Type = "core.setVariable",
+                Label = "Set Completed = true",
+                Position = new(1100, 80),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("completed"),
+                    ["expression"] = WorkflowValue.FromString("true")
+                }
+            },
+            new()
+            {
+                Id = "n_save_allowances",
+                Type = "core.setVariable",
+                Label = "Record Allowances",
+                Position = new(1340, 80),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["name"] = WorkflowValue.FromString("remainingAllowances"),
+                    ["expression"] = WorkflowValue.FromString("leves.allowances")
+                }
+            },
+            new()
+            {
+                Id = "n_return_ok",
+                Type = "core.return",
+                Label = "Return Success",
+                Position = new(1580, 80),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["returnFields"] = WorkflowValue.FromString("{\"completed\":\"vars.completed\",\"remainingAllowances\":\"vars.remainingAllowances\"}")
+                }
+            },
+            new()
+            {
+                Id = "n_return_err",
+                Type = "core.return",
+                Label = "Return Failure",
+                Position = new(1100, 280),
+                Config = new(StringComparer.Ordinal)
+                {
+                    ["returnFields"] = WorkflowValue.FromString("{\"completed\":\"false\",\"remainingAllowances\":\"leves.allowances\",\"errorCode\":\"vars.lastErrorCode ?? 'TURNIN_FAILED'\"}")
+                }
+            }
+        ],
+        Edges =
+        [
+            new() { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_npc", ToPort = "exec.in" },
+            new() { Id = "e2", FromNode = "n_npc", FromPort = "exec.out", ToNode = "n_handover", ToPort = "exec.in" },
+            new() { Id = "e3", FromNode = "n_handover", FromPort = "exec.out", ToNode = "n_complete", ToPort = "exec.in" },
+            new() { Id = "e4", FromNode = "n_complete", FromPort = "exec.out", ToNode = "n_mark_ok", ToPort = "exec.in" },
+            new() { Id = "e5", FromNode = "n_mark_ok", FromPort = "exec.out", ToNode = "n_save_allowances", ToPort = "exec.in" },
+            new() { Id = "e6", FromNode = "n_save_allowances", FromPort = "exec.out", ToNode = "n_return_ok", ToPort = "exec.in" },
+            new() { Id = "e7", FromNode = "n_npc", FromPort = "exec.error", ToNode = "n_return_err", ToPort = "exec.in" },
+            new() { Id = "e8", FromNode = "n_handover", FromPort = "exec.error", ToNode = "n_return_err", ToPort = "exec.in" },
+            new() { Id = "e9", FromNode = "n_complete", FromPort = "exec.error", ToNode = "n_return_err", ToPort = "exec.in" }
+        ],
+        Annotations =
+        [
+            new()
+            {
+                Id = "ann_contract",
+                Kind = "note",
+                Title = "Typed Contract",
+                Text = "Required inputs: npcDataId, itemId. Optional: quantity. Outputs returned via core.return: completed, remainingAllowances.",
+                Position = new(40, -10),
+                Width = 300,
+                Height = 110,
+                Color = "green"
+            }
         ]
     };
 }

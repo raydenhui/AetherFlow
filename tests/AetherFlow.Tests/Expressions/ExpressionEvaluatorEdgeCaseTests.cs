@@ -145,6 +145,75 @@ public sealed class ExpressionEvaluatorEdgeCaseTests
         Assert.Equal(expected, res.AsBool());
     }
 
+    [Theory]
+    [InlineData("replace('foo-bar-foo', 'foo', 'baz')", "baz-bar-baz")]
+    [InlineData("replace('hello', '', 'x')", "hello")]
+    [InlineData("replace('hello', 'l')", "heo")]
+    [InlineData("replace('only')", "only")]
+    [InlineData("replace()", "")]
+    public async Task ReplaceHelper_HandlesNormalAndEdgeCases(string expr, string expected)
+    {
+        var res = await EvalAsync(expr);
+        Assert.Equal(expected, res.AsString());
+    }
+
+    [Theory]
+    [InlineData("startsWith('AetherFlow', 'Aether')", true)]
+    [InlineData("startsWith('AetherFlow', 'aether')", false)]
+    [InlineData("startsWith('AetherFlow')", false)]
+    [InlineData("endsWith('AetherFlow', 'Flow')", true)]
+    [InlineData("endsWith('AetherFlow', 'flow')", false)]
+    [InlineData("endsWith('AetherFlow')", false)]
+    public async Task StartsAndEndsWithHelpers_UseOrdinalMatching(string expr, bool expected)
+    {
+        var res = await EvalAsync(expr);
+        Assert.Equal(expected, res.AsBool());
+    }
+
+    [Theory]
+    [InlineData("floor(3.9)", 3L)]
+    [InlineData("floor(-3.1)", -4L)]
+    [InlineData("ceil(3.1)", 4L)]
+    [InlineData("ceil(-3.9)", -3L)]
+    [InlineData("abs(-42)", 42L)]
+    [InlineData("abs(42)", 42L)]
+    public async Task FloorCeilAbsHelpers_ReturnExpectedIntegers(string expr, long expected)
+    {
+        var res = await EvalAsync(expr);
+        Assert.Equal(WorkflowValueKind.Int, res.Kind);
+        Assert.Equal(expected, res.AsInt());
+    }
+
+    [Fact]
+    public async Task FloorCeilAbsHelpers_HandleFloatsAndInvalidArgs()
+    {
+        Assert.Equal(2.5, (await EvalAsync("abs(-2.5)")).AsDouble(), precision: 6);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("floor()")).Kind);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("ceil()")).Kind);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("abs()")).Kind);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("floor('not-a-number')")).Kind);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("ceil('not-a-number')")).Kind);
+        Assert.Equal(WorkflowValueKind.Null, (await EvalAsync("abs('not-a-number')")).Kind);
+    }
+
+    [Fact]
+    public async Task NowHelper_UsesTimeProviderAndRejectsArguments()
+    {
+        var expectedMs = DateTimeOffset.Parse("2026-12-30T12:34:56.789Z").ToUnixTimeMilliseconds();
+        var manualTime = new ManualTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(expectedMs));
+        var ctx = new ExpressionContext(
+            new Dictionary<string, WorkflowValue>(StringComparer.Ordinal),
+            new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
+            new FakeGameGateway(),
+            Time: manualTime);
+
+        var res = await _eval.EvaluateAsync("now()", ctx, CancellationToken.None);
+        Assert.Equal(WorkflowValueKind.Int, res.Kind);
+        Assert.Equal(expectedMs, res.AsInt());
+
+        await Assert.ThrowsAsync<ExpressionException>(async () => await _eval.EvaluateAsync("now(1)", ctx, CancellationToken.None));
+    }
+
     [Fact]
     public async Task VariableAndNodeOutputPaths_SupportBothDollarAndPlainSyntax()
     {

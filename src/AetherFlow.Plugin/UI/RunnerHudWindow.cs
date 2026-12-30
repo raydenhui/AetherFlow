@@ -1,3 +1,4 @@
+using System.Globalization;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
@@ -259,9 +260,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         ImGui.Spacing();
 
         DrawSidebarItem(NavSection.Runner, FontAwesomeIcon.Play, T("hud.runner"));
-        DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, T("hud.workflows"), badge: workflows.Count.ToString());
+        DrawSidebarItem(NavSection.Workflows, FontAwesomeIcon.List, T("hud.workflows"), badge: workflows.Count.ToString(CultureInfo.InvariantCulture));
         DrawSidebarItem(NavSection.GameState, FontAwesomeIcon.Gamepad, T("hud.gameState"));
-        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, T("hud.history"), badge: historyCount > 0 ? historyCount.ToString() : null);
+        DrawSidebarItem(NavSection.History, FontAwesomeIcon.History, T("hud.history"), badge: historyCount > 0 ? historyCount.ToString(CultureInfo.InvariantCulture) : null);
         DrawSidebarItem(NavSection.Logs, FontAwesomeIcon.FileAlt, T("hud.logs"));
         DrawSidebarItem(NavSection.Settings, FontAwesomeIcon.SlidersH, T("hud.settings"));
 
@@ -428,6 +429,29 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             try
             {
                 var msg = work();
+                PostUi(() =>
+                {
+                    SetFeedback(msg, isError: false);
+                    onSuccessUi?.Invoke();
+                });
+            }
+            catch (Exception ex)
+            {
+                PostUi(() => SetFeedback(ex.Message, isError: true));
+            }
+        });
+    }
+
+    private void RunBackgroundIoAsync(Func<Task<string>> work, Action? onSuccessUi = null)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var msg = await work().ConfigureAwait(false);
                 PostUi(() =>
                 {
                     SetFeedback(msg, isError: false);

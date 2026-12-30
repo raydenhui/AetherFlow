@@ -257,12 +257,12 @@ public sealed class LocalWebBridge : IDisposable
 
             if (!TryReserveSlot(ref _activeHttpConnections, MaxConcurrentHttpConnections))
             {
-                _ = Task.Run(() => RejectSaturatedConnectionAsync(tcp, "Too many concurrent HTTP connections.", ct));
+                _ = Task.Run(() => RejectSaturatedConnectionAsync(tcp, "Too many concurrent HTTP connections.", ct), CancellationToken.None);
                 continue;
             }
 
             // Do not pass ct to Task.Run so every accepted TcpClient always runs cleanup/Dispose.
-            _ = Task.Run(() => HandleConnectionAsync(tcp, ct));
+            _ = Task.Run(() => HandleConnectionAsync(tcp, ct), CancellationToken.None);
         }
     }
 
@@ -555,7 +555,9 @@ public sealed class LocalWebBridge : IDisposable
         try
         {
             var key = headers["sec-websocket-key"].Trim();
+#pragma warning disable CA5350 // RFC 6455 §1.3 mandates SHA-1 for Sec-WebSocket-Accept.
             var acceptHash = SHA1.HashData(Encoding.ASCII.GetBytes(key + WebSocketGuid));
+#pragma warning restore CA5350
             var accept = Convert.ToBase64String(acceptHash);
 
             var handshake =
@@ -661,7 +663,7 @@ public sealed class LocalWebBridge : IDisposable
                             Interlocked.Decrement(ref pendingNonPriority);
                         inFlightRpcs.TryRemove(taskKey, out _);
                     }
-                });
+                }, CancellationToken.None);
                 inFlightRpcs[taskKey] = dispatchTask;
                 if (dispatchTask.IsCompleted)
                     inFlightRpcs.TryRemove(taskKey, out _);
@@ -677,7 +679,7 @@ public sealed class LocalWebBridge : IDisposable
             {
                 try
                 {
-                    await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+                    await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromMilliseconds(500), CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -2178,7 +2180,7 @@ public sealed class LocalWebBridge : IDisposable
                 SingleReader = true,
                 SingleWriter = false
             });
-            _writerTask = Task.Run(WriteLoopAsync);
+            _writerTask = Task.Run(WriteLoopAsync, CancellationToken.None);
         }
 
         public void TryEnqueueJson<T>(T payload)

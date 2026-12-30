@@ -249,6 +249,8 @@
   "hud.sessionLogPath": "セッションログファイル",
   "hud.copySessionLogPath": "セッションログのパスをコピー",
   "hud.copyLogs": "ログをコピー",
+  "hud.holdCtrlClearHistory": "Ctrl キーを押しながら押すと保存された実行履歴を消去できます。",
+  "hud.noRunsRecorded": "完了した実行履歴はまだありません。",
   "common.close": "閉じる",
   "common.cancel": "キャンセル",
   "common.confirm": "確定",

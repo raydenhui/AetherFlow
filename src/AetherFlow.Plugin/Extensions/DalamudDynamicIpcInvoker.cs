@@ -18,68 +18,31 @@ public sealed class DalamudDynamicIpcInvoker : IBatchIpcInvoker
 {
     private readonly record struct GateCacheKey(string GateName, string ArgTypesKey, string ReturnType);
 
-    private static readonly long PluginCacheTtlTicks = Stopwatch.Frequency; // 1 second
-
     private readonly IDalamudPluginInterface _pluginInterface;
     private readonly MainThreadMicroDispatcher _dispatcher;
+    private readonly LoadedPluginCache _pluginCache;
     private readonly ConcurrentDictionary<GateCacheKey, Func<object?[], object?>> _delegateCache = new();
-    private readonly object _pluginCacheLock = new();
-    private HashSet<string> _loadedPluginNames = new(StringComparer.OrdinalIgnoreCase);
-    private long _pluginCacheExpiresAt;
 
-    public DalamudDynamicIpcInvoker(IDalamudPluginInterface pluginInterface, MainThreadMicroDispatcher dispatcher)
+    internal DalamudDynamicIpcInvoker(
+        IDalamudPluginInterface pluginInterface,
+        MainThreadMicroDispatcher dispatcher,
+        LoadedPluginCache? pluginCache = null)
     {
         _pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _pluginCache = pluginCache ?? new LoadedPluginCache(_pluginInterface);
     }
 
     internal int DelegateCacheCount => _delegateCache.Count;
 
     public void InvalidatePluginCache()
-        => Volatile.Write(ref _pluginCacheExpiresAt, 0);
+        => _pluginCache.Invalidate();
 
     public void ClearDelegateCache()
         => _delegateCache.Clear();
 
     public bool IsPluginLoaded(string pluginInternalName)
-    {
-        if (string.IsNullOrWhiteSpace(pluginInternalName))
-            return true;
-
-        var now = Stopwatch.GetTimestamp();
-        var loaded = Volatile.Read(ref _loadedPluginNames);
-        if (now >= Volatile.Read(ref _pluginCacheExpiresAt))
-            loaded = RefreshLoadedPlugins(now);
-
-        return loaded.Contains(pluginInternalName.Trim());
-    }
-
-    private HashSet<string> RefreshLoadedPlugins(long now)
-    {
-        lock (_pluginCacheLock)
-        {
-            if (now < Volatile.Read(ref _pluginCacheExpiresAt))
-                return Volatile.Read(ref _loadedPluginNames);
-
-            var next = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (var p in _pluginInterface.InstalledPlugins)
-                {
-                    if (p.IsLoaded && !string.IsNullOrWhiteSpace(p.InternalName))
-                        next.Add(p.InternalName.Trim());
-                }
-            }
-            catch
-            {
-                // Treat query errors conservatively as empty loaded set.
-            }
-
-            Volatile.Write(ref _loadedPluginNames, next);
-            Volatile.Write(ref _pluginCacheExpiresAt, now + PluginCacheTtlTicks);
-            return next;
-        }
-    }
+        => _pluginCache.IsPluginLoaded(pluginInternalName);
 
     public Task<WorkflowValue> InvokeAsync(
         string gateName,

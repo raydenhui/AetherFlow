@@ -18,6 +18,9 @@ public sealed partial class RunnerHudWindow
     private const int MaxUndoHistory = 50;
     private static readonly string[] ExprHelperGroupFilters =
         ["All", "Variables", "Character", "World", "Target", "Inventory", "Leves", "UI", "Crafting", "Utilities", "Extensions"];
+    private static readonly string[] EdgeStyleOverrideOptions = ["auto", "bezier", "step", "straight"];
+    private static readonly string[] VariableTypeOptions = ["string", "int", "float", "bool", "json"];
+    private static readonly string[] VariableDirectionOptions = ["local", "input", "output", "inout"];
 
     private enum EditorNavKind
     {
@@ -1591,7 +1594,7 @@ public sealed partial class RunnerHudWindow
                     ImGui.SetNextItemWidth(UiTheme.Scale(95f));
                     if (ImGui.BeginCombo("Style###wireStyle", routing))
                     {
-                        foreach (var opt in new[] { "auto", "bezier", "step", "straight" })
+                        foreach (var opt in EdgeStyleOverrideOptions)
                         {
                             if (ImGui.Selectable(opt, routing == opt))
                             {
@@ -2135,7 +2138,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.SetNextItemWidth(-1f);
                 if (ImGui.BeginCombo("###eroute", routing))
                 {
-                    foreach (var opt in new[] { "auto", "bezier", "step", "straight" })
+                    foreach (var opt in EdgeStyleOverrideOptions)
                     {
                         if (ImGui.Selectable(opt, routing == opt))
                         {
@@ -2191,7 +2194,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(UiTheme.Scale(84f));
             if (ImGui.BeginCombo("###nvType", _newVarType))
             {
-                foreach (var t in new[] { "string", "int", "float", "bool", "json" })
+                foreach (var t in VariableTypeOptions)
                 {
                     if (ImGui.Selectable(t, _newVarType == t)) _newVarType = t;
                 }
@@ -2263,7 +2266,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.SetNextItemWidth(-1f);
                 if (ImGui.BeginCombo("###vtype", def.Type))
                 {
-                    foreach (var t in new[] { "string", "int", "float", "bool", "json" })
+                    foreach (var t in VariableTypeOptions)
                     {
                         if (ImGui.Selectable(t, def.Type == t))
                         {
@@ -2317,7 +2320,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.SetNextItemWidth(76f * scale);
                 if (ImGui.BeginCombo("###vdir", dir))
                 {
-                    foreach (var d in new[] { "local", "input", "output", "inout" })
+                    foreach (var d in VariableDirectionOptions)
                     {
                         if (ImGui.Selectable(d, dir == d))
                         {

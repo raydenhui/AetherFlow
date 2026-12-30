@@ -26,12 +26,12 @@ public sealed class TemplatesAndSharingRpcTests : IDisposable
 
         using var ws = await ConnectAsync(bridge);
 
-        // 1. template.list returns all 5 curated templates
+        // 1. template.list returns all 7 curated templates
         using (var listDoc = await RpcAsync(ws, "t1", "template.list"))
         {
             Assert.True(listDoc.RootElement.GetProperty("ok").GetBoolean());
             var arr = listDoc.RootElement.GetProperty("result");
-            Assert.Equal(5, arr.GetArrayLength());
+            Assert.Equal(7, arr.GetArrayLength());
             Assert.Equal("leve-turnin", arr[0].GetProperty("id").GetString());
         }
 

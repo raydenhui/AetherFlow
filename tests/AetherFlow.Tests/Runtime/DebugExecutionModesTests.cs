@@ -767,10 +767,12 @@ public sealed class DebugExecutionModesTests : IDisposable
     [InlineData("dialog-yesno-guard")]
     [InlineData("resilient-retry-pattern")]
     [InlineData("subworkflow-caller")]
-    public async Task WorkflowRunner_DryRun_AllFiveBuiltInTemplatesCompleteCleanly(string templateId)
+    [InlineData("json-batch-pipeline")]
+    [InlineData("typed-subworkflow-worker")]
+    public async Task WorkflowRunner_DryRun_AllSevenBuiltInTemplatesCompleteCleanly(string templateId)
     {
         // Guard against future templates silently bypassing Dry-Run coverage
-        Assert.Equal(5, WorkflowTemplates.GetSummaries().Count);
+        Assert.Equal(7, WorkflowTemplates.GetSummaries().Count);
 
         var template = WorkflowTemplates.TryCreate(templateId);
         Assert.NotNull(template);
@@ -840,6 +842,15 @@ public sealed class DebugExecutionModesTests : IDisposable
         {
             Assert.Equal(1L, runner.LatestSnapshot.NodePins["n_talk"].Outputs["advances"].AsInt());
             Assert.Equal(TimeSpan.FromMilliseconds(850), virtualElapsed);
+        }
+        else if (templateId == "json-batch-pipeline")
+        {
+            Assert.Equal(3L, runner.LatestSnapshot.Variables["processedCount"].AsInt());
+            Assert.Equal(2L, runner.LatestSnapshot.Variables["highTierCount"].AsInt());
+        }
+        else if (templateId == "typed-subworkflow-worker")
+        {
+            Assert.True(runner.LatestSnapshot.Variables["completed"].AsBool());
         }
     }
 

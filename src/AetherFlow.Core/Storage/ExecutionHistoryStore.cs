@@ -437,7 +437,7 @@ public sealed class ExecutionHistoryStore : IExecutionHistoryStore, IDisposable
 
     private void RecoverCorruptIndex(Exception parseError)
     {
-        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmssfff");
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
         var backupPath = Path.Combine(_directory, $"index.corrupt.{stamp}.json");
         try
         {

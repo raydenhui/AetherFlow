@@ -78,7 +78,8 @@ public sealed class NodeExecutionContext
             _lastNodeOutputs,
             itemOverride ?? _currentItem,
             indexOverride ?? _currentIndex,
-            _triggerValue);
+            _triggerValue,
+            Time);
 
     public async ValueTask<WorkflowValue> GetParamAsync(string key, WorkflowValue fallback, CancellationToken ct)
     {

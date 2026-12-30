@@ -1,3 +1,4 @@
+using System.Globalization;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Localization;
@@ -10,6 +11,11 @@ public sealed partial class RunnerHudWindow
 {
     private static readonly string[] LogLevelFilterOptions = ["ALL", "DEBUG", "INFO", "WARN", "ERROR"];
     private static readonly string[] LogLevelSettingOptions = ["DEBUG", "INFO", "WARN"];
+    private static readonly string[] HistoryStatusFilterOptions = ["ALL", "Completed", "Faulted", "Aborted"];
+    private static readonly string[] ThemeOptions = ["dark", "light"];
+    private static readonly string[] EdgeStyleSettingOptions = ["bezier", "step", "straight"];
+    private static readonly string[] WheelModeOptions = ["zoom", "auto", "pan"];
+    private static readonly int[] WatchdogThresholdPresets = [50, 100, 250, 500, 1000];
 
     private int? _selectedTelemetryFrameDepth;
 
@@ -27,7 +33,7 @@ public sealed partial class RunnerHudWindow
         var loadErrors = Volatile.Read(ref _loadErrors);
 
         var selected = workflows.FirstOrDefault(w => w.Id == _settingsBridge.SelectedWorkflowId)
-                       ?? workflows.FirstOrDefault();
+                       ?? (workflows.Count > 0 ? workflows[0] : null);
 
         if (loadErrors.Count > 0)
         {
@@ -517,10 +523,10 @@ public sealed partial class RunnerHudWindow
                     {
                         if (BeginGameStateTable("###gsCharTable"))
                         {
-                            if (showGil) DrawGameStateRow("Gil", gs.Gil.ToString("N0"), "character.gil", "gil()");
-                            if (showPosX) DrawGameStateRow("Position X", gs.PlayerPosition.X.ToString("0.00"), "character.pos.x");
-                            if (showPosY) DrawGameStateRow("Position Y", gs.PlayerPosition.Y.ToString("0.00"), "character.pos.y");
-                            if (showPosZ) DrawGameStateRow("Position Z", gs.PlayerPosition.Z.ToString("0.00"), "character.pos.z");
+                            if (showGil) DrawGameStateRow("Gil", gs.Gil.ToString("N0", CultureInfo.InvariantCulture), "character.gil", "gil()");
+                            if (showPosX) DrawGameStateRow("Position X", gs.PlayerPosition.X.ToString("0.00", CultureInfo.InvariantCulture), "character.pos.x");
+                            if (showPosY) DrawGameStateRow("Position Y", gs.PlayerPosition.Y.ToString("0.00", CultureInfo.InvariantCulture), "character.pos.y");
+                            if (showPosZ) DrawGameStateRow("Position Z", gs.PlayerPosition.Z.ToString("0.00", CultureInfo.InvariantCulture), "character.pos.z");
                             ImGui.EndTable();
                         }
                     }
@@ -582,7 +588,7 @@ public sealed partial class RunnerHudWindow
                     {
                         if (BeginGameStateTable("###gsWorldTable"))
                         {
-                            if (showTerritory) DrawGameStateRow("Territory ID", gs.TerritoryType.ToString(), "world.territoryId", "territoryId()");
+                            if (showTerritory) DrawGameStateRow("Territory ID", gs.TerritoryType.ToString(CultureInfo.InvariantCulture), "world.territoryId", "territoryId()");
                             if (showPosDist) DrawGameStateRow("Player Position", $"{gs.PlayerPosition.X:0.0}, {gs.PlayerPosition.Y:0.0}, {gs.PlayerPosition.Z:0.0}", "world.distanceTo(x, y, z)", "distanceTo(x, y, z)", wrapTemplate: false);
                             ImGui.EndTable();
                         }
@@ -611,7 +617,7 @@ public sealed partial class RunnerHudWindow
                     if (BeginGameStateTable("###gsTargetTable"))
                     {
                         if (showTargetName) DrawGameStateRow("Target Name", string.IsNullOrEmpty(gs.TargetName) ? "(None)" : gs.TargetName, "target.name", "targetName()");
-                        if (showTargetId) DrawGameStateRow("Target DataId", gs.TargetDataId.ToString(), "target.dataId", "targetDataId()");
+                        if (showTargetId) DrawGameStateRow("Target DataId", gs.TargetDataId.ToString(CultureInfo.InvariantCulture), "target.dataId", "targetDataId()");
                         if (showTargetDist) DrawGameStateRow("Target Distance", $"{gs.TargetDistance:0.1}y", "target.distance");
                         ImGui.EndTable();
                     }
@@ -630,7 +636,7 @@ public sealed partial class RunnerHudWindow
                 .Where(item => !hasFilter || invTitleMatch || MatchesGameStateFilter(
                     filter,
                     item.Name,
-                    item.ItemId.ToString(),
+                    item.ItemId.ToString(CultureInfo.InvariantCulture),
                     $"#{item.ItemId}",
                     item.IsPinned ? "Pinned" : null,
                     item.IsAutoDiscovered ? "Auto" : null))
@@ -689,8 +695,8 @@ public sealed partial class RunnerHudWindow
                 {
                     if (BeginGameStateTable("###gsLevesTable"))
                     {
-                        if (showLeveAllow) DrawGameStateRow("Leve Allowances", gs.LeveAllowances.ToString(), "leves.allowances", "leveAllowances()");
-                        if (showLeveAcc) DrawGameStateRow("Accepted Leves", gs.AcceptedLeveQuests.ToString(), "leves.accepted", "acceptedLeves()");
+                        if (showLeveAllow) DrawGameStateRow("Leve Allowances", gs.LeveAllowances.ToString(CultureInfo.InvariantCulture), "leves.allowances", "leveAllowances()");
+                        if (showLeveAcc) DrawGameStateRow("Accepted Leves", gs.AcceptedLeveQuests.ToString(CultureInfo.InvariantCulture), "leves.accepted", "acceptedLeves()");
                         ImGui.EndTable();
                     }
                     ImGui.Spacing();
@@ -886,7 +892,7 @@ public sealed partial class RunnerHudWindow
             ImGui.InputTextWithHint("###histSearch", "Filter by workflow, run ID, error...", ref _historySearchFilter, 128);
             ImGui.SameLine();
 
-            foreach (var st in new[] { "ALL", "Completed", "Faulted", "Aborted" })
+            foreach (var st in HistoryStatusFilterOptions)
             {
                 var active = string.Equals(_historyStatusFilter, st, StringComparison.OrdinalIgnoreCase);
                 if (active ? UiTheme.DrawAccentButton($"{st}###hf_{st}") : ImGui.Button($"{st}###hf_{st}"))
@@ -896,11 +902,11 @@ public sealed partial class RunnerHudWindow
 
             var ctrlHeld = ImGui.GetIO().KeyCtrl;
             ImGui.BeginDisabled(!ctrlHeld || runs.Count == 0);
-            if (UiTheme.DrawDangerButton("Clear All###histClearAll"))
+            if (UiTheme.DrawDangerButton($"{T("exec.clearAll")}###histClearAll"))
             {
-                RunBackgroundIo(() =>
+                RunBackgroundIoAsync(async () =>
                 {
-                    var deleted = _historyStore.ClearAsync().GetAwaiter().GetResult();
+                    var deleted = await _historyStore.ClearAsync().ConfigureAwait(false);
                     _uiThreadCallbacks.Enqueue(() =>
                     {
                         _selectedHistoryRunId = null;
@@ -912,13 +918,13 @@ public sealed partial class RunnerHudWindow
             }
             ImGui.EndDisabled();
             if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                UiTheme.DrawWrappedTooltip("Hold Ctrl to clear all stored execution history.");
+                UiTheme.DrawWrappedTooltip(T("hud.holdCtrlClearHistory"));
 
             ImGui.Spacing();
 
             if (runs.Count == 0)
             {
-                ImGui.TextDisabled("No completed runs recorded yet.");
+                ImGui.TextDisabled(T("hud.noRunsRecorded"));
                 return;
             }
 
@@ -982,7 +988,7 @@ public sealed partial class RunnerHudWindow
                                 ImGui.PushID(run.RunId);
 
                                 ImGui.TableNextColumn();
-                                ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm"));
+                                ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture));
 
                                 ImGui.TableNextColumn();
                                 UiTheme.DrawStatusPill(StatusColor(run.Status), run.Status.ToString());
@@ -1006,9 +1012,9 @@ public sealed partial class RunnerHudWindow
                                 if (ImGui.SmallButton("Del###hdel"))
                                 {
                                     var targetRunId = run.RunId;
-                                    RunBackgroundIo(() =>
+                                    RunBackgroundIoAsync(async () =>
                                     {
-                                        _historyStore.DeleteAsync(targetRunId).GetAwaiter().GetResult();
+                                        await _historyStore.DeleteAsync(targetRunId).ConfigureAwait(false);
                                         _uiThreadCallbacks.Enqueue(() =>
                                         {
                                             if (string.Equals(_selectedHistoryRunId, targetRunId, StringComparison.Ordinal))
@@ -1055,9 +1061,9 @@ public sealed partial class RunnerHudWindow
         _historyDetailError = null;
         _loadingHistoryDetail = true;
 
-        RunBackgroundIo(() =>
+        RunBackgroundIoAsync(async () =>
         {
-            var detail = _historyStore.GetDetailAsync(runId).GetAwaiter().GetResult();
+            var detail = await _historyStore.GetDetailAsync(runId).ConfigureAwait(false);
             _uiThreadCallbacks.Enqueue(() =>
             {
                 if (!string.Equals(_selectedHistoryRunId, runId, StringComparison.Ordinal))
@@ -1401,7 +1407,7 @@ public sealed partial class RunnerHudWindow
     private static void DrawSingleLineLogTableRow(RunLogEntry entry)
     {
         var upperLevel = LogLevelFilter.NormalizeEntryLevel(entry.Level);
-        var timeText = entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss");
+        var timeText = entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
 
         ImGui.TableNextRow();
 
@@ -1597,7 +1603,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo($"{T("settings.studioTheme")}###setTheme", snap.Theme))
             {
-                foreach (var t in new[] { "dark", "light" })
+                foreach (var t in ThemeOptions)
                 {
                     if (ImGui.Selectable(t, snap.Theme == t))
                         _settingsBridge.UpdateSettings(new PluginSettingsUpdate { Theme = t });
@@ -1608,7 +1614,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo($"{T("settings.defaultWireStyle")}###setEdgeStyle", snap.DefaultEdgeStyle))
             {
-                foreach (var st in new[] { "bezier", "step", "straight" })
+                foreach (var st in EdgeStyleSettingOptions)
                 {
                     if (ImGui.Selectable(st, snap.DefaultEdgeStyle == st))
                         _settingsBridge.UpdateSettings(new PluginSettingsUpdate { DefaultEdgeStyle = st });
@@ -1639,7 +1645,7 @@ public sealed partial class RunnerHudWindow
             ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo("Canvas Wheel Mode", snap.CanvasWheelMode))
             {
-                foreach (var wm in new[] { "zoom", "auto", "pan" })
+                foreach (var wm in WheelModeOptions)
                 {
                     if (ImGui.Selectable(wm, snap.CanvasWheelMode == wm))
                         _settingsBridge.UpdateSettings(new PluginSettingsUpdate { CanvasWheelMode = wm });
@@ -1669,7 +1675,7 @@ public sealed partial class RunnerHudWindow
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxExecutionHistoryRecords = maxHistory });
 
             ImGui.TextDisabled("Presets:");
-            foreach (var preset in new[] { 50, 100, 250, 500, 1000 })
+            foreach (var preset in WatchdogThresholdPresets)
             {
                 ImGui.SameLine();
                 if (snap.MaxExecutionHistoryRecords == preset
@@ -1688,11 +1694,11 @@ public sealed partial class RunnerHudWindow
             ImGui.Spacing();
             var ctrlHeld = ImGui.GetIO().KeyCtrl;
             ImGui.BeginDisabled(!ctrlHeld);
-            if (UiTheme.DrawDangerButton("Clear Stored History###setClearHist"))
+            if (UiTheme.DrawDangerButton($"{T("exec.clearAll")}###setClearHist"))
             {
-                RunBackgroundIo(() =>
+                RunBackgroundIoAsync(async () =>
                 {
-                    var deleted = _historyStore.ClearAsync().GetAwaiter().GetResult();
+                    var deleted = await _historyStore.ClearAsync().ConfigureAwait(false);
                     _uiThreadCallbacks.Enqueue(() =>
                     {
                         _selectedHistoryRunId = null;
@@ -1703,7 +1709,7 @@ public sealed partial class RunnerHudWindow
             }
             ImGui.EndDisabled();
             if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                UiTheme.DrawWrappedTooltip("Hold Ctrl to clear stored execution history.");
+                UiTheme.DrawWrappedTooltip(T("hud.holdCtrlClearHistory"));
         }, FontAwesomeIcon.History);
 
         ImGui.Spacing();
@@ -1845,10 +1851,10 @@ public sealed partial class RunnerHudWindow
                         UiTheme.DrawStatusPill(badgeCol, ExtensionStatusLabel(ext.Status));
 
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted(ext.NodeCount.ToString());
+                        ImGui.TextUnformatted(ext.NodeCount.ToString(CultureInfo.InvariantCulture));
 
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted(ext.StateFieldCount.ToString());
+                        ImGui.TextUnformatted(ext.StateFieldCount.ToString(CultureInfo.InvariantCulture));
                     }
 
                     ImGui.EndTable();
@@ -2086,7 +2092,7 @@ public sealed partial class RunnerHudWindow
 
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(item.TotalCount > 0 ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor, item.TotalCount.ToString("N0"));
+            ImGui.TextColored(item.TotalCount > 0 ? UiTheme.InfoAccentColor : UiTheme.MutedTextColor, item.TotalCount.ToString("N0", CultureInfo.InvariantCulture));
 
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();

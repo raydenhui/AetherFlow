@@ -260,7 +260,8 @@ public sealed class Tier3AddonNodeHandler : INodeHandler
         for (var i = 0; i < rawParams.Count; i++)
         {
             var p = rawParams[i];
-            PackManifestValidator.TryParseFieldType(p.FieldType, out var fieldType);
+            if (!PackManifestValidator.TryParseFieldType(p.FieldType, out var fieldType))
+                fieldType = ParameterFieldType.String;
             IReadOnlyList<ParameterOption>? options = p.Options is { Count: > 0 } ? p.Options.ToArray() : null;
             var optionValues = options?.Select(static o => o.Value).ToArray();
             var normalizedDefault = PackManifestValidator.NormalizeDefaultValue(fieldType, p.DefaultValue, optionValues);

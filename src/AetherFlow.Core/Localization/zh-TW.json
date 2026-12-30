@@ -249,6 +249,8 @@
   "hud.sessionLogPath": "工作階段日誌檔案",
   "hud.copySessionLogPath": "複製工作階段日誌路徑",
   "hud.copyLogs": "複製日誌",
+  "hud.holdCtrlClearHistory": "按住 Ctrl 鍵以清空已儲存的執行歷史記錄。",
+  "hud.noRunsRecorded": "目前尚無已完成的執行記錄。",
   "common.close": "關閉",
   "common.cancel": "取消",
   "common.confirm": "確認",

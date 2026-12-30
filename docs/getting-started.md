@@ -54,7 +54,7 @@ Web Studio opens in your browser at `http://127.0.0.1:38412/?token=<session-toke
 Key areas in Web Studio:
 
 - **Workflows Dashboard:** View all saved workflows, health badges, execution history, and the 22 built-in nodes catalog.
-- **Starter Templates Gallery:** Click **Templates** to create a workflow from 5 verified starter blueprints.
+- **Starter Templates Gallery:** Click **Templates** to create a workflow from 7 verified starter blueprints.
 - **Canvas Editor:** Drag nodes, draw or style wires, set breakpoints, run **Dry Run** or **Test This Node**, and inspect live pin outputs.
 - **Share Codes & Import Preflight:** Export compact `AF1:` share codes or JSON files. Importing runs a read-only preflight check first so you can review packs, NPC/Item IDs, sub-workflows, and conflicts before saving.
 - **Live Two-Way Sync:** Edits, saves, and settings changes sync live between Web Studio and `/af`.

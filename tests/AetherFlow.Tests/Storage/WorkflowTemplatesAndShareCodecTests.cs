@@ -13,7 +13,7 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"aetherflow-share-tests-{Guid.NewGuid():N}");
 
     [Fact]
-    public void WorkflowTemplates_ExposesAllFiveCuratedTemplatesAndAllPassValidateForRun()
+    public void WorkflowTemplates_ExposesAllSevenCuratedTemplatesAndAllPassValidateForRun()
     {
         var registry = new BuiltInNodeRegistry();
         var summaries = WorkflowTemplates.GetSummaries();
@@ -24,7 +24,9 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
             "repeat-npc-menu",
             "dialog-yesno-guard",
             "resilient-retry-pattern",
-            "subworkflow-caller"
+            "subworkflow-caller",
+            "json-batch-pipeline",
+            "typed-subworkflow-worker"
         ];
 
         Assert.Equal(expectedIds.Length, summaries.Count);
@@ -131,6 +133,38 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("dialog-yesno-guard", id: "my-yesno"));
         Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("dialog-yesno-guard", id: "../escape"));
         Assert.Throws<InvalidOperationException>(() => repo.InstantiateTemplate("unknown-template"));
+    }
+
+    [Fact]
+    public void WorkflowTemplates_AllSevenRoundTripShareCodesAndPassValidateForRun()
+    {
+        var registry = new BuiltInNodeRegistry();
+
+        foreach (var summary in WorkflowTemplates.GetSummaries())
+        {
+            var graph = WorkflowTemplates.TryCreate(summary.Id)!;
+            var code = WorkflowShareCodec.Encode(graph);
+            Assert.True(WorkflowShareCodec.TryDecodeShareCode(code, out var decoded, out var err), $"Template '{summary.Id}' failed AF1 decode: {err}");
+            Assert.NotNull(decoded);
+            Assert.Equal(graph.Nodes.Count, decoded!.Nodes.Count);
+            Assert.Equal(graph.Edges.Count, decoded.Edges.Count);
+            Assert.Equal(graph.Annotations?.Count ?? 0, decoded.Annotations?.Count ?? 0);
+            Assert.Empty(WorkflowValidator.ValidateForRun(decoded, registry));
+
+            if (summary.Id == "json-batch-pipeline")
+            {
+                Assert.Equal(2, decoded.Annotations?.Count);
+            }
+            else if (summary.Id == "typed-subworkflow-worker")
+            {
+                Assert.Equal("input", decoded.Variables["npcDataId"].Direction);
+                Assert.True(decoded.Variables["npcDataId"].Required);
+                Assert.Equal("output", decoded.Variables["completed"].Direction);
+                Assert.Equal("addonOpened", decoded.Nodes.Single(static n => n.Id == "n_npc").Completion?.Preset);
+                Assert.Equal("levesDecreased", decoded.Nodes.Single(static n => n.Id == "n_complete").Completion?.Preset);
+                Assert.Single(decoded.Annotations!);
+            }
+        }
     }
 
     [Fact]

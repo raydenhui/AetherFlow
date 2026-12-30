@@ -250,7 +250,7 @@ public sealed class SubWorkflowNodeHandler : INodeHandler, INodeValidator
         Parameters:
         [
             new ParameterDefinition("workflowId", "Sub-Workflow ID", ParameterFieldType.WorkflowPicker, WorkflowValue.FromString(string.Empty), true, "Target workflow ID to invoke."),
-            new ParameterDefinition("inputBindings", "Input Bindings", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional JSON object or comma-separated childVar=expression pairs passed to the sub-workflow."),
+            new ParameterDefinition("inputBindings", "Input Bindings", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), true, "Optional JSON object ({\"childVar\": \"literal\"} or {\"childVar\": \"{{ expr }}\"}) or comma-separated childVar=expression pairs passed to the sub-workflow."),
             new ParameterDefinition("outputBindings", "Output Bindings", ParameterFieldType.String, WorkflowValue.FromString(string.Empty), false, "Optional JSON object or comma-separated parentVar=childVar pairs copied back on completion.")
         ]);
 

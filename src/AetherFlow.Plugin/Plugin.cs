@@ -90,7 +90,8 @@ public sealed class Plugin : IDalamudPlugin
         _itemMetadataCache = new ItemMetadataCache(DataManager);
         _externalStateStore = new ExternalStateStore(ExpressionCatalog.Default);
         _gateway = new ECommonsGameGateway(ClientState, ObjectTable, TargetManager, Condition, GameGui, AddonLifecycle, _itemMetadataCache, _externalStateStore);
-        _ipcInvoker = new DalamudDynamicIpcInvoker(PluginInterface, _gateway.Dispatcher);
+        var pluginCache = new LoadedPluginCache(PluginInterface);
+        _ipcInvoker = new DalamudDynamicIpcInvoker(PluginInterface, _gateway.Dispatcher, pluginCache);
 
         var packsDir = Path.Combine(configDir, "packs");
         _packManager = new DeclarativePackManager(
@@ -99,7 +100,7 @@ public sealed class Plugin : IDalamudPlugin
             _externalStateStore,
             _ipcInvoker,
             onWarning: msg => _log.Warning(msg, "Extensions"));
-        _addonIpcHost = new AddonIpcHost(PluginInterface, _registry, _externalStateStore, _gateway.Dispatcher, _log);
+        _addonIpcHost = new AddonIpcHost(PluginInterface, _registry, _externalStateStore, _gateway.Dispatcher, _log, pluginCache);
         _extensionHost = new CompositeExtensionHost(_packManager, _addonIpcHost.Manager);
         _statePoller = new ExtensionStatePoller(_packManager, _externalStateStore, _ipcInvoker, _log);
 
