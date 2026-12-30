@@ -1,12 +1,14 @@
+using AetherFlow.Core.Abstractions;
+
 namespace AetherFlow.Plugin;
 
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
     public const int CurrentVersion = 1;
-    public const int DefaultWebServerPort = 38412;
-    public const int MinWebServerPort = 1024;
-    public const int MaxWebServerPort = 65535;
+    public const int DefaultWebServerPort = PluginSettingsSnapshot.DefaultWebServerPort;
+    public const int MinWebServerPort = PluginSettingsSnapshot.MinWebServerPort;
+    public const int MaxWebServerPort = PluginSettingsSnapshot.MaxWebServerPort;
 
     public int Version { get; set; } = CurrentVersion;
 

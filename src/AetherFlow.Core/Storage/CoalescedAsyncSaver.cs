@@ -8,14 +8,17 @@ namespace AetherFlow.Core.Storage;
 public sealed class CoalescedAsyncSaver : IDisposable
 {
     private readonly Action _saveAction;
+    private readonly Action<Exception>? _onError;
     private readonly object _saveLock = new();
     private int _savePending;
     private int _saveRunning;
     private int _disposed;
+    private bool _finalFlushDone;
 
-    public CoalescedAsyncSaver(Action saveAction)
+    public CoalescedAsyncSaver(Action saveAction, Action<Exception>? onError = null)
     {
         _saveAction = saveAction ?? throw new ArgumentNullException(nameof(saveAction));
+        _onError = onError;
     }
 
     public void RequestSave()
@@ -44,14 +47,7 @@ public sealed class CoalescedAsyncSaver : IDisposable
                     if (Interlocked.Exchange(ref _savePending, 0) == 0)
                         return;
 
-                    try
-                    {
-                        _saveAction();
-                    }
-                    catch
-                    {
-                        // Never crash the background save pump on transient filesystem errors.
-                    }
+                    InvokeSaveSafe();
                 }
             }
         }
@@ -69,22 +65,36 @@ public sealed class CoalescedAsyncSaver : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        Interlocked.Exchange(ref _disposed, 1);
 
-        // Acquiring _saveLock waits for any in-flight DrainLoop save to finish before flushing.
+        // Wait on _saveLock even for concurrent Dispose() callers so no caller returns
+        // while an in-flight save or the single final flush is still executing.
         lock (_saveLock)
         {
-            if (Interlocked.Exchange(ref _savePending, 0) != 0)
+            if (!_finalFlushDone)
             {
-                try
-                {
-                    _saveAction();
-                }
-                catch
-                {
-                    // Best-effort final flush on unload.
-                }
+                _finalFlushDone = true;
+                if (Interlocked.Exchange(ref _savePending, 0) != 0)
+                    InvokeSaveSafe();
+            }
+        }
+    }
+
+    private void InvokeSaveSafe()
+    {
+        try
+        {
+            _saveAction();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                _onError?.Invoke(ex);
+            }
+            catch
+            {
+                // Keep background save pump and Dispose fail-open even if the error sink throws.
             }
         }
     }

@@ -72,10 +72,10 @@ public sealed record PluginSettingsSnapshot
 
         var timeout = Math.Clamp(raw.DefaultNodeTimeoutMs, MinDefaultTimeoutMs, MaxDefaultTimeoutMs);
         var retries = Math.Clamp(raw.DefaultMaxRetries, 0, MaxDefaultRetries);
-        var maxHistory = raw.MaxExecutionHistoryRecords == 0
+        var maxHistory = raw.MaxExecutionHistoryRecords <= 0
             ? DefaultMaxExecutionHistoryRecords
             : Math.Clamp(raw.MaxExecutionHistoryRecords, MinExecutionHistoryRecords, MaxExecutionHistoryRecordsLimit);
-        var maxLogsPerRun = raw.MaxLogsPerRunRecord == 0
+        var maxLogsPerRun = raw.MaxLogsPerRunRecord <= 0
             ? DefaultMaxLogsPerRunRecord
             : Math.Clamp(raw.MaxLogsPerRunRecord, MinLogsPerRunRecord, MaxLogsPerRunRecordLimit);
         var watchdogThreshold = NormalizeStuckWatchdogThreshold(raw.StuckWatchdogThreshold);
