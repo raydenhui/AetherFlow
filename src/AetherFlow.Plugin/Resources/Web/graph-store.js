@@ -3750,10 +3750,14 @@ export class GraphStore {
    * or coalesced text edit as a single undo entry if anything actually changed.
    */
   commitSnapshot() {
+    const hadPending = this._pendingDragBefore !== null;
+    const wasDirty = this._dirtyFlag;
     const kind = this._pendingDragKind || 'graph';
     const pushed = this._flushPendingDrag();
     if (pushed) {
       this._notify(kind);
+    } else if (hadPending && this.isDirty !== wasDirty) {
+      this._notify(kind, { dirtyStale: false });
     }
     return pushed;
   }

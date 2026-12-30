@@ -804,6 +804,26 @@ textarea.code-editor-inline {
   #btn-settings { padding: 0 8px; }
   .dirty-pill { padding: 2px 6px; font-size: 10.5px; }
 }
+@media (max-width: 1040px) {
+  .topbar { gap: 4px; padding: 0 8px; }
+  .topbar-left, .topbar-center, .topbar-right { gap: 4px; }
+  .wf-switcher { min-width: 112px; max-width: 170px; }
+  .wf-select { min-width: 96px; font-size: 12px; }
+  #btn-open-triggers > span[data-i18n],
+  #btn-triggers-armed-label,
+  #btn-step > span,
+  #val-chip-text,
+  .run-cluster-sep { display: none; }
+  #btn-open-triggers,
+  #btn-triggers-armed,
+  #val-chip { padding: 0 7px; }
+  #btn-dry-run,
+  #btn-step-into,
+  #btn-step-out { padding: 0 6px; font-size: 11px; }
+  .run-cluster .btn { padding: 0 7px; font-size: 11px; }
+  #ws-pill { padding: 0 7px; font-size: 11px; }
+  #btn-theme { padding: 0 7px; font-size: 11px; }
+}
 .wf-select {
   display: block;
   -webkit-appearance: none;

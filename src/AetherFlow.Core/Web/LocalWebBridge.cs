@@ -366,6 +366,31 @@ public sealed class LocalWebBridge : IDisposable
                 return;
             }
 
+            if (request.Headers.ContainsKey("transfer-encoding"))
+            {
+                await WriteHttpResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("GET requests must not include Transfer-Encoding."),
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Headers.TryGetValue("content-length", out var contentLength) &&
+                !string.Equals(contentLength.Trim(), "0", StringComparison.Ordinal))
+            {
+                await WriteHttpResponseAsync(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("GET requests must not include a non-zero Content-Length."),
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
             if (!TryParseRequestTarget(request.RawTarget, out var path, out var query, out var targetError))
             {
                 await WriteHttpResponseAsync(
@@ -404,6 +429,20 @@ public sealed class LocalWebBridge : IDisposable
                     return;
                 }
 
+                if (!request.Headers.TryGetValue("sec-websocket-version", out var wsVersion) ||
+                    !string.Equals(wsVersion.Trim(), "13", StringComparison.Ordinal))
+                {
+                    await WriteHttpResponseAsync(
+                        stream,
+                        426,
+                        "Upgrade Required",
+                        "text/plain; charset=utf-8",
+                        Encoding.UTF8.GetBytes("Unsupported WebSocket version; version 13 is required."),
+                        ct,
+                        extraHeaders: "Sec-WebSocket-Version: 13\r\n").ConfigureAwait(false);
+                    return;
+                }
+
                 if (!TryReserveSlot(ref _activeWsClientCount, MaxWebSocketClients))
                 {
                     await WriteHttpResponseAsync(
@@ -420,7 +459,7 @@ public sealed class LocalWebBridge : IDisposable
                 holdsHttpSlot = false;
                 Interlocked.Decrement(ref _activeHttpConnections);
                 handedOffToWebSocket = true;
-                await UpgradeAndPumpWebSocketAsync(tcp, stream, request.Headers, ct).ConfigureAwait(false);
+                await UpgradeAndPumpWebSocketAsync(tcp, stream, request.Headers, request.TrailingBytes, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -541,6 +580,7 @@ public sealed class LocalWebBridge : IDisposable
         TcpClient tcp,
         NetworkStream stream,
         Dictionary<string, string> headers,
+        byte[]? trailingBytes,
         CancellationToken ct)
     {
         WebSocketClient? client = null;
@@ -569,7 +609,10 @@ public sealed class LocalWebBridge : IDisposable
             await stream.WriteAsync(Encoding.ASCII.GetBytes(handshake), ct).ConfigureAwait(false);
             await stream.FlushAsync(ct).ConfigureAwait(false);
 
-            var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
+            Stream wsStream = trailingBytes is { Length: > 0 }
+                ? new PrefixedStream(stream, trailingBytes)
+                : stream;
+            var ws = WebSocket.CreateFromStream(wsStream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
             client = new WebSocketClient(tcp, ws, ct);
             _clients[clientId] = client;
 
@@ -1912,7 +1955,7 @@ public sealed class LocalWebBridge : IDisposable
         BadRequest
     }
 
-    private sealed record HttpHead(string Method, string RawTarget, Dictionary<string, string> Headers);
+    private sealed record HttpHead(string Method, string RawTarget, Dictionary<string, string> Headers, byte[]? TrailingBytes = null);
 
     private readonly record struct HttpHeadReadResult(HttpHeadStatus Status, HttpHead? Head = null, string? Error = null);
 
@@ -1948,14 +1991,24 @@ public sealed class LocalWebBridge : IDisposable
         if (headerEnd < 0)
             return new HttpHeadReadResult(HttpHeadStatus.HeaderTooLarge);
 
-        // Reject NUL bytes in HTTP headers
-        if (buf.AsSpan(0, headerEnd).IndexOf((byte)0) >= 0)
-            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid control character in HTTP header.");
+        // Reject NUL, DEL, and disallowed control characters in HTTP headers (allow HTAB, CR, LF here).
+        var headSpan = buf.AsSpan(0, headerEnd);
+        for (var idx = 0; idx < headSpan.Length; idx++)
+        {
+            var b = headSpan[idx];
+            if (b == 0x00 || b == 0x7F || (b < 0x20 && b != 0x09 && b != 0x0D && b != 0x0A))
+                return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid control character in HTTP header.");
+        }
 
         var headerText = Encoding.ASCII.GetString(buf, 0, headerEnd);
         var lines = headerText.Split("\r\n", StringSplitOptions.None);
         if (lines.Length == 0 || string.IsNullOrWhiteSpace(lines[0]))
             return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Empty HTTP request line.");
+
+        if (lines[0].IndexOfAny('\r', '\n') >= 0)
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid bare CR/LF in HTTP header.");
+        if (lines[0].Contains('\t', StringComparison.Ordinal))
+            return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid HTAB in HTTP request line.");
 
         var parts = lines[0].Split(' ');
         if (parts.Length != 3 ||
@@ -1973,6 +2026,8 @@ public sealed class LocalWebBridge : IDisposable
         for (var i = 1; i < lines.Length; i++)
         {
             var line = lines[i];
+            if (line.IndexOfAny('\r', '\n') >= 0)
+                return new HttpHeadReadResult(HttpHeadStatus.BadRequest, Error: "Invalid bare CR/LF in HTTP header.");
             if (line.Length == 0)
                 continue;
 
@@ -1999,7 +2054,12 @@ public sealed class LocalWebBridge : IDisposable
             }
         }
 
-        return new HttpHeadReadResult(HttpHeadStatus.Ok, new HttpHead(parts[0], parts[1], headers));
+        byte[]? trailing = null;
+        var bodyOffset = headerEnd + 4;
+        if (total > bodyOffset)
+            trailing = buf.AsSpan(bodyOffset, total - bodyOffset).ToArray();
+
+        return new HttpHeadReadResult(HttpHeadStatus.Ok, new HttpHead(parts[0], parts[1], headers, trailing));
     }
 
     private static bool TryParseRequestTarget(
@@ -2398,5 +2458,59 @@ public sealed class LocalWebBridge : IDisposable
         Stop();
         if (_ownsEmergencyStop)
             _emergencyStop.Dispose();
+    }
+
+    private sealed class PrefixedStream(Stream inner, byte[] prefix) : Stream
+    {
+        private int _prefixOffset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var copied = CopyPrefix(buffer.AsSpan(offset, count));
+            return copied > 0 ? copied : inner.Read(buffer, offset, count);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var copied = CopyPrefix(buffer.AsSpan(offset, count));
+            return copied > 0 ? Task.FromResult(copied) : inner.ReadAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var copied = CopyPrefix(buffer.Span);
+            return copied > 0 ? ValueTask.FromResult(copied) : inner.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => inner.WriteAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => inner.WriteAsync(buffer, cancellationToken);
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        private int CopyPrefix(Span<byte> dest)
+        {
+            var remaining = prefix.Length - _prefixOffset;
+            if (remaining <= 0 || dest.Length == 0)
+                return 0;
+            var toCopy = Math.Min(remaining, dest.Length);
+            prefix.AsSpan(_prefixOffset, toCopy).CopyTo(dest);
+            _prefixOffset += toCopy;
+            return toCopy;
+        }
     }
 }
