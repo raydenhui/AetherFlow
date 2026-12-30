@@ -68,6 +68,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private NavSection _selectedSection = NavSection.Runner;
     private string _logLevelFilter = "ALL";
+    private string _logSearchFilter = string.Empty;
     private readonly List<RunLogEntry> _filteredLogEntries = [];
     private readonly List<RunSummary> _filteredHistoryRuns = [];
     private string _gameStateFilter = string.Empty;

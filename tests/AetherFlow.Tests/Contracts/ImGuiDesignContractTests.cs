@@ -636,4 +636,33 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("dismissible: true", hudSrc, StringComparison.Ordinal);
         Assert.Contains("T(\"hud.dismiss\")", hudSrc, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowPanels_ExposesLogLevelSettingSessionLogCopyAndLogDiagnostics()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        // Settings Diagnostics card: LogLevel combo + Copy Session Log Path button.
+        var settingsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawSettingsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(settingsMatch.Success);
+        var settingsBody = settingsMatch.Groups["body"].Value;
+        Assert.Contains("settingsDiagnosticsCard", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("T(\"hud.diagnosticsCard\")", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("###setLogLevel", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("new PluginSettingsUpdate { LogLevel = opt }", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("snap.SessionLogPath", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("###setCopySessionLog", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SetClipboardText(snap.SessionLogPath)", settingsBody, StringComparison.Ordinal);
+
+        // Logs Diagnostics: ALL/DEBUG/INFO/WARN/ERROR filter options, text search, and Copy Logs.
+        Assert.Contains("[\"ALL\", \"DEBUG\", \"INFO\", \"WARN\", \"ERROR\"]", panelsSrc, StringComparison.Ordinal);
+        var logsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawLogsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(logsMatch.Success);
+        var logsBody = logsMatch.Groups["body"].Value;
+        Assert.Contains("LogLevelFilterOptions", logsBody, StringComparison.Ordinal);
+        Assert.Contains("###logSearch", logsBody, StringComparison.Ordinal);
+        Assert.Contains("###copyLogsBtn", logsBody, StringComparison.Ordinal);
+        Assert.Contains("FormatLogsForClipboard(", logsBody, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SetClipboardText(", logsBody, StringComparison.Ordinal);
+    }
 }

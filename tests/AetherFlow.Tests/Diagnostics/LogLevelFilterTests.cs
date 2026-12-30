@@ -89,4 +89,27 @@ public sealed class LogLevelFilterTests
         Assert.True(LogLevelFilter.ShouldEmit("ERROR", LogSeverity.Warn));
         Assert.True(LogLevelFilter.ShouldEmit("INFO", LogSeverity.Warn, alwaysEmit: true));
     }
+
+    [Fact]
+    public void MatchesFilter_MatchesLevelAndCaseInsensitiveQueryAcrossMessageNodeIdAndLevel()
+    {
+        Assert.True(LogLevelFilter.MatchesFilter("DEBUG", "n_talk", "Node transition -> exec.out", "ALL", ""));
+        Assert.True(LogLevelFilter.MatchesFilter("DEBUG", "n_talk", "Node transition -> exec.out", "DEBUG", "transition"));
+        Assert.True(LogLevelFilter.MatchesFilter("DEBUG", "n_talk", "Node transition -> exec.out", "ALL", "N_TALK"));
+        Assert.True(LogLevelFilter.MatchesFilter("WARN", null, "Safety pause", "ALL", "warn"));
+        Assert.False(LogLevelFilter.MatchesFilter("DEBUG", "n_talk", "Node transition", "INFO", ""));
+        Assert.False(LogLevelFilter.MatchesFilter("INFO", "n_talk", "Completed", "INFO", "missing-term"));
+    }
+
+    [Fact]
+    public void FormatLineForClipboard_MatchesWebStudioFormatWithAndWithoutNodeId()
+    {
+        var ts = new DateTimeOffset(2026, 4, 22, 9, 5, 3, TimeSpan.Zero);
+        Assert.Equal(
+            "[09:05:03] [DEBUG] [n_step] Advanced dialog",
+            LogLevelFilter.FormatLineForClipboard(ts, "debug", "n_step", "Advanced dialog"));
+        Assert.Equal(
+            "[09:05:03] [WARN] Emergency stop",
+            LogLevelFilter.FormatLineForClipboard(ts, "warn", null, "Emergency stop"));
+    }
 }

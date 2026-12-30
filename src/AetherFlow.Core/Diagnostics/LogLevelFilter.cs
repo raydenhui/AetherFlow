@@ -70,4 +70,49 @@ public static class LogLevelFilter
 
     public static bool ShouldEmit(string? entryLevel, LogSeverity minimumSeverity, bool alwaysEmit = false)
         => alwaysEmit || ShouldEmit(ParseEntrySeverity(entryLevel), minimumSeverity, alwaysEmit: false);
+
+    /// <summary>
+    /// Case-insensitive filter for console log viewers matching level filter ("ALL" or exact level)
+    /// and optional substring search across message, node ID, or level.
+    /// </summary>
+    public static bool MatchesFilter(
+        string? entryLevel,
+        string? nodeId,
+        string? message,
+        string? levelFilter,
+        string? searchQuery)
+    {
+        var level = string.IsNullOrWhiteSpace(entryLevel) ? DefaultMinimumLevel : entryLevel.Trim();
+        if (!string.IsNullOrWhiteSpace(levelFilter) &&
+            !string.Equals(levelFilter.Trim(), "ALL", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(level, levelFilter.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var query = (searchQuery ?? string.Empty).Trim();
+        if (query.Length == 0)
+            return true;
+
+        return (message?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+               (nodeId?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+               level.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Formats a single log entry for clipboard export, matching Web Studio's console copy format:
+    /// <c>[HH:mm:ss] [LEVEL] [nodeId] message</c> (omitting <c>[nodeId]</c> when blank).
+    /// </summary>
+    public static string FormatLineForClipboard(
+        DateTimeOffset localTimestamp,
+        string? level,
+        string? nodeId,
+        string? message)
+    {
+        var upperLevel = string.IsNullOrWhiteSpace(level) ? DefaultMinimumLevel : level.Trim().ToUpperInvariant();
+        var time = localTimestamp.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return string.IsNullOrWhiteSpace(nodeId)
+            ? $"[{time}] [{upperLevel}] {message ?? string.Empty}"
+            : $"[{time}] [{upperLevel}] [{nodeId.Trim()}] {message ?? string.Empty}";
+    }
 }

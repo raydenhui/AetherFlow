@@ -1,4 +1,5 @@
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
@@ -7,7 +8,17 @@ namespace AetherFlow.Plugin.UI;
 
 public sealed partial class RunnerHudWindow
 {
+    private static readonly string[] LogLevelFilterOptions = ["ALL", "DEBUG", "INFO", "WARN", "ERROR"];
+    private static readonly string[] LogLevelSettingOptions = ["DEBUG", "INFO", "WARN"];
+
     private int? _selectedTelemetryFrameDepth;
+
+    private static string FormatLogLevelOption(string level) => level.ToUpperInvariant() switch
+    {
+        "DEBUG" => "DEBUG — Verbose transitions",
+        "WARN" => "WARN — Warnings & errors only",
+        _ => "INFO — Default"
+    };
 
     private void DrawRunnerSection()
     {
@@ -1250,9 +1261,10 @@ public sealed partial class RunnerHudWindow
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("Filter:");
             ImGui.SameLine();
-            foreach (var lvl in new[] { "ALL", "INFO", "WARN", "ERROR" })
+            for (var i = 0; i < LogLevelFilterOptions.Length; i++)
             {
-                var active = _logLevelFilter == lvl;
+                var lvl = LogLevelFilterOptions[i];
+                var active = string.Equals(_logLevelFilter, lvl, StringComparison.OrdinalIgnoreCase);
                 if (active ? UiTheme.DrawAccentButton($"{lvl}##logf_{lvl}") : ImGui.Button($"{lvl}##logf_{lvl}"))
                     _logLevelFilter = lvl;
                 ImGui.SameLine();
@@ -1265,14 +1277,39 @@ public sealed partial class RunnerHudWindow
                 SetFeedback("Cleared engine console logs.", isError: false);
             }
 
+            // Row 2: Case-insensitive log search + Clear search + Copy Logs
+            var copyLabel = T("hud.copyLogs");
+            var copyBtnWidth = MathF.Max(UiTheme.Scale(96f), ImGui.CalcTextSize(copyLabel).X + ImGui.GetStyle().FramePadding.X * 2f + UiTheme.Scale(8f));
+            var clearSearchWidth = string.IsNullOrEmpty(_logSearchFilter) ? 0f : UiTheme.Scale(56f);
+            var spacing = clearSearchWidth > 0f ? UiTheme.Scale(16f) : UiTheme.Scale(8f);
+            ImGui.SetNextItemWidth(Math.Max(UiTheme.Scale(180f), ImGui.GetContentRegionAvail().X - copyBtnWidth - clearSearchWidth - spacing));
+            ImGui.InputTextWithHint("###logSearch", T("console.filterPlaceholder"), ref _logSearchFilter, 128);
+            if (!string.IsNullOrEmpty(_logSearchFilter))
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Clear###logSearchClear", new Vector2(clearSearchWidth, 0f)))
+                    _logSearchFilter = string.Empty;
+            }
+
             _filteredLogEntries.Clear();
+            var query = _logSearchFilter.Trim();
             for (var i = logs.Count - 1; i >= 0; i--)
             {
                 var entry = logs[i];
-                if (_logLevelFilter != "ALL" && !string.Equals(entry.Level, _logLevelFilter, StringComparison.OrdinalIgnoreCase))
+                if (!MatchesLogFilter(entry, _logLevelFilter, query))
                     continue;
                 _filteredLogEntries.Add(entry);
             }
+
+            ImGui.SameLine();
+            ImGui.BeginDisabled(_filteredLogEntries.Count == 0);
+            if (ImGui.Button($"{copyLabel}###copyLogsBtn", new Vector2(copyBtnWidth, 0f)))
+            {
+                var text = FormatLogsForClipboard(_filteredLogEntries);
+                ImGui.SetClipboardText(text);
+                SetFeedback($"Copied {_filteredLogEntries.Count} log line(s) to clipboard.", isError: false);
+            }
+            ImGui.EndDisabled();
 
             ImGui.Spacing();
             if (logs.Count == 0)
@@ -1319,6 +1356,26 @@ public sealed partial class RunnerHudWindow
                 ImGui.EndTable();
             }
         }, FontAwesomeIcon.FileAlt);
+    }
+
+    private static bool MatchesLogFilter(RunLogEntry entry, string levelFilter, string trimmedQuery)
+        => LogLevelFilter.MatchesFilter(entry.Level, entry.NodeId, entry.Message, levelFilter, trimmedQuery);
+
+    private static string FormatLogsForClipboard(IReadOnlyList<RunLogEntry> entries)
+    {
+        if (entries.Count == 0)
+            return string.Empty;
+
+        var sb = new StringBuilder(entries.Count * 64);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (i > 0)
+                sb.AppendLine();
+            var e = entries[i];
+            sb.Append(LogLevelFilter.FormatLineForClipboard(e.TimestampUtc.ToLocalTime(), e.Level, e.NodeId, e.Message));
+        }
+
+        return sb.ToString();
     }
 
     private static string CollapseNewlines(string? text)
@@ -1649,6 +1706,41 @@ public sealed partial class RunnerHudWindow
             if (!ctrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 UiTheme.DrawWrappedTooltip("Hold Ctrl to clear stored execution history.");
         }, FontAwesomeIcon.History);
+
+        ImGui.Spacing();
+
+        UiTheme.DrawCard(IconFont, "settingsDiagnosticsCard", T("hud.diagnosticsCard"), () =>
+        {
+            var currentLevel = snap.LogLevel;
+            ImGui.SetNextItemWidth(UiTheme.Scale(240f));
+            if (ImGui.BeginCombo($"{T("hud.logLevel")}###setLogLevel", FormatLogLevelOption(currentLevel)))
+            {
+                for (var i = 0; i < LogLevelSettingOptions.Length; i++)
+                {
+                    var opt = LogLevelSettingOptions[i];
+                    var isSelected = string.Equals(currentLevel, opt, StringComparison.OrdinalIgnoreCase);
+                    if (ImGui.Selectable($"{FormatLogLevelOption(opt)}###setLogLevel_{opt}", isSelected))
+                        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LogLevel = opt });
+                }
+                ImGui.EndCombo();
+            }
+            UiTheme.DrawHelpMarker("Controls minimum verbosity for Engine Console Logs and Dalamud/session logs. WARN and ERROR entries (including safety pauses/stops) are always recorded.");
+
+            ImGui.Spacing();
+            if (!string.IsNullOrWhiteSpace(snap.SessionLogPath))
+            {
+                ImGui.TextDisabled($"{T("hud.sessionLogPath")}: {snap.SessionLogPath}");
+                if (ImGui.Button($"{T("hud.copySessionLogPath")}###setCopySessionLog"))
+                {
+                    ImGui.SetClipboardText(snap.SessionLogPath);
+                    SetFeedback("Copied session log path to clipboard.", isError: false);
+                }
+            }
+            else
+            {
+                ImGui.TextDisabled($"{T("hud.sessionLogPath")}: (Enabled in Dev Plugin builds)");
+            }
+        }, FontAwesomeIcon.FileAlt);
 
         if (_extensionHost is not null)
         {
