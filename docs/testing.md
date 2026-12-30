@@ -29,13 +29,13 @@ pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins
 
 ### .NET Suite (`tests/AetherFlow.Tests/`)
 
-All C# test files share the flat namespace `AetherFlow.Tests` so `--filter` stays short while files are grouped by domain (77 test files plus 4 `TestHelpers` across 13 folders):
+All C# test files share the flat namespace `AetherFlow.Tests` so `--filter` stays short while files are grouped by domain (86 test files plus 4 `TestHelpers` and 2 E2E harnesses across 14 folders):
 
 - `TestHelpers/` — `ManualTimeProvider` (deterministic `TimeProvider` with `Advance()` and timer control), `FakeGameGateway`, `GraphBuilders`, and `RepoPaths`.
 - `Model/` — Validator, graph/value property tests, edge serialization, graph editor, flow sorter, sub-workflow extraction, annotations, inline validation, and watched item extraction (11 suites).
 - `Expressions/` — Pratt parser, property tests, edge-case depth/length guards, namespaced symbols, and structured JSON/array data helpers (5 suites).
-- `Runtime/` — `WorkflowRunner`, live `LogLevel` filtering & safety log non-suppression (`WorkflowRunnerLogLevelTests`), sub-workflows and nested debugging, Levequest micro-loop integration, `MainThreadMicroDispatcher`, completion conditions, debug/dry-run modes, pause/resume concurrency, background periodic worker, slash commands, stuck watchdog, single-node tests, and `WorkflowTriggerEngine` (14 suites).
-- `Nodes/` — Built-in node catalog, handlers, extended built-in handlers, loop execution, menu option matching, structured data nodes, sub-workflow contracts, `TurnInSlotSelector`, and `GuildLeveEntryResolver` (8 suites).
+- `Runtime/` — `WorkflowRunner`, live `LogLevel` filtering & safety log non-suppression (`WorkflowRunnerLogLevelTests`), sub-workflows and nested debugging, Levequest micro-loop integration, `MainThreadMicroDispatcher`, completion conditions, debug/dry-run modes, pause/resume concurrency, background periodic worker, slash commands, stuck watchdog, single-node tests, and `WorkflowTriggerEngine` (15 suites).
+- `Nodes/` — Built-in node catalog, handlers, extended built-in handlers, loop execution, menu option matching, structured data nodes, sub-workflow contracts, `TurnInSlotSelector`, and `GuildLeveEntryResolver` (9 suites).
 - `Extensions/` — `ExternalStateStore`, Tier 1 declarative pack manifest/handler/manager/poller, and Tier 3 standalone IPC addon engine (4 suites).
 - `Localization/` — `LocalizationTests` (4-locale key parity, fallback rules, and third-party node label fallback).
 - `Safety/` — `SafetyPolicyTests` (edge-latched hotkey, logout, unconsciousness, cutscene, duty pop, Tell, GM chat, and zone change rules) and `EmergencyStopCoordinatorTests`.
@@ -44,14 +44,16 @@ All C# test files share the flat namespace `AetherFlow.Tests` so `--filter` stay
 - `Web/` — `LocalWebBridge`, loopback security, HTTP/query fuzzing, full protocol, settings bridge, history, expression eval, live pickers, watched inventory, templates/sharing, triggers, and extensions RPCs (including end-to-end assertions for all 11 server push events) over real `127.0.0.1` ephemeral ports (12 suites).
 - `Contracts/` — `CorePurityContractTests`, `MainThreadIsolationContractTests`, `ConfigurationParityContractTests`, `NodeRegistryContractTests`, `DocsSyncContractTests`, `WebAssetsContractTests`, `WebUiContractTests`, and `ImGuiDesignContractTests` (8 suites).
 - `Stress/` — `WorkflowRunnerStressTests` and `LocalWebBridgeStressTests` (rapid state bursts and concurrent WebSocket disconnects).
+- `E2E/` — Full-stack opaque-box Stages 0–4 verification suites (`RuntimeLoopsAndDebuggerE2ETests`, `ExpressionsAndValidationE2ETests`, `SafetyAndTriggersE2ETests`, `StorageTemplatesAndBundlesE2ETests`, `WebBridgeProtocolAndSecurityE2ETests`, `ExtensionsAndCodeSandboxE2ETests`, `PurePluginHelpersAndContractsE2ETests`) plus shared harnesses `E2ETestHarness.cs` and `E2EWebSocketClient.cs` (7 suites, 2 harnesses).
 
 ### Web Editor JS Suite (`tests/web/`)
 
-27 zero-DOM `node --test` suites covering `src/AetherFlow.Plugin/Resources/Web/graph-store.js`, `node-catalog.js`, `ws-client.js`, and `studio-helpers.js`:
+31 zero-DOM `node --test` suites (plus shared helper `e2e-helpers.mjs`) covering `src/AetherFlow.Plugin/Resources/Web/graph-store.js`, `node-catalog.js`, `ws-client.js`, and `studio-helpers.js`:
 
 - Core store, protocol & helpers (`graph-store.test.mjs`, `graph-store.property.test.mjs`, `studio-edge-cases.test.mjs`, `ws-client.test.mjs`, `studio-helpers.test.mjs`) — Node/variable CRUD, `core.start` guards, bounded undo/redo, copy/paste/duplicate, Ghost Nodes, Mulberry32 command sequences, WebSocket RPC/reconnect client logic, escaping/pin/log helpers, and edge cases.
 - Layout, wiring & wayfinding (`wire-and-layout.test.mjs`, `multi-selection.test.mjs`, `port-context-menu.test.mjs`, `canvas-wayfinding.test.mjs`, `shortcuts-and-guardrails.test.mjs`) — Per-wire styles, cycle back-edges, zero-overlap Tidy layout, marquee selection, port menus, annotations, minimap, command palette, and keyboard shortcuts.
 - Runtime, authoring & ecosystem (`node-catalog.test.mjs`, `expression-autocomplete.test.mjs`, `completion-conditions.test.mjs`, `debug-modes.test.mjs`, `execution-history.test.mjs`, `validation-and-loop-progress.test.mjs`, `subworkflow-contracts.test.mjs`, `subworkflow-debugging.test.mjs`, `subworkflow-extraction.test.mjs`, `templates-and-sharing.test.mjs`, `live-pickers.test.mjs`, `watched-inventory.test.mjs`, `workflow-triggers.test.mjs`, `extensions-packs.test.mjs`, `safety-settings.test.mjs`, `json-structured-data.test.mjs`, `i18n.test.mjs`).
+- Opaque-box E2E journeys (`e2e-studio-authoring.test.mjs`, `e2e-ws-client-and-helpers.test.mjs`, `e2e-ecosystem-and-sharing.test.mjs`, using `e2e-helpers.mjs`) — Multi-step authoring/undo/layout journeys, `ws-client.js` and `studio-helpers.js` edge coverage, and extension/sharing/i18n parity flows.
 
 ## Testing Strategy and Rules
 
@@ -73,8 +75,8 @@ Pick the right tool for each subsystem:
    - Installs Dalamud API 15 libraries via `scripts/Get-DalamudLib.ps1` (3-attempt retry + atomic extraction) and runs `dotnet restore src/AetherFlow.Plugin/AetherFlow.Plugin.csproj --locked-mode`.
    - Compiles `AetherFlow.sln` in `Release` with `-warnaserror` and verifies idempotent `scripts/Deploy-DevPlugin.ps1` junction creation.
    - Runs `dotnet test` with `--blame-hang-timeout 30s` and `--logger trx` into `TestResults/`.
-   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`1144`). Raise this floor whenever new test suites land.
-   - **JavaScript syntax, test floor (`MINIMUM_WEB_TESTS`), and coverage gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and single-pass `node --test --experimental-test-coverage --test-coverage-exclude="tests/**" --test-reporter=tap` across `tests/web/*.test.mjs` under Node 22, verifying zero failed/cancelled/skipped/todo tests, passed tests at or above the configured web floor (`206`), and writing a per-file coverage table to `$GITHUB_STEP_SUMMARY`.
+   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`1231`). Raise this floor whenever new test suites land.
+   - **JavaScript syntax, test floor (`MINIMUM_WEB_TESTS`), and coverage gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and single-pass `node --test --experimental-test-coverage --test-coverage-exclude="tests/**" --test-reporter=tap` across `tests/web/*.test.mjs` under Node 22, verifying zero failed/cancelled/skipped/todo tests, passed tests at or above the configured web floor (`220`), and writing a per-file coverage table to `$GITHUB_STEP_SUMMARY`.
 2. **Linux offline & script check (`ubuntu-latest`):**
    - Runs `pwsh -File scripts/Test.ps1` (offline `.NET` tests + JS syntax/tests) and `pwsh -File scripts/Deploy-DevPlugin.ps1 -NoBuild -WhatIf` against a temporary dev-plugin directory.
 
