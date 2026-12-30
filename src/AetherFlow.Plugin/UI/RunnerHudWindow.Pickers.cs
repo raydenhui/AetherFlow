@@ -139,12 +139,12 @@ public sealed partial class RunnerHudWindow
                 RefreshCapturedInventoryAsync();
         }
 
-        ImGui.SetNextItemWidth(340f);
+        ImGui.SetNextItemWidth(UiTheme.Scale(340f));
         ImGui.InputTextWithHint("###ipSearch", "Filter by item name or ID...", ref _pickerSearchQuery, 96);
         ImGui.Separator();
 
         var q = _pickerSearchQuery.Trim();
-        if (ImGui.BeginChild("###ipList", new Vector2(400f, 280f), false))
+        if (ImGui.BeginChild("###ipList", UiTheme.Scale(400f, 280f), false))
         {
             if (_itemPickerTab == 0)
             {
@@ -250,12 +250,12 @@ public sealed partial class RunnerHudWindow
             RefreshCapturedMenuAsync();
 
         ImGui.Checkbox($"{T("picker.alsoSetFallback")}###mpSetIdx", ref _menuPickerAlsoSetFallback);
-        ImGui.SetNextItemWidth(340f);
+        ImGui.SetNextItemWidth(UiTheme.Scale(340f));
         ImGui.InputTextWithHint("###mpSearch", T("picker.searchPlaceholder"), ref _pickerSearchQuery, 96);
         ImGui.Separator();
 
         var q = _pickerSearchQuery.Trim();
-        if (ImGui.BeginChild("###mpList", new Vector2(400f, 240f), false))
+        if (ImGui.BeginChild("###mpList", UiTheme.Scale(400f, 240f), false))
         {
             if (_menuPickerLoading)
             {
@@ -312,12 +312,12 @@ public sealed partial class RunnerHudWindow
             RefreshCapturedLevesAsync();
 
         ImGui.Checkbox($"{T("picker.alsoSetTitle")}###lpSetTitle", ref _levePickerAlsoSetTitle);
-        ImGui.SetNextItemWidth(340f);
+        ImGui.SetNextItemWidth(UiTheme.Scale(340f));
         ImGui.InputTextWithHint("###lpSearch", T("picker.searchPlaceholder"), ref _pickerSearchQuery, 96);
         ImGui.Separator();
 
         var q = _pickerSearchQuery.Trim();
-        if (ImGui.BeginChild("###lpList", new Vector2(420f, 260f), false))
+        if (ImGui.BeginChild("###lpList", UiTheme.Scale(420f, 260f), false))
         {
             if (_levePickerLoading)
             {

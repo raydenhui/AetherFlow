@@ -35,7 +35,7 @@ public sealed partial class RunnerHudWindow
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted(T("hud.workflow"));
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(Math.Max(220f, ImGui.GetContentRegionAvail().X - 188f));
+            ImGui.SetNextItemWidth(Math.Max(UiTheme.Scale(220f), ImGui.GetContentRegionAvail().X - UiTheme.Scale(188f)));
             if (ImGui.BeginCombo("##runnerWfCombo", preview))
             {
                 foreach (var wf in workflows)
@@ -53,10 +53,7 @@ public sealed partial class RunnerHudWindow
 
             ImGui.SameLine();
             if (ImGui.Button($"{T("hud.edit")}###runnerEdit") && selected is not null)
-            {
-                OpenWorkflowInEditor(selected);
-                _selectedSection = NavSection.Workflows;
-            }
+                RequestOpenWorkflowInEditor(selected, switchToWorkflowsSection: true);
 
             ImGui.SameLine();
             if (ImGui.Button($"{T("common.refresh")}###runnerRefresh"))
@@ -183,9 +180,9 @@ public sealed partial class RunnerHudWindow
                     if (ImGui.BeginTable("###runnerVarsTable", 3,
                             ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp))
                     {
-                        ImGui.TableSetupColumn("Parameter", ImGuiTableColumnFlags.WidthFixed, 190f);
+                        ImGui.TableSetupColumn("Parameter", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(190f));
                         ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.WidthStretch);
-                        ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 64f);
+                        ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(64f));
 
                         foreach (var (key, def) in exposed)
                         {
@@ -226,14 +223,14 @@ public sealed partial class RunnerHudWindow
             UiTheme.DrawStatusPill(StatusColor(snap.Status), $"Status: {snap.Status}");
             if (snap.IsDryRun)
             {
-                ImGui.SameLine(0f, 14f);
+                ImGui.SameLine(0f, UiTheme.Scale(14f));
                 UiTheme.DrawStatusPill(UiTheme.WarningColor, "DRY RUN");
             }
-            ImGui.SameLine(0f, 18f);
+            ImGui.SameLine(0f, UiTheme.Scale(18f));
             ImGui.TextUnformatted($"Steps: {snap.StepsExecuted}");
             if (!string.IsNullOrEmpty(snap.ActiveNodeId))
             {
-                ImGui.SameLine(0f, 18f);
+                ImGui.SameLine(0f, UiTheme.Scale(18f));
                 ImGui.TextColored(UiTheme.InfoAccentColor, $"Active Node: {snap.ActiveNodeId}");
             }
 
@@ -252,10 +249,10 @@ public sealed partial class RunnerHudWindow
                     var frame = callStack[i];
                     if (i > 0)
                     {
-                        ImGui.SameLine(0f, 4f);
+                        ImGui.SameLine(0f, UiTheme.Scale(4f));
                         ImGui.TextDisabled("›");
                     }
-                    ImGui.SameLine(0f, 4f);
+                    ImGui.SameLine(0f, UiTheme.Scale(4f));
                     var frameLabel = string.IsNullOrWhiteSpace(frame.WorkflowName) ? frame.WorkflowId : frame.WorkflowName;
                     var isInspected = inspectedFrame is not null && frame.Depth == inspectedFrame.Depth;
                     var isTop = i == callStack.Count - 1;
@@ -288,7 +285,7 @@ public sealed partial class RunnerHudWindow
                 {
                     var pct = Math.Clamp((float)loopCurrent / loopTotal, 0f, 1f);
                     ImGui.TextColored(UiTheme.BranchPurpleColor, $"Loop: {loopLabel} — Iter {loopCurrent} / {loopTotal}");
-                    ImGui.ProgressBar(pct, new Vector2(-1f, 6f), string.Empty);
+                    ImGui.ProgressBar(pct, new Vector2(-1f, UiTheme.Scale(6f)), string.Empty);
                 }
                 else
                 {
@@ -424,9 +421,9 @@ public sealed partial class RunnerHudWindow
             return;
         }
 
-        ImGui.TableSetupColumn("Variable", ImGuiTableColumnFlags.WidthFixed, 170f);
+        ImGui.TableSetupColumn("Variable", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(170f));
         ImGui.TableSetupColumn("Live Value", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthFixed, 76f);
+        ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(76f));
         ImGui.TableHeadersRow();
 
         foreach (var (key, val) in liveVars)
@@ -462,17 +459,17 @@ public sealed partial class RunnerHudWindow
             UiTheme.DrawStatusPill(
                 gs.IsLoggedIn ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
                 gs.IsLoggedIn ? "Character Logged In" : "Offline / Title Screen");
-            ImGui.SameLine(0f, 16f);
+            ImGui.SameLine(0f, UiTheme.Scale(16f));
             ImGui.TextDisabled("Click any expression chip to copy canonical syntax (legacy aliases in tooltips).");
             ImGui.Spacing();
 
-            var clearBtnWidth = string.IsNullOrEmpty(_gameStateFilter) ? 0f : 64f;
-            ImGui.SetNextItemWidth(Math.Max(180f, ImGui.GetContentRegionAvail().X - clearBtnWidth - (clearBtnWidth > 0f ? 8f : 0f)));
+            var clearBtnWidth = string.IsNullOrEmpty(_gameStateFilter) ? 0f : UiTheme.Scale(64f);
+            ImGui.SetNextItemWidth(Math.Max(UiTheme.Scale(180f), ImGui.GetContentRegionAvail().X - clearBtnWidth - (clearBtnWidth > 0f ? UiTheme.Scale(8f) : 0f)));
             ImGui.InputTextWithHint("##gsFilter", "Filter metrics, namespaces, or legacy aliases...", ref _gameStateFilter, 128);
             if (!string.IsNullOrEmpty(_gameStateFilter))
             {
                 ImGui.SameLine();
-                if (ImGui.Button("Clear###gsFilterClear", new Vector2(58f, 0f)))
+                if (ImGui.Button("Clear###gsFilterClear", new Vector2(UiTheme.Scale(58f), 0f)))
                     _gameStateFilter = string.Empty;
             }
 
@@ -815,9 +812,9 @@ public sealed partial class RunnerHudWindow
         if (!ImGui.BeginTable(id, 3, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
             return false;
 
-        ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, 170f);
+        ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(170f));
         ImGui.TableSetupColumn("Live Value", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Expression", ImGuiTableColumnFlags.WidthFixed, 230f);
+        ImGui.TableSetupColumn("Expression", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(230f));
         return true;
     }
 
@@ -874,7 +871,7 @@ public sealed partial class RunnerHudWindow
 
         UiTheme.DrawCard(IconFont, "historyCard", $"Execution History ({runs.Count} / {maxRecords} stored)", () =>
         {
-            ImGui.SetNextItemWidth(220f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(220f));
             ImGui.InputTextWithHint("###histSearch", "Filter by workflow, run ID, error...", ref _historySearchFilter, 128);
             ImGui.SameLine();
 
@@ -937,20 +934,20 @@ public sealed partial class RunnerHudWindow
                 _filteredHistoryRuns.Add(r);
             }
 
-            var availHeight = Math.Max(220f, ImGui.GetContentRegionAvail().Y - 8f);
-            var tableHeight = _selectedHistoryRunId is not null ? Math.Max(140f, availHeight * 0.45f) : availHeight;
+            var availHeight = Math.Max(UiTheme.Scale(220f), ImGui.GetContentRegionAvail().Y - UiTheme.Scale(8f));
+            var tableHeight = _selectedHistoryRunId is not null ? Math.Max(UiTheme.Scale(140f), availHeight * 0.45f) : availHeight;
 
             if (ImGui.BeginTable("###historyTable", 6,
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
                     new Vector2(0f, tableHeight)))
             {
                 ImGui.TableSetupScrollFreeze(0, 1);
-                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 92f);
-                ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 90f);
+                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(92f));
+                ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(90f));
                 ImGui.TableSetupColumn("Workflow", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Steps / Time", ImGuiTableColumnFlags.WidthFixed, 118f);
+                ImGui.TableSetupColumn("Steps / Time", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(118f));
                 ImGui.TableSetupColumn("Detail", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 95f);
+                ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(95f));
                 ImGui.TableHeadersRow();
 
                 var runCount = _filteredHistoryRuns.Count;
@@ -1103,12 +1100,12 @@ public sealed partial class RunnerHudWindow
                 }
                 else if (ImGui.BeginTable("###htTraceTable", 4,
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
-                    new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f))))
+                    new Vector2(0f, Math.Max(UiTheme.Scale(140f), ImGui.GetContentRegionAvail().Y - UiTheme.Scale(4f)))))
                 {
                     ImGui.TableSetupScrollFreeze(0, 1);
-                    ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, 44f);
+                    ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(44f));
                     ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthStretch);
-                    ImGui.TableSetupColumn("Status / Time", ImGuiTableColumnFlags.WidthFixed, 130f);
+                    ImGui.TableSetupColumn("Status / Time", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(130f));
                     ImGui.TableSetupColumn("Detail", ImGuiTableColumnFlags.WidthStretch);
                     ImGui.TableHeadersRow();
 
@@ -1189,12 +1186,12 @@ public sealed partial class RunnerHudWindow
                 }
                 else if (ImGui.BeginTable("###htLogsTable", 4,
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
-                    new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f))))
+                    new Vector2(0f, Math.Max(UiTheme.Scale(140f), ImGui.GetContentRegionAvail().Y - UiTheme.Scale(4f)))))
                 {
                     ImGui.TableSetupScrollFreeze(0, 1);
-                    ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 66f);
-                    ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, 58f);
-                    ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, 110f);
+                    ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(66f));
+                    ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(58f));
+                    ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(110f));
                     ImGui.TableSetupColumn("Message", ImGuiTableColumnFlags.WidthStretch);
                     ImGui.TableHeadersRow();
 
@@ -1227,7 +1224,7 @@ public sealed partial class RunnerHudWindow
 
             if (ImGui.BeginTabItem($"Variables ({detail.FinalVariables.Count})###htVars"))
             {
-                if (ImGui.BeginChild("###htVarsScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                if (ImGui.BeginChild("###htVarsScroll", new Vector2(0f, Math.Max(UiTheme.Scale(140f), ImGui.GetContentRegionAvail().Y - UiTheme.Scale(4f))), true))
                 {
                     if (detail.FinalVariables.Count == 0)
                         ImGui.TextDisabled("No workflow variables recorded.");
@@ -1288,12 +1285,12 @@ public sealed partial class RunnerHudWindow
             }
             else if (ImGui.BeginTable("###logsTable", 4,
                 ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
-                new Vector2(0f, Math.Max(260f, ImGui.GetContentRegionAvail().Y - 6f))))
+                new Vector2(0f, Math.Max(UiTheme.Scale(260f), ImGui.GetContentRegionAvail().Y - UiTheme.Scale(6f)))))
             {
                 ImGui.TableSetupScrollFreeze(0, 1);
-                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 66f);
-                ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, 58f);
-                ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, 110f);
+                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(66f));
+                ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(58f));
+                ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(110f));
                 ImGui.TableSetupColumn("Message", ImGuiTableColumnFlags.WidthStretch);
                 ImGui.TableHeadersRow();
 
@@ -1380,7 +1377,7 @@ public sealed partial class RunnerHudWindow
         UiTheme.DrawCard(IconFont, "settingsLangCard", T("hud.languageCard"), () =>
         {
             var currentLang = LocalizationCatalog.NormalizeSetting(snap.Language);
-            ImGui.SetNextItemWidth(260f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(260f));
             if (ImGui.BeginCombo($"{T("hud.language")}###setLang", LanguageOptionLabel(currentLang)))
             {
                 foreach (var langOpt in LocalizationCatalog.ValidLanguageSettings)
@@ -1443,7 +1440,7 @@ public sealed partial class RunnerHudWindow
 
             ImGui.Spacing();
             var watchdog = snap.StuckWatchdogThreshold;
-            ImGui.SetNextItemWidth(140f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(140f));
             if (ImGui.InputInt("Stuck Loop Watchdog (0 = off, 5–100)", ref watchdog, 1, 5))
             {
                 if (snap.StuckWatchdogThreshold >= PluginSettingsSnapshot.MinStuckWatchdogThreshold &&
@@ -1481,7 +1478,7 @@ public sealed partial class RunnerHudWindow
         UiTheme.DrawCard(IconFont, "settingsBridgeCard", T("hud.bridgeCard"), () =>
         {
             var port = snap.WebServerPort;
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
             if (ImGui.InputInt("Loopback Port (1024-65535)", ref port))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { WebServerPort = port });
 
@@ -1531,17 +1528,17 @@ public sealed partial class RunnerHudWindow
         UiTheme.DrawCard(IconFont, "settingsStudioCard", T("hud.studioCard"), () =>
         {
             var timeout = snap.DefaultNodeTimeoutMs;
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
             if (ImGui.InputInt("Default Node Timeout (ms)", ref timeout, 500, 2000))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { DefaultNodeTimeoutMs = timeout });
 
             var retries = snap.DefaultMaxRetries;
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
             if (ImGui.InputInt("Default Max Retries", ref retries, 1, 2))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { DefaultMaxRetries = retries });
 
             ImGui.Spacing();
-            ImGui.SetNextItemWidth(180f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo($"{T("settings.studioTheme")}###setTheme", snap.Theme))
             {
                 foreach (var t in new[] { "dark", "light" })
@@ -1552,7 +1549,7 @@ public sealed partial class RunnerHudWindow
                 ImGui.EndCombo();
             }
 
-            ImGui.SetNextItemWidth(180f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo($"{T("settings.defaultWireStyle")}###setEdgeStyle", snap.DefaultEdgeStyle))
             {
                 foreach (var st in new[] { "bezier", "step", "straight" })
@@ -1583,7 +1580,7 @@ public sealed partial class RunnerHudWindow
             if (ImGui.Checkbox("Show canvas minimap", ref showMinimap))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { ShowMinimap = showMinimap });
 
-            ImGui.SetNextItemWidth(180f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(180f));
             if (ImGui.BeginCombo("Canvas Wheel Mode", snap.CanvasWheelMode))
             {
                 foreach (var wm in new[] { "zoom", "auto", "pan" })
@@ -1611,7 +1608,7 @@ public sealed partial class RunnerHudWindow
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { PersistExecutionHistory = persist });
 
             var maxHistory = snap.MaxExecutionHistoryRecords;
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
             if (ImGui.InputInt("Max Stored Executions (10-1000)###setMaxHist", ref maxHistory, 10, 50))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxExecutionHistoryRecords = maxHistory });
 
@@ -1628,7 +1625,7 @@ public sealed partial class RunnerHudWindow
             }
 
             var maxLogs = snap.MaxLogsPerRunRecord;
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
             if (ImGui.InputInt("Max Logs Per Run (50-2000)###setMaxLogsRun", ref maxLogs, 50, 100))
                 _settingsBridge.UpdateSettings(new PluginSettingsUpdate { MaxLogsPerRunRecord = maxLogs });
 
@@ -1686,9 +1683,9 @@ public sealed partial class RunnerHudWindow
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
                 {
                     ImGui.TableSetupColumn(T("ext.colExtension"), ImGuiTableColumnFlags.WidthStretch);
-                    ImGui.TableSetupColumn(T("ext.colStatus"), ImGuiTableColumnFlags.WidthFixed, 110f);
-                    ImGui.TableSetupColumn(T("ext.colNodes"), ImGuiTableColumnFlags.WidthFixed, 60f);
-                    ImGui.TableSetupColumn(T("ext.colState"), ImGuiTableColumnFlags.WidthFixed, 60f);
+                    ImGui.TableSetupColumn(T("ext.colStatus"), ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(110f));
+                    ImGui.TableSetupColumn(T("ext.colNodes"), ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(60f));
+                    ImGui.TableSetupColumn(T("ext.colState"), ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(60f));
                     ImGui.TableHeadersRow();
 
                     foreach (var ext in extensions)
@@ -1803,9 +1800,9 @@ public sealed partial class RunnerHudWindow
     private void DrawWatchedInventoryPinBar(IReadOnlyList<WatchedItemSnapshot> watchedItems)
     {
         var pinnedSet = new HashSet<uint>(_settingsBridge.GetSettings().WatchedItemIds);
-        var clearWidth = string.IsNullOrEmpty(_inventoryPinQuery) ? 0f : 52f;
-        var pinBtnWidth = 76f;
-        var inputWidth = Math.Max(160f, ImGui.GetContentRegionAvail().X - pinBtnWidth - clearWidth - (clearWidth > 0f ? 16f : 8f));
+        var clearWidth = string.IsNullOrEmpty(_inventoryPinQuery) ? 0f : UiTheme.Scale(52f);
+        var pinBtnWidth = UiTheme.Scale(76f);
+        var inputWidth = Math.Max(UiTheme.Scale(160f), ImGui.GetContentRegionAvail().X - pinBtnWidth - clearWidth - (clearWidth > 0f ? UiTheme.Scale(16f) : UiTheme.Scale(8f)));
 
         ImGui.SetNextItemWidth(inputWidth);
         var submitted = ImGui.InputTextWithHint(
@@ -1871,7 +1868,7 @@ public sealed partial class RunnerHudWindow
 
         if (matches.Count > 0)
         {
-            var listHeight = Math.Min(156f, matches.Count * 24f + 12f);
+            var listHeight = Math.Min(UiTheme.Scale(156f), matches.Count * UiTheme.Scale(24f) + UiTheme.Scale(12f));
             if (ImGui.BeginChild("###gsInvSearchResults", new Vector2(0f, listHeight), true))
             {
                 foreach (var entry in matches)
@@ -1884,7 +1881,7 @@ public sealed partial class RunnerHudWindow
                         ImGui.SameLine();
                         ImGui.TextColored(UiTheme.WarningColor, "[HQ]");
                     }
-                    ImGui.SameLine(Math.Max(220f, ImGui.GetContentRegionAvail().X - 58f));
+                    ImGui.SameLine(Math.Max(UiTheme.Scale(220f), ImGui.GetContentRegionAvail().X - UiTheme.Scale(58f)));
                     if (alreadyPinned)
                     {
                         ImGui.BeginDisabled(true);
@@ -1925,10 +1922,10 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Total", ImGuiTableColumnFlags.WidthFixed, 54f);
-        ImGui.TableSetupColumn("HQ / NQ", ImGuiTableColumnFlags.WidthFixed, 102f);
-        ImGui.TableSetupColumn("Copy Expr", ImGuiTableColumnFlags.WidthFixed, 110f);
-        ImGui.TableSetupColumn("Pin", ImGuiTableColumnFlags.WidthFixed, 56f);
+        ImGui.TableSetupColumn("Total", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(54f));
+        ImGui.TableSetupColumn("HQ / NQ", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(102f));
+        ImGui.TableSetupColumn("Copy Expr", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(110f));
+        ImGui.TableSetupColumn("Pin", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(56f));
         ImGui.TableHeadersRow();
 
         foreach (var item in items)

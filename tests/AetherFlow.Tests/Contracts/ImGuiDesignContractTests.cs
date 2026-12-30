@@ -559,4 +559,81 @@ public sealed class ImGuiDesignContractTests
         Assert.DoesNotContain("ImGui.TextWrapped(", logsMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.DoesNotContain("ImGui.TextWrapped(", rowMatch.Groups["body"].Value, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void UiTheme_DefinesGlobalScaleHelperAndScalesSidebarWidth()
+    {
+        var src = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "UiTheme.cs"));
+
+        Assert.Contains("public static float Scale(float px) => px * MathF.Max(0.75f, ImGuiHelpers.GlobalScale);", src, StringComparison.Ordinal);
+        Assert.Contains("public static Vector2 Scale(float x, float y)", src, StringComparison.Ordinal);
+        Assert.Contains("public static float SidebarWidth => Scale(196f);", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.PushTextWrapPos(Scale(wrapWidth));", src, StringComparison.Ordinal);
+        Assert.Contains("public static bool DrawAlertBanner(", src, StringComparison.Ordinal);
+        Assert.Contains("bool dismissible = false", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SmallButton(\"×###dismiss\")", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindow_ScalesUiLayoutAndAvoidsHardcodedSameLine145()
+    {
+        string[] uiFiles =
+        [
+            "RunnerHudWindow.cs",
+            "RunnerHudWindow.Panels.cs",
+            "RunnerHudWindow.Workflows.cs",
+            "RunnerHudWindow.Pickers.cs",
+            "RunnerHudWindow.Sharing.cs",
+            "MiniHudWindow.cs"
+        ];
+
+        foreach (var file in uiFiles)
+        {
+            var src = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", file));
+            Assert.Contains("UiTheme.Scale(", src, StringComparison.Ordinal);
+        }
+
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        Assert.DoesNotContain("ImGui.SameLine(145f)", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("UiTheme.Scale(145f)", workflowsSrc, StringComparison.Ordinal);
+
+        // Dalamud Window auto-scales Size and MinimumSize — verify RunnerHudWindow does not double-scale them.
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        Assert.Contains("Size = new Vector2(960f, 680f);", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("MinimumSize = new Vector2(720f, 500f),", hudSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindow_GuardsDirtyEditorNavigationAndAutoClearsDismissibleFeedback()
+    {
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        // DrawUnsavedChangesPopup must run in DrawBody root scope (outside child windows).
+        var drawBodyMatch = Regex.Match(hudSrc, @"private\s+void\s+DrawBody\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(drawBodyMatch.Success);
+        Assert.Contains("DrawUnsavedChangesPopup();", drawBodyMatch.Groups["body"].Value, StringComparison.Ordinal);
+
+        // All navigation discard sites must route through RequestCloseEditor / RequestOpenWorkflowInEditor.
+        Assert.Contains("if (RequestCloseEditor())", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(targetWf, switchToWorkflowsSection: false);", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true);", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(selected, switchToWorkflowsSection: true);", panelsSrc, StringComparison.Ordinal);
+
+        // Unsaved popup uses cached health and off-thread SaveEditingWorkflowAsync (via RunBackgroundIo).
+        var unsavedMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawUnsavedChangesPopup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(unsavedMatch.Success);
+        var unsavedBody = unsavedMatch.Groups["body"].Value;
+        Assert.Contains("GetCachedEditorHealth(wf)", unsavedBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("SaveEditingWorkflowAsync(onSavedUi:", unsavedBody, StringComparison.Ordinal);
+
+        // Dismissible feedback banner with 6s monotonic auto-clear for non-error messages.
+        Assert.Contains("TimeSpan.FromSeconds(6)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Stopwatch.GetTimestamp()", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Stopwatch.GetElapsedTime(_uiFeedbackSetTimestamp)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("dismissible: true", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("T(\"hud.dismiss\")", hudSrc, StringComparison.Ordinal);
+    }
 }
