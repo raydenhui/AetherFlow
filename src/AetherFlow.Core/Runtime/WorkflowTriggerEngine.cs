@@ -1721,6 +1721,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
+            while (_wakeSignal.Wait(0)) { }
+
             try
             {
                 await TickOnceAsync(ct).ConfigureAwait(false);
@@ -1736,6 +1738,9 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
 
             if (ct.IsCancellationRequested)
                 break;
+
+            if (_wakeSignal.Wait(0))
+                continue;
 
             var delayMs = ComputeLoopDelayMs();
             using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
