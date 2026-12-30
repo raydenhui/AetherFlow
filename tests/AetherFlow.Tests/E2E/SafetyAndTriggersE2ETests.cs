@@ -140,6 +140,7 @@ public sealed class SafetyAndTriggersE2ETests
                 Edges = [new() { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "l", ToPort = "exec.in" }]
             };
             harness.Repository.Save(hotkeyWf);
+            harness.TriggerEngine.RebuildIndex();
             harness.TriggerEngine.SetArmed(true);
             await harness.WaitForBackgroundTimersReadyAsync();
 
@@ -386,6 +387,7 @@ public sealed class SafetyAndTriggersE2ETests
 
         harness.TriggerEngine.SetArmed(true);
         harness.Repository.Save(MakeWf("d3-burst-a"));
+        harness.TriggerEngine.RebuildIndex();
         await harness.TriggerEngine.TickOnceAsync();
 
         var renamed = harness.Repository.RenameWithReferences("d3-burst-a", "d3-burst-b", "Renamed", updateReferences: true);
@@ -498,6 +500,7 @@ public sealed class SafetyAndTriggersE2ETests
             Edges = [new() { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "d", ToPort = "exec.in" }]
         };
         harness.Repository.Save(wf);
+        harness.TriggerEngine.RebuildIndex();
         await harness.WaitForBackgroundTimersReadyAsync();
 
         var client = await harness.ConnectClientAsync();
