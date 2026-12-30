@@ -35,8 +35,37 @@ public sealed class ExtensionsRpcTests : IDisposable
             => Task.FromResult(WorkflowValue.Null);
     }
 
-    private static async Task<(JsonDocument Response, List<string> SeenEvents)> SendRpcAndCollectEventsAsync(
+    private static async Task<ClientWebSocket> ConnectAndDrainInitialFramesAsync(LocalWebBridge bridge)
+    {
+        var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+
+        // Drain initial connect run.state and game.status frames so the client is registered in _clients.
+        _ = await ReceiveRawTextAsync(ws);
+        _ = await ReceiveRawTextAsync(ws);
+        return ws;
+    }
+
+    private static async Task<string> ReceiveRawTextAsync(ClientWebSocket ws, CancellationToken ct = default)
+    {
+        var buf = new byte[64 * 1024];
+        using var ms = new MemoryStream();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult r;
+        do
+        {
+            r = await ws.ReceiveAsync(buf, timeoutCts.Token);
+            ms.Write(buf, 0, r.Count);
+        } while (!r.EndOfMessage);
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static async Task<JsonDocument> SendRpcAndBufferEventsAsync(
         ClientWebSocket ws,
+        List<(string Event, string RawJson)> bufferedEvents,
         string id,
         string method,
         object? @params = null)
@@ -44,28 +73,65 @@ public sealed class ExtensionsRpcTests : IDisposable
         var req = JsonSerializer.Serialize(new { id, method, @params }, WorkflowJson.Options);
         await ws.SendAsync(Encoding.UTF8.GetBytes(req), WebSocketMessageType.Text, true, CancellationToken.None);
 
-        var seenEvents = new List<string>();
-        var buf = new byte[64 * 1024];
-        using var ms = new MemoryStream();
-        while (true)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!cts.IsCancellationRequested)
         {
-            ms.SetLength(0);
-            WebSocketReceiveResult r;
-            do
-            {
-                r = await ws.ReceiveAsync(buf, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-                ms.Write(buf, 0, r.Count);
-            } while (!r.EndOfMessage);
-
-            var doc = JsonDocument.Parse(ms.ToArray());
+            var raw = await ReceiveRawTextAsync(ws, cts.Token);
+            var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.TryGetProperty("id", out var idProp) && idProp.GetString() == id)
-                return (doc, seenEvents);
+                return doc;
 
             if (doc.RootElement.TryGetProperty("event", out var evProp) && evProp.GetString() is { } evName)
-                seenEvents.Add(evName);
+                bufferedEvents.Add((evName, raw));
 
             doc.Dispose();
         }
+
+        throw new TimeoutException($"Timed out waiting for RPC '{method}' (id={id}).");
+    }
+
+    private static async Task<JsonDocument> WaitForEventAsync(
+        ClientWebSocket ws,
+        List<(string Event, string RawJson)> bufferedEvents,
+        string expectedEvent,
+        Func<JsonElement, bool>? payloadPredicate = null)
+    {
+        for (var i = 0; i < bufferedEvents.Count; i++)
+        {
+            if (bufferedEvents[i].Event != expectedEvent)
+                continue;
+
+            var doc = JsonDocument.Parse(bufferedEvents[i].RawJson);
+            if (payloadPredicate is null ||
+                (doc.RootElement.TryGetProperty("payload", out var payload) && payloadPredicate(payload)))
+            {
+                bufferedEvents.RemoveAt(i);
+                return doc;
+            }
+            doc.Dispose();
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!cts.IsCancellationRequested)
+        {
+            var raw = await ReceiveRawTextAsync(ws, cts.Token);
+            var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("event", out var evProp) &&
+                evProp.GetString() is { } evName)
+            {
+                if (evName == expectedEvent &&
+                    (payloadPredicate is null ||
+                     (doc.RootElement.TryGetProperty("payload", out var payload) && payloadPredicate(payload))))
+                {
+                    return doc;
+                }
+
+                bufferedEvents.Add((evName, raw));
+            }
+            doc.Dispose();
+        }
+
+        throw new TimeoutException($"Timed out waiting for push event '{expectedEvent}'.");
     }
 
     [Fact]
@@ -95,13 +161,11 @@ public sealed class ExtensionsRpcTests : IDisposable
             extensionHost: packManager);
         bridge.Start(0);
 
-        using var ws = new ClientWebSocket();
-        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+        using var ws = await ConnectAndDrainInitialFramesAsync(bridge);
+        var bufferedEvents = new List<(string Event, string RawJson)>();
 
         // 1. Initially empty.
-        var (list0, _) = await SendRpcAndCollectEventsAsync(ws, "e1", "extensions.list");
-        using (list0)
+        using (var list0 = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "e1", "extensions.list"))
         {
             Assert.True(list0.RootElement.GetProperty("ok").GetBoolean());
             var result = list0.RootElement.GetProperty("result");
@@ -109,15 +173,12 @@ public sealed class ExtensionsRpcTests : IDisposable
             Assert.Equal(0, result.GetProperty("extensions").GetArrayLength());
         }
 
-        // 2. Drop vnavmesh.pack.json and invoke extensions.reloadPacks -> returns Active pack + broadcasts events.
+        // 2. Drop vnavmesh.pack.json and invoke extensions.reloadPacks -> returns Active pack + broadcasts all 3 events.
         File.Copy(
             RepoPaths.PathFromRoot("docs", "examples", "packs", "vnavmesh.pack.json"),
             Path.Combine(packsDir, "vnavmesh.pack.json"));
 
-        var allEvents = new List<string>();
-        var (reloadRes, reloadEvents) = await SendRpcAndCollectEventsAsync(ws, "e2", "extensions.reloadPacks");
-        allEvents.AddRange(reloadEvents);
-        using (reloadRes)
+        using (var reloadRes = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "e2", "extensions.reloadPacks"))
         {
             Assert.True(reloadRes.RootElement.GetProperty("ok").GetBoolean());
             var exts = reloadRes.RootElement.GetProperty("result").GetProperty("extensions");
@@ -128,56 +189,62 @@ public sealed class ExtensionsRpcTests : IDisposable
         }
 
         // Verify live schemas and expression catalog RPCs now expose pack.vnavmesh.* and ext.vnavmesh.*.
-        var (schemasRes, schemasEvents) = await SendRpcAndCollectEventsAsync(ws, "e3", "registry.getNodeSchemas");
-        allEvents.AddRange(schemasEvents);
-        using (schemasRes)
+        using (var schemasRes = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "e3", "registry.getNodeSchemas"))
         {
             var raw = schemasRes.RootElement.GetRawText();
             Assert.Contains("pack.vnavmesh.moveTo", raw, StringComparison.Ordinal);
         }
 
-        var (catalogRes, catalogEvents) = await SendRpcAndCollectEventsAsync(ws, "e4", "expression.getCatalog");
-        allEvents.AddRange(catalogEvents);
-        using (catalogRes)
+        using (var catalogRes = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "e4", "expression.getCatalog"))
         {
             var raw = catalogRes.RootElement.GetRawText();
             Assert.Contains("ext.vnavmesh.isReady", raw, StringComparison.Ordinal);
             Assert.Contains("ext.vnavmesh.isMoving", raw, StringComparison.Ordinal);
         }
 
-        // At least one dynamic update push event fired during reload (registry.changed / expression.catalogChanged / extensions.changed).
-        await WaitForAnyEventAsync(ws, allEvents, "registry.changed", "expression.catalogChanged", "extensions.changed");
-    }
-
-    private static async Task WaitForAnyEventAsync(ClientWebSocket ws, List<string> alreadySeen, params string[] expectedEvents)
-    {
-        if (alreadySeen.Any(e => expectedEvents.Contains(e, StringComparer.Ordinal)))
-            return;
-
-        var buf = new byte[64 * 1024];
-        using var ms = new MemoryStream();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!cts.IsCancellationRequested)
+        // Assert ALL THREE push events individually with payload verification (no OR masking).
+        using (var regEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "registry.changed",
+            static p => p.ValueKind == JsonValueKind.Array &&
+                        p.EnumerateArray().Any(n => n.GetProperty("typeId").GetString() == "pack.vnavmesh.moveTo")))
         {
-            ms.SetLength(0);
-            WebSocketReceiveResult r;
-            do
-            {
-                r = await ws.ReceiveAsync(buf, cts.Token);
-                ms.Write(buf, 0, r.Count);
-            } while (!r.EndOfMessage);
-
-            using var doc = JsonDocument.Parse(ms.ToArray());
-            if (doc.RootElement.TryGetProperty("event", out var evProp) &&
-                evProp.GetString() is { } evName)
-            {
-                alreadySeen.Add(evName);
-                if (expectedEvents.Contains(evName, StringComparer.Ordinal))
-                    return;
-            }
+            Assert.Equal("registry.changed", regEvt.RootElement.GetProperty("event").GetString());
+            Assert.Contains(
+                regEvt.RootElement.GetProperty("payload").EnumerateArray(),
+                n => n.GetProperty("typeId").GetString() == "pack.vnavmesh.moveTo");
         }
 
-        Assert.Fail($"Expected one of [{string.Join(", ", expectedEvents)}] push events.");
+        using (var exprEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "expression.catalogChanged",
+            static p => p.ValueKind == JsonValueKind.Array &&
+                        p.EnumerateArray().Any(s => s.GetProperty("id").GetString() == "ext.vnavmesh.isReady")))
+        {
+            Assert.Equal("expression.catalogChanged", exprEvt.RootElement.GetProperty("event").GetString());
+            var sym = exprEvt.RootElement.GetProperty("payload").EnumerateArray()
+                .Single(s => s.GetProperty("id").GetString() == "ext.vnavmesh.isReady");
+            Assert.Equal("Extensions", sym.GetProperty("group").GetString());
+        }
+
+        using (var extEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "extensions.changed",
+            static p => p.TryGetProperty("extensions", out var arr) &&
+                        arr.EnumerateArray().Any(e => e.GetProperty("id").GetString() == "vnavmesh")))
+        {
+            Assert.Equal("extensions.changed", extEvt.RootElement.GetProperty("event").GetString());
+            var payload = extEvt.RootElement.GetProperty("payload");
+            Assert.Equal(packsDir, payload.GetProperty("packsDirectory").GetString());
+            var entry = payload.GetProperty("extensions").EnumerateArray()
+                .Single(e => e.GetProperty("id").GetString() == "vnavmesh");
+            Assert.Equal("tier1-pack", entry.GetProperty("tier").GetString());
+            Assert.Equal("Active", entry.GetProperty("status").GetString());
+            Assert.Equal(2, entry.GetProperty("nodeCount").GetInt32());
+        }
     }
 
     private sealed class StubTier3Transport : ITier3AddonTransport
@@ -231,9 +298,8 @@ public sealed class ExtensionsRpcTests : IDisposable
             extensionHost: composite);
         bridge.Start(0);
 
-        using var ws = new ClientWebSocket();
-        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+        using var ws = await ConnectAndDrainInitialFramesAsync(bridge);
+        var bufferedEvents = new List<(string Event, string RawJson)>();
 
         // Register a Tier 3 addon live while WebSocket client is connected.
         const string addonManifest = """
@@ -255,8 +321,7 @@ public sealed class ExtensionsRpcTests : IDisposable
         using (var regDoc = JsonDocument.Parse(regReply))
             Assert.True(regDoc.RootElement.GetProperty("ok").GetBoolean());
 
-        var (listRes, events) = await SendRpcAndCollectEventsAsync(ws, "c1", "extensions.list");
-        using (listRes)
+        using (var listRes = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "c1", "extensions.list"))
         {
             Assert.True(listRes.RootElement.GetProperty("ok").GetBoolean());
             var exts = listRes.RootElement.GetProperty("result").GetProperty("extensions").EnumerateArray().ToArray();
@@ -265,12 +330,51 @@ public sealed class ExtensionsRpcTests : IDisposable
             Assert.Contains(exts, e => e.GetProperty("id").GetString() == "artisan" && e.GetProperty("tier").GetString() == "tier3-addon");
         }
 
-        await WaitForAnyEventAsync(ws, events, "registry.changed", "expression.catalogChanged", "extensions.changed");
+        // Assert ALL THREE push events individually for the newly registered Tier 3 addon.
+        using (var regEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "registry.changed",
+            static p => p.ValueKind == JsonValueKind.Array &&
+                        p.EnumerateArray().Any(n => n.GetProperty("typeId").GetString() == "ext.artisan.craft")))
+        {
+            Assert.Equal("registry.changed", regEvt.RootElement.GetProperty("event").GetString());
+            Assert.Contains(
+                regEvt.RootElement.GetProperty("payload").EnumerateArray(),
+                n => n.GetProperty("typeId").GetString() == "ext.artisan.craft");
+        }
+
+        using (var exprEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "expression.catalogChanged",
+            static p => p.ValueKind == JsonValueKind.Array &&
+                        p.EnumerateArray().Any(s => s.GetProperty("id").GetString() == "ext.artisan.isCrafting")))
+        {
+            Assert.Equal("expression.catalogChanged", exprEvt.RootElement.GetProperty("event").GetString());
+            var sym = exprEvt.RootElement.GetProperty("payload").EnumerateArray()
+                .Single(s => s.GetProperty("id").GetString() == "ext.artisan.isCrafting");
+            Assert.Equal("Extensions", sym.GetProperty("group").GetString());
+        }
+
+        using (var extEvt = await WaitForEventAsync(
+            ws,
+            bufferedEvents,
+            "extensions.changed",
+            static p => p.TryGetProperty("extensions", out var arr) &&
+                        arr.EnumerateArray().Any(e => e.GetProperty("id").GetString() == "artisan")))
+        {
+            Assert.Equal("extensions.changed", extEvt.RootElement.GetProperty("event").GetString());
+            var entry = extEvt.RootElement.GetProperty("payload").GetProperty("extensions").EnumerateArray()
+                .Single(e => e.GetProperty("id").GetString() == "artisan");
+            Assert.Equal("tier3-addon", entry.GetProperty("tier").GetString());
+            Assert.Equal("Active", entry.GetProperty("status").GetString());
+            Assert.Equal(1, entry.GetProperty("nodeCount").GetInt32());
+        }
 
         // Unregister Tier 3 addon -> disappears from extensions.list cleanly while Tier 1 pack stays Active.
         Assert.True(addonManager.UnregisterAddon("artisan"));
-        var (listAfter, _) = await SendRpcAndCollectEventsAsync(ws, "c2", "extensions.list");
-        using (listAfter)
+        using (var listAfter = await SendRpcAndBufferEventsAsync(ws, bufferedEvents, "c2", "extensions.list"))
         {
             var exts = listAfter.RootElement.GetProperty("result").GetProperty("extensions");
             Assert.Equal(1, exts.GetArrayLength());

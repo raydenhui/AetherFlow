@@ -213,10 +213,10 @@ public sealed class TestSingleNodeTests
         };
 
         var task = runner.TestSingleNodeAsync(wf, "n_wait");
-        for (var i = 0; i < 10 && !task.IsCompleted; i++)
+        for (var i = 0; i < 4; i++)
         {
+            await time.WaitForActiveTimersAsync(2);
             time.Advance(TimeSpan.FromMilliseconds(50));
-            await Task.Delay(5);
         }
 
         var pin = await task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -263,17 +263,18 @@ public sealed class TestSingleNodeTests
 
         var runTask = runner.StartAsync(wf, startPaused: true);
 
-        // Give the worker a moment to reach WaitIfPausedOrBreakpointAsync
-        for (var i = 0; i < 30 && runner.LatestSnapshot.Status != RunStatus.Paused; i++)
-            await Task.Delay(10);
+        await WaitForSnapshotAsync(
+            runner,
+            static s => s.Status == RunStatus.Paused && s.ActiveNodeId == "n_start");
 
         Assert.Equal(RunStatus.Paused, runner.LatestSnapshot.Status);
         Assert.Empty(runner.LatestSnapshot.Breakpoints);
 
         // Step once past core.start -> pauses before n_log
-        runner.StepOver();
-        for (var i = 0; i < 50 && (runner.LatestSnapshot.ActiveNodeId != "n_log" || runner.LatestSnapshot.Status != RunStatus.Paused); i++)
-            await Task.Delay(10);
+        await WaitForSnapshotAsync(
+            runner,
+            static s => s.Status == RunStatus.Paused && s.ActiveNodeId == "n_log",
+            trigger: runner.StepOver);
 
         Assert.Equal(RunStatus.Paused, runner.LatestSnapshot.Status);
         Assert.Equal("n_log", runner.LatestSnapshot.ActiveNodeId);
@@ -285,5 +286,34 @@ public sealed class TestSingleNodeTests
 
         Assert.Equal(RunStatus.Completed, runner.LatestSnapshot.Status);
         Assert.Empty(runner.LatestSnapshot.Breakpoints);
+    }
+
+    private static async Task<RunSnapshot> WaitForSnapshotAsync(
+        WorkflowRunner runner,
+        Func<RunSnapshot, bool> predicate,
+        Action? trigger = null,
+        TimeSpan? timeout = null)
+    {
+        var tcs = new TaskCompletionSource<RunSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Handler(RunSnapshot snap)
+        {
+            if (predicate(snap))
+                tcs.TrySetResult(snap);
+        }
+
+        runner.SnapshotChanged += Handler;
+        try
+        {
+            trigger?.Invoke();
+            var current = runner.LatestSnapshot;
+            if (predicate(current))
+                return current;
+
+            return await tcs.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            runner.SnapshotChanged -= Handler;
+        }
     }
 }

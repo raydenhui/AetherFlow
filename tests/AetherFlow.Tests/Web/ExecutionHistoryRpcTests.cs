@@ -158,4 +158,99 @@ public sealed class ExecutionHistoryRpcTests : IDisposable
         }
         Assert.Empty(history.GetSummaries());
     }
+
+    [Fact]
+    public async Task HistoryStoreMutations_PushHistoryChangedEventsOverWebSocket()
+    {
+        var wfDir = Path.Combine(_tempDir, "workflows-push");
+        var histDir = Path.Combine(_tempDir, "history-push");
+
+        var repo = new WorkflowRepository(wfDir);
+        var wf = new WorkflowGraph
+        {
+            Id = "wf-hist-push",
+            Name = "History Push Workflow",
+            Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }],
+            Edges = []
+        };
+        repo.Save(wf);
+
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway();
+        var settings = new InMemoryPluginSettingsStore();
+        using var history = new ExecutionHistoryStore(histDir, persistEnabled: true, maxRecords: 20);
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo, historyStore: history);
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, static _ => null, settings, historyStore: history);
+        bridge.Start(0);
+
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", $"http://127.0.0.1:{bridge.BoundPort}");
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{bridge.BoundPort}/ws?token={bridge.SessionToken}"), CancellationToken.None);
+
+        // Drain the 2 initial connect frames (run.state + game.status) so client is registered in _clients.
+        using (await ReceiveJsonAsync(ws)) { }
+        using (await ReceiveJsonAsync(ws)) { }
+
+        await runner.StartAsync(wf).WaitAsync(TimeSpan.FromSeconds(5));
+        await history.FlushAsync();
+        var expectedRunId = Assert.Single(history.GetSummaries()).RunId;
+
+        using (var addedEvt = await ReceiveEventAsync(ws, "history.changed", static p => p.GetProperty("kind").GetString() == "added"))
+        {
+            Assert.Equal("history.changed", addedEvt.RootElement.GetProperty("event").GetString());
+            var payload = addedEvt.RootElement.GetProperty("payload");
+            Assert.Equal("added", payload.GetProperty("kind").GetString());
+            Assert.Equal(expectedRunId, payload.GetProperty("runId").GetString());
+            Assert.Equal(1, payload.GetProperty("totalCount").GetInt32());
+        }
+
+        Assert.True(await history.DeleteAsync(expectedRunId));
+
+        using (var deletedEvt = await ReceiveEventAsync(ws, "history.changed", static p => p.GetProperty("kind").GetString() == "deleted"))
+        {
+            Assert.Equal("history.changed", deletedEvt.RootElement.GetProperty("event").GetString());
+            var payload = deletedEvt.RootElement.GetProperty("payload");
+            Assert.Equal("deleted", payload.GetProperty("kind").GetString());
+            Assert.Equal(expectedRunId, payload.GetProperty("runId").GetString());
+            Assert.Equal(0, payload.GetProperty("totalCount").GetInt32());
+        }
+    }
+
+    private static async Task<JsonDocument> ReceiveEventAsync(
+        ClientWebSocket ws,
+        string eventName,
+        Func<JsonElement, bool> payloadPredicate)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!cts.IsCancellationRequested)
+        {
+            var doc = await ReceiveJsonAsync(ws, cts.Token);
+            if (doc.RootElement.TryGetProperty("event", out var evtProp) &&
+                evtProp.GetString() == eventName &&
+                doc.RootElement.TryGetProperty("payload", out var payload) &&
+                payloadPredicate(payload))
+            {
+                return doc;
+            }
+            doc.Dispose();
+        }
+
+        throw new TimeoutException($"Timed out waiting for event '{eventName}'.");
+    }
+
+    private static async Task<JsonDocument> ReceiveJsonAsync(ClientWebSocket ws, CancellationToken ct = default)
+    {
+        var buf = new byte[64 * 1024];
+        using var ms = new MemoryStream();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult r;
+        do
+        {
+            r = await ws.ReceiveAsync(buf, timeoutCts.Token);
+            ms.Write(buf, 0, r.Count);
+        } while (!r.EndOfMessage);
+
+        return JsonDocument.Parse(ms.ToArray());
+    }
 }
