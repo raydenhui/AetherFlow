@@ -254,6 +254,57 @@ public sealed class ConfigurationParityContractTests
         Assert.Contains("WorkflowItemExtractor.NormalizeItemId(", npcTradeSrc, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RuntimeSettingsSync_IsUnifiedInPluginAndAetherFlowLogGatesDebugAndInfo()
+    {
+        var pluginSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+        Assert.Contains("_log.SetLogLevel(_config.LogLevel);", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("logLevel: _config.LogLevel", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("ApplyRuntimeSettings(_settingsBridge.GetSettings());", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("private void OnSettingsChanged(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)", pluginSrc, StringComparison.Ordinal);
+
+        var applyMatch = Regex.Match(
+            pluginSrc,
+            @"private\s+void\s+ApplyRuntimeSettings\s*\([^)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(applyMatch.Success, "Expected ApplyRuntimeSettings in Plugin.cs");
+        var applyBody = applyMatch.Groups["body"].Value;
+        Assert.Contains("_log.SetLogLevel(snapshot.LogLevel);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.SetLogLevel(snapshot.LogLevel);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_historyStore.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);", applyBody, StringComparison.Ordinal);
+
+        // LocalWebBridge.OnSettingsChanged only syncs watched items and broadcasts settings.changed.
+        var bridgeSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Core", "Web", "LocalWebBridge.cs"));
+        var bridgeMatch = Regex.Match(
+            bridgeSrc,
+            @"private\s+void\s+OnSettingsChanged\s*\(\s*PluginSettingsSnapshot\s+snapshot\s*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(bridgeMatch.Success, "Expected OnSettingsChanged in LocalWebBridge.cs");
+        var bridgeBody = bridgeMatch.Groups["body"].Value;
+        Assert.Contains("SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);", bridgeBody, StringComparison.Ordinal);
+        Assert.Contains("Broadcast(new ServerPushEvent(\"settings.changed\", snapshot));", bridgeBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("_runner.SetMaxLogsPerRunRecord", bridgeBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("_historyStore?.ApplySettings", bridgeBody, StringComparison.Ordinal);
+
+        // AetherFlowLog gates Debug & Information via LogLevelFilter while keeping Warning & Error unconditional.
+        var logSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Diagnostics", "AetherFlowLog.cs"));
+        Assert.Contains("public void SetLogLevel(", logSrc, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.ShouldEmit(LogSeverity.Debug,", logSrc, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.ShouldEmit(LogSeverity.Info,", logSrc, StringComparison.Ordinal);
+
+        var warningMatch = Regex.Match(logSrc, @"public\s+void\s+Warning\s*\(\s*string\s+message[\s\S]*?\n    \}", RegexOptions.Singleline);
+        var errorMatch = Regex.Match(logSrc, @"public\s+void\s+Error\s*\(\s*string\s+message[\s\S]*?\n    \}", RegexOptions.Singleline);
+        Assert.True(warningMatch.Success && errorMatch.Success);
+        Assert.DoesNotContain("ShouldEmit", warningMatch.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShouldEmit", errorMatch.Value, StringComparison.Ordinal);
+
+        // GlobalSafetySupervisor marks safety pauses with forceLog: true.
+        var supervisorSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "GlobalSafetySupervisor.cs"));
+        Assert.Contains("forceLog: true", supervisorSrc, StringComparison.Ordinal);
+    }
+
     private static Dictionary<string, string?> ParseConfigurationProperties(string configSrc)
     {
         var matches = Regex.Matches(

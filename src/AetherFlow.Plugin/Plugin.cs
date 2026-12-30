@@ -71,6 +71,7 @@ public sealed class Plugin : IDalamudPlugin
         _config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         if (ConfigurationMigration.Migrate(_config))
             _config.Save();
+        _log.SetLogLevel(_config.LogLevel);
 
         _embeddedWebAssets = LoadEmbeddedWebAssets();
 
@@ -108,9 +109,11 @@ public sealed class Plugin : IDalamudPlugin
             workflowResolver: _repository,
             historyStore: _historyStore,
             maxLogsPerRun: _config.MaxLogsPerRunRecord,
-            stuckWatchdogThreshold: _config.StuckWatchdogThreshold);
+            stuckWatchdogThreshold: _config.StuckWatchdogThreshold,
+            logLevel: _config.LogLevel);
         _settingsBridge = new PluginSettingsBridge(_config, _log.SessionLogPath ?? Path.Combine(configDir, "logs"));
         _settingsBridge.SettingsChanged += OnSettingsChanged;
+        ApplyRuntimeSettings(_settingsBridge.GetSettings());
         _triggerEngine = new WorkflowTriggerEngine(
             _runner,
             _repository,
@@ -119,8 +122,12 @@ public sealed class Plugin : IDalamudPlugin
             settings: _settingsBridge,
             onLog: (lvl, msg) =>
             {
-                if (string.Equals(lvl, "WARN", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(lvl, "ERROR", StringComparison.OrdinalIgnoreCase))
+                    _log.Error(msg, "Triggers");
+                else if (string.Equals(lvl, "WARN", StringComparison.OrdinalIgnoreCase))
                     _log.Warning(msg, "Triggers");
+                else if (string.Equals(lvl, "DEBUG", StringComparison.OrdinalIgnoreCase))
+                    _log.Debug(msg, "Triggers");
                 else
                     _log.Information(msg, "Triggers");
             });
@@ -221,7 +228,16 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void OnSettingsChanged(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)
-        => _runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;
+        => ApplyRuntimeSettings(snapshot);
+
+    private void ApplyRuntimeSettings(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)
+    {
+        _log.SetLogLevel(snapshot.LogLevel);
+        _runner.SetLogLevel(snapshot.LogLevel);
+        _runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;
+        _runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);
+        _historyStore.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);
+    }
 
     private void OnFrameworkUpdate(IFramework framework)
         => _frameGuard.Run("Framework.Update", this, static self => self.OnFrameworkUpdateCore());
