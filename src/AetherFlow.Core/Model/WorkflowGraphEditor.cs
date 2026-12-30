@@ -870,6 +870,9 @@ public static partial class WorkflowGraphEditor
         string? searchQuery,
         WorkflowHealthStatus? statusFilter)
     {
+        ArgumentNullException.ThrowIfNull(workflows);
+        ArgumentNullException.ThrowIfNull(registry);
+
         var q = (searchQuery ?? string.Empty).Trim();
         var result = new List<WorkflowGraph>();
 
@@ -882,23 +885,51 @@ public static partial class WorkflowGraphEditor
                     continue;
             }
 
-            if (q.Length > 0)
-            {
-                var match = wf.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                    || wf.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
-                    || wf.Description.Contains(q, StringComparison.OrdinalIgnoreCase)
-                    || wf.Nodes.Any(n =>
-                        (n.Label ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        n.Type.Contains(q, StringComparison.OrdinalIgnoreCase));
-                if (!match)
-                    continue;
-            }
+            if (q.Length > 0 && !MatchesWorkflowSearch(wf, q))
+                continue;
 
             result.Add(wf);
         }
 
         return result;
     }
+
+    public static IReadOnlyList<WorkflowGraph> FilterWorkflows(
+        IEnumerable<WorkflowGraph> workflows,
+        IReadOnlyDictionary<string, WorkflowHealthSummary> healthById,
+        string? searchQuery,
+        WorkflowHealthStatus? statusFilter)
+    {
+        ArgumentNullException.ThrowIfNull(workflows);
+        ArgumentNullException.ThrowIfNull(healthById);
+
+        var q = (searchQuery ?? string.Empty).Trim();
+        var result = new List<WorkflowGraph>();
+
+        foreach (var wf in workflows)
+        {
+            if (statusFilter is { } targetStatus)
+            {
+                if (!healthById.TryGetValue(wf.Id, out var health) || health.Status != targetStatus)
+                    continue;
+            }
+
+            if (q.Length > 0 && !MatchesWorkflowSearch(wf, q))
+                continue;
+
+            result.Add(wf);
+        }
+
+        return result;
+    }
+
+    private static bool MatchesWorkflowSearch(WorkflowGraph wf, string trimmedQuery)
+        => wf.Name.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
+            || wf.Id.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
+            || wf.Description.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
+            || wf.Nodes.Any(n =>
+                (n.Label ?? string.Empty).Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ||
+                n.Type.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Resolves the effective parameter value for UI controls, matching runtime legacy defaults

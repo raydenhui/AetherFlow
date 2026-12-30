@@ -66,6 +66,8 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private NavSection _selectedSection = NavSection.Runner;
     private string _logLevelFilter = "ALL";
+    private readonly List<RunLogEntry> _filteredLogEntries = [];
+    private readonly List<RunSummary> _filteredHistoryRuns = [];
     private string _gameStateFilter = string.Empty;
     private string _inventoryPinQuery = string.Empty;
     private string _lastInventorySearchQuery = string.Empty;
@@ -82,6 +84,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private int _refreshPending;
     private int _startInFlight;
     private int _disposed;
+    private long _registryVersion;
     private string _cachedLanguageSetting;
     private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
 
@@ -109,6 +112,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private void OnSettingsChangedForLocale(PluginSettingsSnapshot snap)
         => Volatile.Write(ref _cachedLanguageSetting, snap.Language);
+
+    private void OnRegistryCatalogChanged()
+        => Interlocked.Increment(ref _registryVersion);
 
     private string StatusLabel(RunStatus status) => status switch
     {
@@ -179,6 +185,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         RespectCloseHotkey = true;
 
         _repository.Changed += OnRepositoryChanged;
+        _registry.CatalogChanged += OnRegistryCatalogChanged;
         RequestWorkflowRefresh();
     }
 
@@ -536,6 +543,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             return;
 
         _repository.Changed -= OnRepositoryChanged;
+        _registry.CatalogChanged -= OnRegistryCatalogChanged;
         _settingsBridge.SettingsChanged -= OnSettingsChangedForLocale;
     }
 

@@ -915,7 +915,7 @@ public sealed partial class RunnerHudWindow
             }
 
             var q = _historySearchFilter.Trim();
-            var filtered = new List<RunSummary>(runs.Count);
+            _filteredHistoryRuns.Clear();
             foreach (var r in runs)
             {
                 if (!string.Equals(_historyStatusFilter, "ALL", StringComparison.OrdinalIgnoreCase) &&
@@ -934,7 +934,7 @@ public sealed partial class RunnerHudWindow
                     continue;
                 }
 
-                filtered.Add(r);
+                _filteredHistoryRuns.Add(r);
             }
 
             var availHeight = Math.Max(220f, ImGui.GetContentRegionAvail().Y - 8f);
@@ -944,6 +944,7 @@ public sealed partial class RunnerHudWindow
                     ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
                     new Vector2(0f, tableHeight)))
             {
+                ImGui.TableSetupScrollFreeze(0, 1);
                 ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 92f);
                 ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 90f);
                 ImGui.TableSetupColumn("Workflow", ImGuiTableColumnFlags.WidthStretch);
@@ -952,54 +953,78 @@ public sealed partial class RunnerHudWindow
                 ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 95f);
                 ImGui.TableHeadersRow();
 
-                for (var i = 0; i < filtered.Count; i++)
+                var runCount = _filteredHistoryRuns.Count;
+                if (runCount > 0)
                 {
-                    var run = filtered[i];
-                    var title = string.IsNullOrWhiteSpace(run.WorkflowName) ? run.WorkflowId : run.WorkflowName;
-                    var isSel = string.Equals(_selectedHistoryRunId, run.RunId, StringComparison.Ordinal);
-
-                    ImGui.TableNextRow();
-                    ImGui.PushID(run.RunId);
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm"));
-
-                    ImGui.TableNextColumn();
-                    UiTheme.DrawStatusPill(StatusColor(run.Status), run.Status.ToString());
-
-                    ImGui.TableNextColumn();
-                    if (ImGui.Selectable($"{title}###hrow", isSel))
-                        RequestLoadHistoryDetail(run.RunId);
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted($"{run.StepsExecuted} / {run.DurationMs:0}ms");
-
-                    ImGui.TableNextColumn();
-                    var detailText = !string.IsNullOrWhiteSpace(run.ErrorCode)
-                        ? $"[{run.ErrorCode}] {run.StatusReason}"
-                        : (string.IsNullOrWhiteSpace(run.StatusReason) ? "—" : run.StatusReason);
-                    ImGui.TextUnformatted(detailText);
-
-                    ImGui.TableNextColumn();
-                    if (ImGui.SmallButton("Del###hdel"))
+                    var clipper = ImGui.ImGuiListClipper();
+                    try
                     {
-                        var targetRunId = run.RunId;
-                        RunBackgroundIo(() =>
+                        clipper.Begin(runCount);
+                        while (clipper.Step())
                         {
-                            _historyStore.DeleteAsync(targetRunId).GetAwaiter().GetResult();
-                            _uiThreadCallbacks.Enqueue(() =>
+                            var start = Math.Max(0, clipper.DisplayStart);
+                            var end = Math.Min(runCount, clipper.DisplayEnd);
+                            for (var i = start; i < end; i++)
                             {
-                                if (string.Equals(_selectedHistoryRunId, targetRunId, StringComparison.Ordinal))
-                                {
-                                    _selectedHistoryRunId = null;
-                                    _loadedHistoryDetail = null;
-                                }
-                            });
-                            return $"Deleted execution record '{targetRunId}'.";
-                        });
-                    }
+                                var run = _filteredHistoryRuns[i];
+                                var title = string.IsNullOrWhiteSpace(run.WorkflowName) ? run.WorkflowId : run.WorkflowName;
+                                var isSel = string.Equals(_selectedHistoryRunId, run.RunId, StringComparison.Ordinal);
 
-                    ImGui.PopID();
+                                ImGui.TableNextRow();
+                                ImGui.PushID(run.RunId);
+
+                                ImGui.TableNextColumn();
+                                ImGui.TextDisabled(run.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm"));
+
+                                ImGui.TableNextColumn();
+                                UiTheme.DrawStatusPill(StatusColor(run.Status), run.Status.ToString());
+
+                                ImGui.TableNextColumn();
+                                if (ImGui.Selectable($"{CollapseNewlines(title)}###hrow", isSel))
+                                    RequestLoadHistoryDetail(run.RunId);
+
+                                ImGui.TableNextColumn();
+                                ImGui.TextUnformatted($"{run.StepsExecuted} / {run.DurationMs:0}ms");
+
+                                ImGui.TableNextColumn();
+                                var detailText = !string.IsNullOrWhiteSpace(run.ErrorCode)
+                                    ? $"[{run.ErrorCode}] {run.StatusReason}"
+                                    : (string.IsNullOrWhiteSpace(run.StatusReason) ? "—" : run.StatusReason);
+                                ImGui.TextUnformatted(CollapseNewlines(detailText));
+                                if (!string.IsNullOrWhiteSpace(run.StatusReason) && ImGui.IsItemHovered())
+                                    UiTheme.DrawWrappedTooltip(detailText, 480f);
+
+                                ImGui.TableNextColumn();
+                                if (ImGui.SmallButton("Del###hdel"))
+                                {
+                                    var targetRunId = run.RunId;
+                                    RunBackgroundIo(() =>
+                                    {
+                                        _historyStore.DeleteAsync(targetRunId).GetAwaiter().GetResult();
+                                        _uiThreadCallbacks.Enqueue(() =>
+                                        {
+                                            if (string.Equals(_selectedHistoryRunId, targetRunId, StringComparison.Ordinal))
+                                            {
+                                                _selectedHistoryRunId = null;
+                                                _loadedHistoryDetail = null;
+                                            }
+                                        });
+                                        return $"Deleted execution record '{targetRunId}'.";
+                                    });
+                                }
+
+                                ImGui.PopID();
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (!clipper.IsNull)
+                        {
+                            clipper.End();
+                            clipper.Destroy();
+                        }
+                    }
                 }
 
                 ImGui.EndTable();
@@ -1072,21 +1097,84 @@ public sealed partial class RunnerHudWindow
                 if (detail.TraceTruncated)
                     ImGui.TextColored(UiTheme.WarningColor, "Trace truncated (showing first 50 + latest 450 steps).");
 
-                if (ImGui.BeginChild("###htTraceScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                if (detail.Trace.Count == 0)
                 {
-                    foreach (var step in detail.Trace)
-                    {
-                        var indent = step.Depth > 0 ? new string(' ', step.Depth * 2) : string.Empty;
-                        var label = string.IsNullOrWhiteSpace(step.NodeLabel) ? step.NodeId : step.NodeLabel;
-                        var color = string.Equals(step.Status, "faulted", StringComparison.OrdinalIgnoreCase)
-                            ? UiTheme.ErrorColor
-                            : UiTheme.ActiveGreenColor;
-                        ImGui.TextColored(color, $"{indent}#{step.Seq} [{step.Status.ToUpperInvariant()}] {label} ({step.NodeId}) · {step.ElapsedMs}ms");
-                        if (!string.IsNullOrWhiteSpace(step.ErrorMessage))
-                            ImGui.TextColored(UiTheme.ErrorColor, $"{indent}   [{step.ErrorCode}] {step.ErrorMessage}");
-                    }
+                    ImGui.TextDisabled("No trace steps recorded.");
                 }
-                ImGui.EndChild();
+                else if (ImGui.BeginTable("###htTraceTable", 4,
+                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
+                    new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f))))
+                {
+                    ImGui.TableSetupScrollFreeze(0, 1);
+                    ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, 44f);
+                    ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableSetupColumn("Status / Time", ImGuiTableColumnFlags.WidthFixed, 130f);
+                    ImGui.TableSetupColumn("Detail", ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableHeadersRow();
+
+                    var traceCount = detail.Trace.Count;
+                    var clipper = ImGui.ImGuiListClipper();
+                    try
+                    {
+                        clipper.Begin(traceCount);
+                        while (clipper.Step())
+                        {
+                            var start = Math.Max(0, clipper.DisplayStart);
+                            var end = Math.Min(traceCount, clipper.DisplayEnd);
+                            for (var i = start; i < end; i++)
+                            {
+                                var step = detail.Trace[i];
+                                var indent = step.Depth > 0 ? new string(' ', step.Depth * 2) : string.Empty;
+                                var label = string.IsNullOrWhiteSpace(step.NodeLabel) ? step.NodeId : step.NodeLabel;
+                                var color = string.Equals(step.Status, "faulted", StringComparison.OrdinalIgnoreCase)
+                                    ? UiTheme.ErrorColor
+                                    : UiTheme.ActiveGreenColor;
+                                var hasError = !string.IsNullOrWhiteSpace(step.ErrorMessage);
+                                var fullError = hasError ? $"[{step.ErrorCode}] {step.ErrorMessage}" : string.Empty;
+
+                                ImGui.TableNextRow();
+
+                                ImGui.TableNextColumn();
+                                ImGui.TextDisabled($"#{step.Seq}");
+
+                                ImGui.TableNextColumn();
+                                ImGui.TextUnformatted(CollapseNewlines($"{indent}{label} ({step.NodeId})"));
+                                if (ImGui.IsItemHovered())
+                                {
+                                    var tip = hasError
+                                        ? $"#{step.Seq} {label} ({step.NodeId}) · {step.Status.ToUpperInvariant()} · {step.ElapsedMs}ms\n{fullError}"
+                                        : $"#{step.Seq} {label} ({step.NodeId}) · {step.Status.ToUpperInvariant()} · {step.ElapsedMs}ms";
+                                    UiTheme.DrawWrappedTooltip(tip, 480f);
+                                }
+
+                                ImGui.TableNextColumn();
+                                ImGui.TextColored(color, $"[{step.Status.ToUpperInvariant()}] {step.ElapsedMs}ms");
+
+                                ImGui.TableNextColumn();
+                                if (hasError)
+                                {
+                                    ImGui.TextColored(UiTheme.ErrorColor, CollapseNewlines(fullError));
+                                    if (ImGui.IsItemHovered())
+                                        UiTheme.DrawWrappedTooltip(fullError, 480f);
+                                }
+                                else
+                                {
+                                    ImGui.TextDisabled("—");
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (!clipper.IsNull)
+                        {
+                            clipper.End();
+                            clipper.Destroy();
+                        }
+                    }
+
+                    ImGui.EndTable();
+                }
                 ImGui.EndTabItem();
             }
 
@@ -1095,15 +1183,45 @@ public sealed partial class RunnerHudWindow
                 if (detail.LogsTruncated)
                     ImGui.TextColored(UiTheme.WarningColor, "Logs truncated to per-run cap.");
 
-                if (ImGui.BeginChild("###htLogsScroll", new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f)), true))
+                if (detail.Logs.Count == 0)
                 {
-                    foreach (var l in detail.Logs)
-                    {
-                        var nodeTag = string.IsNullOrEmpty(l.NodeId) ? string.Empty : $"[{l.NodeId}] ";
-                        ImGui.TextWrapped($"{l.TimestampUtc.ToLocalTime():HH:mm:ss} [{l.Level}] {nodeTag}{l.Message}");
-                    }
+                    ImGui.TextDisabled("No logs recorded for this run.");
                 }
-                ImGui.EndChild();
+                else if (ImGui.BeginTable("###htLogsTable", 4,
+                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
+                    new Vector2(0f, Math.Max(140f, ImGui.GetContentRegionAvail().Y - 4f))))
+                {
+                    ImGui.TableSetupScrollFreeze(0, 1);
+                    ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 66f);
+                    ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, 58f);
+                    ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, 110f);
+                    ImGui.TableSetupColumn("Message", ImGuiTableColumnFlags.WidthStretch);
+                    ImGui.TableHeadersRow();
+
+                    var logCount = detail.Logs.Count;
+                    var clipper = ImGui.ImGuiListClipper();
+                    try
+                    {
+                        clipper.Begin(logCount);
+                        while (clipper.Step())
+                        {
+                            var start = Math.Max(0, clipper.DisplayStart);
+                            var end = Math.Min(logCount, clipper.DisplayEnd);
+                            for (var i = start; i < end; i++)
+                                DrawSingleLineLogTableRow(detail.Logs[i]);
+                        }
+                    }
+                    finally
+                    {
+                        if (!clipper.IsNull)
+                        {
+                            clipper.End();
+                            clipper.Destroy();
+                        }
+                    }
+
+                    ImGui.EndTable();
+                }
                 ImGui.EndTabItem();
             }
 
@@ -1146,42 +1264,113 @@ public sealed partial class RunnerHudWindow
             if (ImGui.Button("Clear Logs###clearLogsBtn"))
             {
                 _runner.ClearLogs();
+                logs = [];
                 SetFeedback("Cleared engine console logs.", isError: false);
             }
 
-            ImGui.Spacing();
-            if (ImGui.BeginChild("###logScroll", new Vector2(0f, Math.Max(260f, ImGui.GetContentRegionAvail().Y - 6f)), true))
+            _filteredLogEntries.Clear();
+            for (var i = logs.Count - 1; i >= 0; i--)
             {
-                if (logs.Count == 0)
+                var entry = logs[i];
+                if (_logLevelFilter != "ALL" && !string.Equals(entry.Level, _logLevelFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                _filteredLogEntries.Add(entry);
+            }
+
+            ImGui.Spacing();
+            if (logs.Count == 0)
+            {
+                ImGui.TextDisabled("No log entries yet.");
+            }
+            else if (_filteredLogEntries.Count == 0)
+            {
+                ImGui.TextDisabled("No log entries match the current filter.");
+            }
+            else if (ImGui.BeginTable("###logsTable", 4,
+                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.ScrollY,
+                new Vector2(0f, Math.Max(260f, ImGui.GetContentRegionAvail().Y - 6f))))
+            {
+                ImGui.TableSetupScrollFreeze(0, 1);
+                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 66f);
+                ImGui.TableSetupColumn("Level", ImGuiTableColumnFlags.WidthFixed, 58f);
+                ImGui.TableSetupColumn("Node", ImGuiTableColumnFlags.WidthFixed, 110f);
+                ImGui.TableSetupColumn("Message", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableHeadersRow();
+
+                var filteredCount = _filteredLogEntries.Count;
+                var clipper = ImGui.ImGuiListClipper();
+                try
                 {
-                    ImGui.TextDisabled("No log entries yet.");
-                }
-                else
-                {
-                    for (var i = logs.Count - 1; i >= 0; i--)
+                    clipper.Begin(filteredCount);
+                    while (clipper.Step())
                     {
-                        var l = logs[i];
-                        if (_logLevelFilter != "ALL" && !string.Equals(l.Level, _logLevelFilter, StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        var color = l.Level.ToUpperInvariant() switch
-                        {
-                            "ERROR" => UiTheme.ErrorColor,
-                            "WARN" => UiTheme.WarningColor,
-                            _ => UiTheme.InfoAccentColor
-                        };
-
-                        var nodeTag = string.IsNullOrEmpty(l.NodeId) ? string.Empty : $"[{l.NodeId}] ";
-                        ImGui.TextDisabled(l.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"));
-                        ImGui.SameLine();
-                        ImGui.TextColored(color, $"[{l.Level}]");
-                        ImGui.SameLine();
-                        ImGui.TextWrapped($"{nodeTag}{l.Message}");
+                        var start = Math.Max(0, clipper.DisplayStart);
+                        var end = Math.Min(filteredCount, clipper.DisplayEnd);
+                        for (var i = start; i < end; i++)
+                            DrawSingleLineLogTableRow(_filteredLogEntries[i]);
                     }
                 }
+                finally
+                {
+                    if (!clipper.IsNull)
+                    {
+                        clipper.End();
+                        clipper.Destroy();
+                    }
+                }
+
+                ImGui.EndTable();
             }
-            ImGui.EndChild();
         }, FontAwesomeIcon.FileAlt);
+    }
+
+    private static string CollapseNewlines(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        if (text.IndexOfAny(['\r', '\n']) < 0)
+            return text;
+        return text.Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\n', ' ')
+            .Replace('\r', ' ');
+    }
+
+    private static Vector4 LogLevelColor(string upperLevel) => upperLevel switch
+    {
+        "ERROR" => UiTheme.ErrorColor,
+        "WARN" => UiTheme.WarningColor,
+        "DEBUG" => UiTheme.MutedTextColor,
+        _ => UiTheme.InfoAccentColor
+    };
+
+    private static void DrawSingleLineLogTableRow(RunLogEntry entry)
+    {
+        var upperLevel = string.IsNullOrWhiteSpace(entry.Level)
+            ? "INFO"
+            : entry.Level.Trim().ToUpperInvariant();
+        var timeText = entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss");
+
+        ImGui.TableNextRow();
+
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled(timeText);
+
+        ImGui.TableNextColumn();
+        ImGui.TextColored(LogLevelColor(upperLevel), $"[{upperLevel}]");
+
+        ImGui.TableNextColumn();
+        if (string.IsNullOrEmpty(entry.NodeId))
+            ImGui.TextDisabled("—");
+        else
+            ImGui.TextDisabled(CollapseNewlines(entry.NodeId));
+
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(CollapseNewlines(entry.Message));
+        if (ImGui.IsItemHovered())
+        {
+            var nodePart = string.IsNullOrEmpty(entry.NodeId) ? string.Empty : $" [{entry.NodeId}]";
+            UiTheme.DrawWrappedTooltip($"[{timeText}] [{upperLevel}]{nodePart}\n{entry.Message}", 480f);
+        }
     }
 
     private void DrawSettingsSection()

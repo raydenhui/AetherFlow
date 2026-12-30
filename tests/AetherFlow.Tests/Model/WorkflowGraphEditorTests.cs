@@ -351,6 +351,44 @@ public sealed class WorkflowGraphEditorTests
     }
 
     [Fact]
+    public void FilterWorkflows_PreEvaluatedHealthMap_FiltersByStatusSearchAndMissingEntries()
+    {
+        var valid = WorkflowGraphEditor.CreateBlank("wf-valid", "Valid Crafting Flow", "Craft food");
+        var withWarn = WorkflowGraphEditor.CreateBlank("wf-warn", "Leve Turn-In", "Has orphan node");
+        (withWarn, var logNode) = WorkflowGraphEditor.AddNode(withWarn, Schema("core.log"));
+        withWarn = WorkflowGraphEditor.UpdateNodeLabel(withWarn, logNode!.Id, "Emit Audit");
+
+        var unindexed = WorkflowGraphEditor.CreateBlank("wf-unindexed", "Unindexed Flow", "Missing from map");
+
+        var healthById = new Dictionary<string, WorkflowHealthSummary>(StringComparer.Ordinal)
+        {
+            [valid.Id] = WorkflowGraphEditor.EvaluateHealth(valid, _registry),
+            [withWarn.Id] = WorkflowGraphEditor.EvaluateHealth(withWarn, _registry)
+        };
+
+        var all = new[] { valid, withWarn, unindexed };
+
+        // Status filter uses precomputed map and excludes workflows missing from healthById.
+        var validOnly = WorkflowGraphEditor.FilterWorkflows(all, healthById, null, WorkflowHealthStatus.Valid);
+        Assert.Equal([valid.Id], validOnly.Select(static w => w.Id));
+
+        var warnOnly = WorkflowGraphEditor.FilterWorkflows(all, healthById, null, WorkflowHealthStatus.Warnings);
+        Assert.Equal([withWarn.Id], warnOnly.Select(static w => w.Id));
+
+        Assert.Empty(WorkflowGraphEditor.FilterWorkflows(all, healthById, null, WorkflowHealthStatus.Invalid));
+
+        // Null status filter includes workflows missing from healthById and matches across Name, ID, Description, Node Label, and Node Type.
+        Assert.Equal(3, WorkflowGraphEditor.FilterWorkflows(all, healthById, "   ", null).Count);
+        Assert.Equal([valid.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "crafting", null).Select(static w => w.Id));
+        Assert.Equal([unindexed.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "wf-unindexed", null).Select(static w => w.Id));
+        Assert.Equal([withWarn.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "orphan", null).Select(static w => w.Id));
+        Assert.Equal([withWarn.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "emit audit", null).Select(static w => w.Id));
+        Assert.Equal([withWarn.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "core.log", null).Select(static w => w.Id));
+        Assert.Equal([withWarn.Id], WorkflowGraphEditor.FilterWorkflows(all, healthById, "emit audit", WorkflowHealthStatus.Warnings).Select(static w => w.Id));
+        Assert.Empty(WorkflowGraphEditor.FilterWorkflows(all, healthById, "emit audit", WorkflowHealthStatus.Valid));
+    }
+
+    [Fact]
     public void SeededRandomEditingSequences_PreserveGraphInvariantsAcross200Runs()
     {
         var rng = new Random(20260422);

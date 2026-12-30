@@ -490,4 +490,73 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ImGui.TableSetupColumn(\"Contract\", ImGuiTableColumnFlags.WidthFixed, 138f * scale)", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("ImGuiHelpers.GlobalScale", workflowsSrc, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_CachesHealthEvaluationsAndPinOutputSerializationInDraw()
+    {
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+
+        // CatalogChanged must increment _registryVersion and unsubscribe in Dispose().
+        Assert.Contains("_registry.CatalogChanged += OnRegistryCatalogChanged;", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("_registry.CatalogChanged -= OnRegistryCatalogChanged;", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Increment(ref _registryVersion)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Read(ref _registryVersion)", workflowsSrc, StringComparison.Ordinal);
+
+        // DrawWorkflowsListView and DrawStructuredWorkflowEditor must use cached health helpers, never direct EvaluateHealth.
+        var listViewMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawWorkflowsListView\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var editorMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawStructuredWorkflowEditor\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var flowOrderMatch = Regex.Match(workflowsSrc, @"private\s+IReadOnlyList<FlowOrderedNode>\s+GetCachedFlowOrder\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var inspectorMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawSelectedNodeInspector\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+
+        Assert.True(listViewMatch.Success && editorMatch.Success && flowOrderMatch.Success && inspectorMatch.Success);
+
+        var listViewBody = listViewMatch.Groups["body"].Value;
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", listViewBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedWorkflowHealthMap(", listViewBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedFilteredWorkflows(", listViewBody, StringComparison.Ordinal);
+
+        var editorBody = editorMatch.Groups["body"].Value;
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", editorBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedEditorHealth(", editorBody, StringComparison.Ordinal);
+
+        var flowOrderBody = flowOrderMatch.Groups["body"].Value;
+        Assert.Contains("_cachedFlowRegistryVersion", flowOrderBody, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Read(ref _registryVersion)", flowOrderBody, StringComparison.Ordinal);
+
+        // DrawSelectedNodeInspector must cache serialized pin.Outputs by pin & Outputs reference, never re-serializing every frame.
+        var inspectorBody = inspectorMatch.Groups["body"].Value;
+        Assert.DoesNotContain("TextWrapped(WorkflowJson.Serialize(pin.Outputs))", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(pin, _cachedPinRef)", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(pin.Outputs, _cachedPinOutputsRef)", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedPinOutputsJson", inspectorBody, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(inspectorBody, @"WorkflowJson\.Serialize\(pin\.Outputs\)"));
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_UsesImGuiListClipperWithLeakFreeDestroyInLargeTables()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        // Never allow stack-allocated ImGuiListClipper (calling Destroy on stack struct corrupts native heap).
+        Assert.DoesNotContain("new ImGuiListClipper(", panelsSrc, StringComparison.Ordinal);
+
+        var createMatches = Regex.Matches(panelsSrc, @"ImGui\.ImGuiListClipper\(\)");
+        var destroyMatches = Regex.Matches(panelsSrc, @"clipper\.Destroy\(\)");
+        var finallyMatches = Regex.Matches(
+            panelsSrc,
+            @"finally\s*\{\s*if\s*\(!clipper\.IsNull\)\s*\{\s*clipper\.End\(\);\s*clipper\.Destroy\(\);\s*\}\s*\}",
+            RegexOptions.Singleline);
+
+        Assert.True(createMatches.Count >= 4, $"Expected >= 4 ImGuiListClipper tables (History Runs, Trace, History Logs, Console Logs), found {createMatches.Count}.");
+        Assert.Equal(createMatches.Count, destroyMatches.Count);
+        Assert.Equal(createMatches.Count, finallyMatches.Count);
+
+        // Clipped log/trace renderers must never use TextWrapped inside uniform-height table rows.
+        var logsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawLogsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var rowMatch = Regex.Match(panelsSrc, @"private\s+static\s+void\s+DrawSingleLineLogTableRow\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(logsMatch.Success && rowMatch.Success);
+        Assert.DoesNotContain("ImGui.TextWrapped(", logsMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("ImGui.TextWrapped(", rowMatch.Groups["body"].Value, StringComparison.Ordinal);
+    }
 }

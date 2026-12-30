@@ -54,19 +54,35 @@ public sealed partial class RunnerHudWindow
     private string? _ghostConfigLoadedNodeId;
     private string? _ghostConfigError;
     private readonly Dictionary<string, NodePinSnapshot> _editorTestPins = new(StringComparer.Ordinal);
+    private NodePinSnapshot? _cachedPinRef;
+    private IReadOnlyDictionary<string, WorkflowValue>? _cachedPinOutputsRef;
+    private string _cachedPinOutputsJson = string.Empty;
 
     // Bounded 50-step Undo/Redo history for the structured editor
     private readonly List<(WorkflowGraph Graph, long Version)> _undoStack = [];
     private readonly List<(WorkflowGraph Graph, long Version)> _redoStack = [];
 
-    // Version-keyed Flow sort & validation cache (zero per-frame allocations in Draw)
+    // Version-keyed Flow sort, health & validation cache (zero per-frame allocations in Draw)
     private long _cachedFlowEpoch = -1;
+    private long _cachedFlowRegistryVersion = -1;
     private IReadOnlyList<WorkflowGraph>? _cachedFlowWorkflowsRef;
+    private WorkflowHealthSummary? _cachedEditorHealth;
     private IReadOnlyList<FlowOrderedNode> _cachedFlowOrder = [];
     private readonly Dictionary<string, string> _cachedNodeDisplayTitles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _cachedOutEdgeCounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Errors, int Warnings, string Tooltip)> _cachedNodeValidation = new(StringComparer.Ordinal);
     private int _cachedUnreachableCount;
+
+    // Reference + registry-version keyed workflow list health & filter caches (zero per-frame re-validation in Draw)
+    private IReadOnlyList<WorkflowGraph>? _cachedWfHealthSource;
+    private long _cachedWfHealthRegistryVersion = -1;
+    private readonly Dictionary<string, WorkflowHealthSummary> _cachedWfHealthById = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<WorkflowGraph>? _cachedWfFilterSource;
+    private long _cachedWfFilterRegistryVersion = -1;
+    private string _cachedWfFilterQuery = string.Empty;
+    private WorkflowHealthStatus? _cachedWfFilterStatus;
+    private IReadOnlyList<WorkflowGraph> _cachedFilteredWorkflows = [];
 
     // Reference-keyed dependency index cache (zero per-frame allocations and zero disk I/O in Draw)
     private IReadOnlyList<WorkflowGraph>? _cachedDepIndexSource;
@@ -189,11 +205,85 @@ public sealed partial class RunnerHudWindow
         _editingSelectedNodeId = _editingWorkflow.Nodes.FirstOrDefault()?.Id;
     }
 
+    private void ClearPinOutputCache()
+    {
+        _cachedPinRef = null;
+        _cachedPinOutputsRef = null;
+        _cachedPinOutputsJson = string.Empty;
+    }
+
+    private void ClearEditorDerivedCaches()
+    {
+        _cachedFlowEpoch = -1;
+        _cachedFlowRegistryVersion = -1;
+        _cachedEditorHealth = null;
+        ClearPinOutputCache();
+    }
+
+    private Dictionary<string, WorkflowHealthSummary> GetCachedWorkflowHealthMap(
+        IReadOnlyList<WorkflowGraph> workflows,
+        long registryVersion)
+    {
+        if (ReferenceEquals(_cachedWfHealthSource, workflows) &&
+            _cachedWfHealthRegistryVersion == registryVersion)
+        {
+            return _cachedWfHealthById;
+        }
+
+        _cachedWfHealthById.Clear();
+        var resolver = new SnapshotWorkflowResolver(workflows);
+        for (var i = 0; i < workflows.Count; i++)
+        {
+            var wf = workflows[i];
+            _cachedWfHealthById[wf.Id] = WorkflowGraphEditor.EvaluateHealth(wf, _registry, resolver);
+        }
+
+        _cachedWfHealthSource = workflows;
+        _cachedWfHealthRegistryVersion = registryVersion;
+        return _cachedWfHealthById;
+    }
+
+    private IReadOnlyList<WorkflowGraph> GetCachedFilteredWorkflows(
+        IReadOnlyList<WorkflowGraph> workflows,
+        long registryVersion,
+        Dictionary<string, WorkflowHealthSummary> healthById,
+        string searchQuery,
+        WorkflowHealthStatus? statusFilter)
+    {
+        var trimmedQuery = (searchQuery ?? string.Empty).Trim();
+        if (ReferenceEquals(_cachedWfFilterSource, workflows) &&
+            _cachedWfFilterRegistryVersion == registryVersion &&
+            _cachedWfFilterStatus == statusFilter &&
+            string.Equals(_cachedWfFilterQuery, trimmedQuery, StringComparison.Ordinal))
+        {
+            return _cachedFilteredWorkflows;
+        }
+
+        _cachedFilteredWorkflows = WorkflowGraphEditor.FilterWorkflows(workflows, healthById, trimmedQuery, statusFilter);
+        _cachedWfFilterSource = workflows;
+        _cachedWfFilterRegistryVersion = registryVersion;
+        _cachedWfFilterQuery = trimmedQuery;
+        _cachedWfFilterStatus = statusFilter;
+        return _cachedFilteredWorkflows;
+    }
+
+    private WorkflowHealthSummary GetCachedEditorHealth(WorkflowGraph wf)
+    {
+        _ = GetCachedFlowOrder(wf);
+        return _cachedEditorHealth!;
+    }
+
     private IReadOnlyList<FlowOrderedNode> GetCachedFlowOrder(WorkflowGraph wf)
     {
         var workflows = Volatile.Read(ref _cachedWorkflows);
-        if (_cachedFlowEpoch == _flowCacheEpoch && ReferenceEquals(_cachedFlowWorkflowsRef, workflows))
+        var registryVersion = Interlocked.Read(ref _registryVersion);
+        if (_cachedFlowEpoch == _flowCacheEpoch &&
+            ReferenceEquals(_cachedFlowWorkflowsRef, workflows) &&
+            _cachedFlowRegistryVersion == registryVersion &&
+            _cachedEditorHealth is not null)
+        {
             return _cachedFlowOrder;
+        }
 
         var sorted = WorkflowFlowSorter.Sort(wf, _registry);
         _cachedFlowOrder = sorted;
@@ -222,7 +312,9 @@ public sealed partial class RunnerHudWindow
 
         _cachedNodeValidation.Clear();
         var resolver = new SnapshotWorkflowResolver(workflows);
-        var issues = WorkflowValidator.ValidateForRun(wf, _registry, resolver);
+        var health = WorkflowGraphEditor.EvaluateHealth(wf, _registry, resolver);
+        _cachedEditorHealth = health;
+        var issues = health.RunIssues;
         if (issues.Count > 0)
         {
             var errorsByNode = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -257,6 +349,7 @@ public sealed partial class RunnerHudWindow
         }
 
         _cachedFlowWorkflowsRef = workflows;
+        _cachedFlowRegistryVersion = registryVersion;
         _cachedFlowEpoch = _flowCacheEpoch;
         return sorted;
     }
@@ -271,7 +364,7 @@ public sealed partial class RunnerHudWindow
         _editingSavedVersion = 0;
         _nextEditVersion = 1;
         _flowCacheEpoch++;
-        _cachedFlowEpoch = -1;
+        ClearEditorDerivedCaches();
         _undoStack.Clear();
         _redoStack.Clear();
         _editingSelectedNodeId = cloned.Nodes.FirstOrDefault()?.Id;
@@ -298,6 +391,7 @@ public sealed partial class RunnerHudWindow
             _editingSavedVersion = 0;
             _undoStack.Clear();
             _redoStack.Clear();
+            ClearEditorDerivedCaches();
             SetFeedback("The open workflow was deleted externally.", isError: false);
             return;
         }
@@ -354,7 +448,6 @@ public sealed partial class RunnerHudWindow
     private void DrawWorkflowsListView()
     {
         var workflows = Volatile.Read(ref _cachedWorkflows);
-        var resolver = new SnapshotWorkflowResolver(workflows);
 
         UiTheme.DrawCard(IconFont, "wfListToolbarCard", "Workflows Workspace", () =>
         {
@@ -406,7 +499,9 @@ public sealed partial class RunnerHudWindow
 
         ImGui.Spacing();
 
-        var filtered = WorkflowGraphEditor.FilterWorkflows(workflows, _registry, resolver, _wfSearchQuery, _wfHealthFilter);
+        var registryVersion = Interlocked.Read(ref _registryVersion);
+        var healthById = GetCachedWorkflowHealthMap(workflows, registryVersion);
+        var filtered = GetCachedFilteredWorkflows(workflows, registryVersion, healthById, _wfSearchQuery, _wfHealthFilter);
 
         UiTheme.DrawCard(IconFont, "wfListTableCard", $"Saved Workflows ({filtered.Count} / {workflows.Count})", () =>
         {
@@ -431,7 +526,8 @@ public sealed partial class RunnerHudWindow
 
             foreach (var wf in filtered)
             {
-                var health = WorkflowGraphEditor.EvaluateHealth(wf, _registry, resolver);
+                if (!healthById.TryGetValue(wf.Id, out var health))
+                    continue;
                 ImGui.TableNextRow();
                 ImGui.PushID(wf.Id);
 
@@ -525,8 +621,7 @@ public sealed partial class RunnerHudWindow
     {
         var wf = _editingWorkflow!;
         var workflows = Volatile.Read(ref _cachedWorkflows);
-        var resolver = new SnapshotWorkflowResolver(workflows);
-        var health = WorkflowGraphEditor.EvaluateHealth(wf, _registry, resolver);
+        var health = GetCachedEditorHealth(wf);
         var dirty = IsEditorDirty;
 
         // Keyboard Undo/Redo shortcuts when not actively typing in a text input
@@ -542,12 +637,14 @@ public sealed partial class RunnerHudWindow
                 else UndoEditingWorkflow();
                 wf = _editingWorkflow!;
                 dirty = IsEditorDirty;
+                health = GetCachedEditorHealth(wf);
             }
             else if (ImGui.IsKeyPressed(ImGuiKey.Y, false))
             {
                 RedoEditingWorkflow();
                 wf = _editingWorkflow!;
                 dirty = IsEditorDirty;
+                health = GetCachedEditorHealth(wf);
             }
         }
 
@@ -558,6 +655,7 @@ public sealed partial class RunnerHudWindow
             _editingOriginalId = null;
             _undoStack.Clear();
             _redoStack.Clear();
+            ClearEditorDerivedCaches();
             return;
         }
 
@@ -655,6 +753,8 @@ public sealed partial class RunnerHudWindow
         if (!editorCtrlHeld && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             UiTheme.DrawWrappedTooltip("Hold Ctrl to enable Delete.");
 
+        wf = _editingWorkflow!;
+        health = GetCachedEditorHealth(wf);
         if (health.Status != WorkflowHealthStatus.Valid && !string.IsNullOrEmpty(health.FirstIssueMessage))
         {
             ImGui.Spacing();
@@ -693,7 +793,7 @@ public sealed partial class RunnerHudWindow
                 DrawEditorVariablesTab(wf);
                 break;
             case EditorSubTab.Overview:
-                DrawEditorOverviewTab(wf, health);
+                DrawEditorOverviewTab(wf, GetCachedEditorHealth(wf));
                 break;
         }
     }
@@ -1436,14 +1536,27 @@ public sealed partial class RunnerHudWindow
         var pin = _editorTestPins.TryGetValue(node.Id, out var tp)
             ? tp
             : (_runner.LatestSnapshot.NodePins.TryGetValue(node.Id, out var rp) ? rp : null);
-        if (pin is not null)
+        if (pin is null)
         {
+            if (_cachedPinRef is not null)
+                ClearPinOutputCache();
+        }
+        else
+        {
+            if (!ReferenceEquals(pin, _cachedPinRef) || !ReferenceEquals(pin.Outputs, _cachedPinOutputsRef))
+            {
+                _cachedPinRef = pin;
+                _cachedPinOutputsRef = pin.Outputs;
+                _cachedPinOutputsJson = WorkflowJson.Serialize(pin.Outputs);
+            }
+
+            var pinJson = _cachedPinOutputsJson;
             ImGui.Spacing();
             UiTheme.DrawCard(IconFont, "nodePinCard", $"Last Pin Output ({pin.Status.ToUpperInvariant()} · {pin.ElapsedMs:0.#}ms)", () =>
             {
                 if (!string.IsNullOrEmpty(pin.ErrorMessage))
                     ImGui.TextColored(UiTheme.ErrorColor, $"[{pin.ErrorCode}] {pin.ErrorMessage}");
-                ImGui.TextWrapped(WorkflowJson.Serialize(pin.Outputs));
+                ImGui.TextWrapped(pinJson);
             }, FontAwesomeIcon.Terminal);
         }
     }
@@ -2739,6 +2852,7 @@ public sealed partial class RunnerHudWindow
                     _editingOriginalId = null;
                     _editingVersion = 0;
                     _editingSavedVersion = 0;
+                    ClearEditorDerivedCaches();
                 }
             });
             _pendingDeleteWorkflow = null;
