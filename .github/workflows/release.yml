@@ -150,7 +150,7 @@ jobs:
       - name: Verify minimum .NET test floor
         shell: pwsh
         env:
-          MINIMUM_VALIDATION_TESTS: "937"
+          MINIMUM_VALIDATION_TESTS: "939"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -213,11 +213,13 @@ jobs:
           }
 
           $tapText = $tapLines -join "`n"
-          $testsMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '(?m)^# tests (\d+)\s*$')
-          $passMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '(?m)^# pass (\d+)\s*$')
-          $failMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '(?m)^# fail (\d+)\s*$')
-          $cancelledMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '(?m)^# cancelled (\d+)\s*$')
-          $skippedMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '(?m)^# skipped (\d+)\s*$')
+          $tapRegexOpts = [System.Text.RegularExpressions.RegexOptions]::Multiline -bor [System.Text.RegularExpressions.RegexOptions]::RightToLeft
+          $testsMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# tests (\d+)\s*$', $tapRegexOpts)
+          $passMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# pass (\d+)\s*$', $tapRegexOpts)
+          $failMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# fail (\d+)\s*$', $tapRegexOpts)
+          $cancelledMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# cancelled (\d+)\s*$', $tapRegexOpts)
+          $skippedMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# skipped (\d+)\s*$', $tapRegexOpts)
+          $todoMatch = [System.Text.RegularExpressions.Regex]::Match($tapText, '^# todo (\d+)\s*$', $tapRegexOpts)
           if (-not $testsMatch.Success -or -not $passMatch.Success -or -not $failMatch.Success) {
             throw 'Could not parse TAP summary counters (# tests / # pass / # fail) from node --test output.'
           }
@@ -226,10 +228,11 @@ jobs:
           $failCount = [int]$failMatch.Groups[1].Value
           $cancelledCount = if ($cancelledMatch.Success) { [int]$cancelledMatch.Groups[1].Value } else { 0 }
           $skippedCount = if ($skippedMatch.Success) { [int]$skippedMatch.Groups[1].Value } else { 0 }
+          $todoCount = if ($todoMatch.Success) { [int]$todoMatch.Groups[1].Value } else { 0 }
           $minimumWeb = [int]$env:MINIMUM_WEB_TESTS
-          Write-Host "Web JS tests executed: tests=$testsCount, pass=$passCount, fail=$failCount, cancelled=$cancelledCount, skipped=$skippedCount (floor=$minimumWeb)"
-          if ($failCount -gt 0 -or $cancelledCount -gt 0 -or $skippedCount -gt 0) {
-            throw "Expected 0 failed/cancelled/skipped JS tests, got fail=$failCount, cancelled=$cancelledCount, skipped=$skippedCount."
+          Write-Host "Web JS tests executed: tests=$testsCount, pass=$passCount, fail=$failCount, cancelled=$cancelledCount, skipped=$skippedCount, todo=$todoCount (floor=$minimumWeb)"
+          if ($failCount -gt 0 -or $cancelledCount -gt 0 -or $skippedCount -gt 0 -or $todoCount -gt 0 -or $passCount -ne $testsCount) {
+            throw "Expected all JS tests to pass with 0 fail/cancelled/skipped/todo, got tests=$testsCount, pass=$passCount, fail=$failCount, cancelled=$cancelledCount, skipped=$skippedCount, todo=$todoCount."
           }
           if ($passCount -lt $minimumWeb) {
             throw "Web JS test count regression: passed $passCount tests, below MINIMUM_WEB_TESTS=$minimumWeb."

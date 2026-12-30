@@ -8,12 +8,25 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$fullDest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination).TrimEnd(
-    [System.IO.Path]::DirectorySeparatorChar,
-    [System.IO.Path]::AltDirectorySeparatorChar
-)
-$destDll = Join-Path $fullDest 'Dalamud.dll'
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    throw 'Destination path must not be empty or whitespace.'
+}
+if ([string]::IsNullOrWhiteSpace($Url)) {
+    throw 'Download Url must not be empty or whitespace.'
+}
 
+$resolvedDest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+$fullDest = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($resolvedDest))
+$parentDir = Split-Path -Parent $fullDest
+if ([string]::IsNullOrWhiteSpace($parentDir)) {
+    throw "Destination cannot be a filesystem root: $fullDest."
+}
+
+if (Test-Path -LiteralPath $fullDest -PathType Leaf) {
+    throw "Destination '$fullDest' is an existing file, not a directory."
+}
+
+$destDll = Join-Path $fullDest 'Dalamud.dll'
 if ((Test-Path -LiteralPath $destDll -PathType Leaf) -and -not $Force) {
     $existingVer = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($destDll).FileVersion
     if ([string]::IsNullOrWhiteSpace($existingVer)) { $existingVer = 'unknown' }
@@ -22,12 +35,18 @@ if ((Test-Path -LiteralPath $destDll -PathType Leaf) -and -not $Force) {
     return
 }
 
+if ((Test-Path -LiteralPath $fullDest -PathType Container) -and -not $Force) {
+    $existingItems = @(Get-ChildItem -LiteralPath $fullDest -Force)
+    if ($existingItems.Count -gt 0) {
+        throw "Destination '$fullDest' already exists and is not empty (no Dalamud.dll found). Pass -Force to replace it or choose an empty folder."
+    }
+}
+
 if (-not $PSCmdlet.ShouldProcess($fullDest, "Download Dalamud libraries from $Url")) {
     return
 }
 
-$parentDir = Split-Path -Parent $fullDest
-if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
     New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
 }
 
