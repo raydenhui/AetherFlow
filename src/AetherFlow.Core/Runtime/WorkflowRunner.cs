@@ -1934,10 +1934,11 @@ public sealed class WorkflowRunner : IDisposable
         bool alwaysEmit = false)
     {
         var minSeverity = (LogSeverity)Volatile.Read(ref _minLogSeverity);
-        if (!LogLevelFilter.ShouldEmit(level, minSeverity, alwaysEmit))
+        var entrySeverity = LogLevelFilter.ParseEntrySeverity(level);
+        if (!LogLevelFilter.ShouldEmit(entrySeverity, minSeverity, alwaysEmit))
             return;
 
-        var entry = new RunLogEntry(_time.GetUtcNow(), level, nodeId, message, runId);
+        var entry = new RunLogEntry(_time.GetUtcNow(), LogLevelFilter.FormatEntryLevel(entrySeverity), nodeId, message, runId);
         _logs.Enqueue(entry);
         while (_logs.Count > MaxLogEntries)
             _logs.TryDequeue(out _);

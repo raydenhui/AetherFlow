@@ -44,6 +44,17 @@ public static class LogLevelFilter
         return LogSeverity.Info;
     }
 
+    public static string FormatEntryLevel(LogSeverity severity) => severity switch
+    {
+        LogSeverity.Debug => "DEBUG",
+        LogSeverity.Warn => "WARN",
+        LogSeverity.Error => "ERROR",
+        _ => "INFO"
+    };
+
+    public static string NormalizeEntryLevel(string? level)
+        => FormatEntryLevel(ParseEntrySeverity(level));
+
     /// <summary>
     /// Parses an emitted log entry level ("DEBUG", "INFO", "WARN"/"WARNING", "ERROR"; trimmed, case-insensitive).
     /// Unrecognized values default to <see cref="LogSeverity.Info"/>.
@@ -53,16 +64,37 @@ public static class LogLevelFilter
         if (string.IsNullOrWhiteSpace(level))
             return LogSeverity.Info;
 
-        var trimmed = level.AsSpan().Trim();
+        return TryParseKnownEntrySeverity(level.AsSpan().Trim(), out var severity)
+            ? severity
+            : LogSeverity.Info;
+    }
+
+    private static bool TryParseKnownEntrySeverity(ReadOnlySpan<char> trimmed, out LogSeverity severity)
+    {
         if (trimmed.Equals("DEBUG", StringComparison.OrdinalIgnoreCase))
-            return LogSeverity.Debug;
+        {
+            severity = LogSeverity.Debug;
+            return true;
+        }
+        if (trimmed.Equals("INFO", StringComparison.OrdinalIgnoreCase))
+        {
+            severity = LogSeverity.Info;
+            return true;
+        }
         if (trimmed.Equals("WARN", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Equals("WARNING", StringComparison.OrdinalIgnoreCase))
-            return LogSeverity.Warn;
+        {
+            severity = LogSeverity.Warn;
+            return true;
+        }
         if (trimmed.Equals("ERROR", StringComparison.OrdinalIgnoreCase))
-            return LogSeverity.Error;
+        {
+            severity = LogSeverity.Error;
+            return true;
+        }
 
-        return LogSeverity.Info;
+        severity = LogSeverity.Info;
+        return false;
     }
 
     public static bool ShouldEmit(LogSeverity entrySeverity, LogSeverity minimumSeverity, bool alwaysEmit = false)
@@ -72,8 +104,8 @@ public static class LogLevelFilter
         => alwaysEmit || ShouldEmit(ParseEntrySeverity(entryLevel), minimumSeverity, alwaysEmit: false);
 
     /// <summary>
-    /// Case-insensitive filter for console log viewers matching level filter ("ALL" or exact level)
-    /// and optional substring search across message, node ID, or level.
+    /// Case-insensitive filter for console log viewers matching level filter ("ALL" or canonical severity/level)
+    /// and optional substring search across message, node ID, canonical level, or raw level.
     /// </summary>
     public static bool MatchesFilter(
         string? entryLevel,
@@ -82,12 +114,24 @@ public static class LogLevelFilter
         string? levelFilter,
         string? searchQuery)
     {
-        var level = string.IsNullOrWhiteSpace(entryLevel) ? DefaultMinimumLevel : entryLevel.Trim();
-        if (!string.IsNullOrWhiteSpace(levelFilter) &&
-            !string.Equals(levelFilter.Trim(), "ALL", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(level, levelFilter.Trim(), StringComparison.OrdinalIgnoreCase))
+        var entrySeverity = ParseEntrySeverity(entryLevel);
+        var canonicalLevel = FormatEntryLevel(entrySeverity);
+
+        if (!string.IsNullOrWhiteSpace(levelFilter))
         {
-            return false;
+            var trimmedFilter = levelFilter.AsSpan().Trim();
+            if (!trimmedFilter.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryParseKnownEntrySeverity(trimmedFilter, out var filterSeverity))
+                {
+                    if (entrySeverity != filterSeverity)
+                        return false;
+                }
+                else if (!canonicalLevel.AsSpan().Equals(trimmedFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
         }
 
         var query = (searchQuery ?? string.Empty).Trim();
@@ -96,7 +140,8 @@ public static class LogLevelFilter
 
         return (message?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
                (nodeId?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-               level.Contains(query, StringComparison.OrdinalIgnoreCase);
+               canonicalLevel.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+               (entryLevel?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
     /// <summary>
@@ -109,10 +154,10 @@ public static class LogLevelFilter
         string? nodeId,
         string? message)
     {
-        var upperLevel = string.IsNullOrWhiteSpace(level) ? DefaultMinimumLevel : level.Trim().ToUpperInvariant();
+        var canonicalLevel = NormalizeEntryLevel(level);
         var time = localTimestamp.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         return string.IsNullOrWhiteSpace(nodeId)
-            ? $"[{time}] [{upperLevel}] {message ?? string.Empty}"
-            : $"[{time}] [{upperLevel}] [{nodeId.Trim()}] {message ?? string.Empty}";
+            ? $"[{time}] [{canonicalLevel}] {message ?? string.Empty}"
+            : $"[{time}] [{canonicalLevel}] [{nodeId.Trim()}] {message ?? string.Empty}";
     }
 }

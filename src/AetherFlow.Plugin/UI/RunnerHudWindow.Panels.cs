@@ -1134,6 +1134,7 @@ public sealed partial class RunnerHudWindow
                                 var step = detail.Trace[i];
                                 var indent = step.Depth > 0 ? new string(' ', step.Depth * 2) : string.Empty;
                                 var label = string.IsNullOrWhiteSpace(step.NodeLabel) ? step.NodeId : step.NodeLabel;
+                                var statusText = CollapseNewlines(step.Status).ToUpperInvariant();
                                 var color = string.Equals(step.Status, "faulted", StringComparison.OrdinalIgnoreCase)
                                     ? UiTheme.ErrorColor
                                     : UiTheme.ActiveGreenColor;
@@ -1150,13 +1151,13 @@ public sealed partial class RunnerHudWindow
                                 if (ImGui.IsItemHovered())
                                 {
                                     var tip = hasError
-                                        ? $"#{step.Seq} {label} ({step.NodeId}) · {step.Status.ToUpperInvariant()} · {step.ElapsedMs}ms\n{fullError}"
-                                        : $"#{step.Seq} {label} ({step.NodeId}) · {step.Status.ToUpperInvariant()} · {step.ElapsedMs}ms";
+                                        ? $"#{step.Seq} {label} ({step.NodeId}) · {statusText} · {step.ElapsedMs}ms\n{fullError}"
+                                        : $"#{step.Seq} {label} ({step.NodeId}) · {statusText} · {step.ElapsedMs}ms";
                                     UiTheme.DrawWrappedTooltip(tip, 480f);
                                 }
 
                                 ImGui.TableNextColumn();
-                                ImGui.TextColored(color, $"[{step.Status.ToUpperInvariant()}] {step.ElapsedMs}ms");
+                                ImGui.TextColored(color, $"[{statusText}] {step.ElapsedMs}ms");
 
                                 ImGui.TableNextColumn();
                                 if (hasError)
@@ -1389,19 +1390,17 @@ public sealed partial class RunnerHudWindow
             .Replace('\r', ' ');
     }
 
-    private static Vector4 LogLevelColor(string upperLevel) => upperLevel switch
+    private static Vector4 LogLevelColor(string? level) => LogLevelFilter.ParseEntrySeverity(level) switch
     {
-        "ERROR" => UiTheme.ErrorColor,
-        "WARN" => UiTheme.WarningColor,
-        "DEBUG" => UiTheme.MutedTextColor,
+        LogSeverity.Error => UiTheme.ErrorColor,
+        LogSeverity.Warn => UiTheme.WarningColor,
+        LogSeverity.Debug => UiTheme.MutedTextColor,
         _ => UiTheme.InfoAccentColor
     };
 
     private static void DrawSingleLineLogTableRow(RunLogEntry entry)
     {
-        var upperLevel = string.IsNullOrWhiteSpace(entry.Level)
-            ? "INFO"
-            : entry.Level.Trim().ToUpperInvariant();
+        var upperLevel = LogLevelFilter.NormalizeEntryLevel(entry.Level);
         var timeText = entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss");
 
         ImGui.TableNextRow();

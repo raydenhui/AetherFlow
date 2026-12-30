@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Runtime;
@@ -296,6 +297,116 @@ public sealed class WorkflowRunnerLogLevelTests : IDisposable
         Assert.Equal("INFO", runner.LogLevel);
         runner.SetLogLevel(null);
         Assert.Equal("INFO", runner.LogLevel);
+    }
+
+    [Fact]
+    public async Task WorkflowRunner_AppendLog_NormalizesAliasesPaddedNullAndUnknownLevelsAcrossAllSinks()
+    {
+        var registry = new BuiltInNodeRegistry();
+        var gw = new FakeGameGateway();
+        using var history = new ExecutionHistoryStore(Path.Combine(_tempDir, "hist-norm"), persistEnabled: true, maxRecords: 20);
+        using var runner = new WorkflowRunner(registry, gw, historyStore: history, logLevel: "INFO");
+
+        var pushed = new ConcurrentQueue<RunLogEntry>();
+        runner.LogAdded += pushed.Enqueue;
+
+        var wf = new WorkflowGraph
+        {
+            Id = "wf-norm-levels",
+            Name = "Normalized Levels Test",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n-warning",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["level"] = WorkflowValue.FromString("warning"),
+                        ["message"] = WorkflowValue.FromString("alias-warning")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n-padded",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["level"] = WorkflowValue.FromString("  warn  "),
+                        ["message"] = WorkflowValue.FromString("padded-warn")
+                    }
+                },
+                new WorkflowNode
+                {
+                    Id = "n-unknown",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["level"] = WorkflowValue.FromString("UNKNOWN"),
+                        ["message"] = WorkflowValue.FromString("unknown-level")
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "n-warning", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "n-warning", FromPort = "exec.out", ToNode = "n-padded", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e3", FromNode = "n-padded", FromPort = "exec.out", ToNode = "n-unknown", ToPort = "exec.in" }
+            ]
+        };
+
+        runner.SetBreakpoints(["n-unknown"]);
+        var pausedAtUnknown = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.SnapshotChanged += snap =>
+        {
+            if (snap.Status == RunStatus.Paused && snap.ActiveNodeId == "n-unknown")
+                pausedAtUnknown.TrySetResult(true);
+        };
+
+        var runTask = runner.StartAsync(wf);
+        await pausedAtUnknown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        runner.Pause("pause-with-null-level", logLevel: null!, forceLog: false);
+        runner.Pause("pause-with-warning-alias", logLevel: "warning", forceLog: true);
+        runner.Resume();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await history.FlushAsync();
+
+        var summaries = history.GetSummaries();
+        Assert.Single(summaries);
+        var detail = await history.GetDetailAsync(summaries[0].RunId);
+        Assert.NotNull(detail);
+
+        IReadOnlyList<RunLogEntry>[] allSinks = [runner.RecentLogs, pushed.ToArray(), detail!.Logs];
+        foreach (var sink in allSinks)
+        {
+            Assert.All(sink, e =>
+            {
+                Assert.NotNull(e.Level);
+                Assert.Contains(e.Level, new[] { "DEBUG", "INFO", "WARN", "ERROR" });
+            });
+
+            var warningEntry = Assert.Single(sink, e => e.Message == "alias-warning");
+            Assert.Equal("WARN", warningEntry.Level);
+            Assert.True(LogLevelFilter.MatchesFilter(warningEntry.Level, warningEntry.NodeId, warningEntry.Message, "WARN", ""));
+
+            var paddedEntry = Assert.Single(sink, e => e.Message == "padded-warn");
+            Assert.Equal("WARN", paddedEntry.Level);
+            Assert.True(LogLevelFilter.MatchesFilter(paddedEntry.Level, paddedEntry.NodeId, paddedEntry.Message, "WARN", ""));
+
+            var unknownEntry = Assert.Single(sink, e => e.Message == "unknown-level");
+            Assert.Equal("INFO", unknownEntry.Level);
+            Assert.True(LogLevelFilter.MatchesFilter(unknownEntry.Level, unknownEntry.NodeId, unknownEntry.Message, "INFO", ""));
+
+            var nullPauseEntry = Assert.Single(sink, e => e.Message == "pause-with-null-level");
+            Assert.Equal("INFO", nullPauseEntry.Level);
+            Assert.True(LogLevelFilter.MatchesFilter(nullPauseEntry.Level, nullPauseEntry.NodeId, nullPauseEntry.Message, "INFO", ""));
+
+            var warningPauseEntry = Assert.Single(sink, e => e.Message == "pause-with-warning-alias");
+            Assert.Equal("WARN", warningPauseEntry.Level);
+            Assert.True(LogLevelFilter.MatchesFilter(warningPauseEntry.Level, warningPauseEntry.NodeId, warningPauseEntry.Message, "WARN", ""));
+        }
     }
 
     private static BuiltInNodeRegistry CreateRegistryWithDebugNode()
