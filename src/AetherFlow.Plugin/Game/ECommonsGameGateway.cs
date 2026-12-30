@@ -380,6 +380,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     public Task<bool> TryInteractNpcAsync(uint dataId, float maxDistance, CancellationToken ct)
         => DispatchAsync(() =>
         {
+            if (_condition[ConditionFlag.BetweenAreas]) return false;
             var player = _objectTable.LocalPlayer;
             if (player is null) return false;
 
@@ -387,8 +388,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             var bestDist = float.MaxValue;
             foreach (var obj in _objectTable)
             {
-                if (obj.BaseId != dataId || !obj.IsTargetable) continue;
-                var d = Vector3.Distance(player.Position, obj.Position);
+                if (obj.Address == nint.Zero || obj.BaseId != dataId || !obj.IsTargetable) continue;
+                var d = MathF.Max(0f, Vector3.Distance(player.Position, obj.Position) - obj.HitboxRadius);
                 if (d <= maxDistance && d < bestDist)
                 {
                     best = obj;
@@ -396,7 +397,7 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
                 }
             }
 
-            if (best is null) return false;
+            if (best is null || best.Address == nint.Zero) return false;
 
             _targetManager.Target = best;
             var ts = TargetSystem.Instance();

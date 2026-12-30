@@ -14,6 +14,7 @@ public sealed class TriggerEventPump : IDisposable
     private readonly IKeyState _keyState;
     private readonly ITriggerEngine _engine;
 
+    private ActiveHotkeyBinding[]? _lastBindings;
     private bool[] _latches = new bool[32];
     private int _disposed;
 
@@ -30,6 +31,12 @@ public sealed class TriggerEventPump : IDisposable
     {
         var bindings = _engine.GetActiveHotkeys();
         var count = bindings.Length;
+        if (!ReferenceEquals(bindings, _lastBindings))
+        {
+            ClearLatches();
+            _lastBindings = bindings;
+        }
+
         if (count == 0)
         {
             ClearLatches();

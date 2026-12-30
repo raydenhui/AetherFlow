@@ -11,8 +11,6 @@ namespace AetherFlow.Core.Expressions;
 /// </summary>
 public static class ExpressionDataHelpers
 {
-    private static readonly JsonSerializerOptions IndentedOptions = new() { WriteIndented = true };
-
     public static bool TryInvoke(string lowerName, WorkflowValue[] args, out WorkflowValue result)
     {
         switch (lowerName)
@@ -63,7 +61,7 @@ public static class ExpressionDataHelpers
                 result = EvalSum(args);
                 return true;
 
-            // Strings / Math / Types (9)
+            // Strings / Math / Types (15)
             case "split":
                 result = EvalSplit(args);
                 return true;
@@ -79,8 +77,26 @@ public static class ExpressionDataHelpers
             case "upper":
                 result = WorkflowValue.FromString(args.Length >= 1 ? args[0].AsString().ToUpperInvariant() : string.Empty);
                 return true;
+            case "replace":
+                result = EvalReplace(args);
+                return true;
+            case "startswith":
+                result = WorkflowValue.FromBool(args.Length >= 2 && args[0].AsString().StartsWith(args[1].AsString(), StringComparison.Ordinal));
+                return true;
+            case "endswith":
+                result = WorkflowValue.FromBool(args.Length >= 2 && args[0].AsString().EndsWith(args[1].AsString(), StringComparison.Ordinal));
+                return true;
             case "round":
                 result = EvalRound(args);
+                return true;
+            case "floor":
+                result = EvalFloor(args);
+                return true;
+            case "ceil":
+                result = EvalCeil(args);
+                return true;
+            case "abs":
+                result = EvalAbs(args);
                 return true;
             case "coalesce":
                 result = EvalCoalesce(args);
@@ -455,6 +471,52 @@ public static class ExpressionDataHelpers
         }
 
         return WorkflowValue.FromDouble(rounded);
+    }
+
+    public static WorkflowValue EvalReplace(WorkflowValue[] args)
+    {
+        if (args.Length == 0)
+            return WorkflowValue.FromString(string.Empty);
+        var source = args[0].AsString();
+        if (args.Length < 2)
+            return WorkflowValue.FromString(source);
+        var oldVal = args[1].AsString();
+        if (oldVal.Length == 0)
+            return WorkflowValue.FromString(source);
+        var newVal = args.Length >= 3 ? args[2].AsString() : string.Empty;
+        return WorkflowValue.FromString(source.Replace(oldVal, newVal, StringComparison.Ordinal));
+    }
+
+    public static WorkflowValue EvalFloor(WorkflowValue[] args)
+    {
+        var d = args.Length >= 1 ? args[0].AsDouble(double.NaN) : double.NaN;
+        if (!double.IsFinite(d))
+            return WorkflowValue.Null;
+        var f = Math.Floor(d);
+        return f >= long.MinValue && f <= 9223372036854775000.0
+            ? WorkflowValue.FromInt((long)f)
+            : WorkflowValue.FromDouble(f);
+    }
+
+    public static WorkflowValue EvalCeil(WorkflowValue[] args)
+    {
+        var d = args.Length >= 1 ? args[0].AsDouble(double.NaN) : double.NaN;
+        if (!double.IsFinite(d))
+            return WorkflowValue.Null;
+        var c = Math.Ceiling(d);
+        return c >= long.MinValue && c <= 9223372036854775000.0
+            ? WorkflowValue.FromInt((long)c)
+            : WorkflowValue.FromDouble(c);
+    }
+
+    public static WorkflowValue EvalAbs(WorkflowValue[] args)
+    {
+        if (args.Length < 1)
+            return WorkflowValue.Null;
+        if (args[0].Kind == WorkflowValueKind.Int && args[0].IntValue != long.MinValue)
+            return WorkflowValue.FromInt(Math.Abs(args[0].IntValue));
+        var d = args[0].AsDouble(double.NaN);
+        return double.IsFinite(d) ? WorkflowValue.FromDouble(Math.Abs(d)) : WorkflowValue.Null;
     }
 
     public static WorkflowValue EvalCoalesce(WorkflowValue[] args)

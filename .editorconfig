@@ -1,0 +1,32 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{js,mjs,json,yml,yaml,css,html,md}]
+indent_size = 2
+
+[*.ps1]
+indent_size = 2
+
+[*.cs]
+# Intentional C#-only plugin conventions & public API preservation
+dotnet_diagnostic.CA1068.severity = none
+dotnet_diagnostic.CA1711.severity = none
+dotnet_diagnostic.CA1716.severity = none
+dotnet_diagnostic.CA1720.severity = none
+dotnet_diagnostic.CA1805.severity = none
+dotnet_diagnostic.CA1859.severity = none
+
+[tests/**/*.cs]
+# AGENTS.md mandates Method_Behaviour_WhenCondition test naming
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1305.severity = none
+dotnet_diagnostic.CA1861.severity = none
+dotnet_diagnostic.CA1826.severity = none
+dotnet_diagnostic.CA2201.severity = none

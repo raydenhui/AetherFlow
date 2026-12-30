@@ -1360,7 +1360,8 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             var ctx = new ExpressionContext(
                 vars,
                 new Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>(StringComparer.Ordinal),
-                _watchedGateway);
+                _watchedGateway,
+                Time: _time);
 
             var result = await _expressions.EvaluateAsync(condition, ctx, ct).ConfigureAwait(false);
             return result.AsBool();
@@ -1721,7 +1722,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            while (_wakeSignal.Wait(0)) { }
+            while (_wakeSignal.Wait(0, CancellationToken.None)) { }
 
             try
             {
@@ -1739,7 +1740,7 @@ public sealed class WorkflowTriggerEngine : ITriggerEngine, IDisposable
             if (ct.IsCancellationRequested)
                 break;
 
-            if (_wakeSignal.Wait(0))
+            if (_wakeSignal.Wait(0, CancellationToken.None))
                 continue;
 
             var delayMs = ComputeLoopDelayMs();

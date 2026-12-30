@@ -15,7 +15,8 @@ public sealed record ExpressionContext(
     IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs = null,
     WorkflowValue? CurrentItem = null,
     long? CurrentIndex = null,
-    WorkflowValue? Trigger = null);
+    WorkflowValue? Trigger = null,
+    TimeProvider? Time = null);
 
 public sealed class ExpressionException(string message) : Exception(message);
 
@@ -1314,6 +1315,10 @@ public sealed class ExpressionEvaluator
                         value = WorkflowValue.FromBool(snap.IsInCutscene);
                         consumedSteps = 1;
                         return true;
+                    case "clientlanguage":
+                        value = WorkflowValue.FromString(snap.ClientLanguage ?? "en");
+                        consumedSteps = 1;
+                        return true;
                     case "pos":
                         if (keys.Count >= 2)
                         {
@@ -1733,6 +1738,13 @@ public sealed class ExpressionEvaluator
 
                 if (ExpressionDataHelpers.TryInvoke(lower, evalArgs, out var helperVal))
                     return helperVal;
+
+                if (string.Equals(lower, "now", StringComparison.Ordinal))
+                {
+                    if (evalArgs.Length != 0)
+                        throw new ExpressionException("now() takes no arguments.");
+                    return WorkflowValue.FromInt((ctx.Time ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds());
+                }
 
                 return lower switch
                 {

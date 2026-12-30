@@ -5,9 +5,6 @@
          expression evaluator, JSON schema, and Wine-safe loopback WebSocket bridge run and
          test natively offline on both Linux and Windows. -->
     <TargetFramework>net10.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
     <RootNamespace>AetherFlow.Core</RootNamespace>
     <AssemblyName>AetherFlow.Core</AssemblyName>
     <IsPackable>false</IsPackable>

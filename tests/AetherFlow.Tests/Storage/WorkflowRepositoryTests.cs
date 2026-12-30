@@ -96,6 +96,10 @@ public sealed class WorkflowRepositoryTests : IDisposable
     [InlineData("a", true)]
     [InlineData("workflow_1-A", true)]
     [InlineData("1234567890123456789012345678901234567890123456789012345678901234", true)] // 64 chars
+    [InlineData("control", true)]
+    [InlineData("com10", true)]
+    [InlineData("nullify", true)]
+    [InlineData("lpt0", true)]
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData("12345678901234567890123456789012345678901234567890123456789012345", false)] // 65 chars
@@ -103,6 +107,14 @@ public sealed class WorkflowRepositoryTests : IDisposable
     [InlineData("has space", false)]
     [InlineData("has.dot", false)]
     [InlineData("null\0byte", false)]
+    [InlineData("CON", false)]
+    [InlineData("prn", false)]
+    [InlineData("AUX", false)]
+    [InlineData("NUL", false)]
+    [InlineData("COM1", false)]
+    [InlineData("com9", false)]
+    [InlineData("LPT1", false)]
+    [InlineData("lpt9", false)]
     public void EnforcesSafeIdBoundaries(string id, bool shouldBeValid)
     {
         Assert.Equal(shouldBeValid, WorkflowGraph.IsValidId(id));
@@ -112,6 +124,26 @@ public sealed class WorkflowRepositoryTests : IDisposable
             Assert.Null(repo.Get(id));
         else
             Assert.Throws<ArgumentException>(() => repo.Get(id));
+    }
+
+    [Fact]
+    public void Get_ReturnsNullEvictsCacheAndEmitsWarningOnCorruptJson()
+    {
+        var warnings = new List<string>();
+        var repo = new WorkflowRepository(_tempDir, onWarning: warnings.Add);
+
+        var valid = GraphBuilders.MinimalWorkflow("will-corrupt", "Valid First");
+        repo.Save(valid);
+        Assert.NotNull(repo.Get("will-corrupt"));
+
+        var filePath = Path.Combine(_tempDir, "will-corrupt.json");
+        File.WriteAllText(filePath, "{ not valid json");
+        // Bump mtime so cache re-reads the corrupted file even on coarse filesystems.
+        File.SetLastWriteTimeUtc(filePath, DateTime.UtcNow.AddSeconds(5));
+
+        var result = repo.Get("will-corrupt");
+        Assert.Null(result);
+        Assert.Single(warnings);
     }
 
     public void Dispose()

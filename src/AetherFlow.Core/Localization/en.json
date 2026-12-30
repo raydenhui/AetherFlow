@@ -249,6 +249,8 @@
   "hud.sessionLogPath": "Session Log File",
   "hud.copySessionLogPath": "Copy Session Log Path",
   "hud.copyLogs": "Copy Logs",
+  "hud.holdCtrlClearHistory": "Hold Ctrl to clear stored execution history.",
+  "hud.noRunsRecorded": "No completed runs recorded yet.",
   "common.close": "Close",
   "common.cancel": "Cancel",
   "common.confirm": "Confirm",

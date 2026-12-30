@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
@@ -168,7 +169,7 @@ public sealed partial class RunnerHudWindow
                         var item = _capturedInventoryItems[i];
                         if (q.Length > 0 &&
                             !item.Name.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                            !item.ItemId.ToString().Contains(q, StringComparison.Ordinal))
+                            !item.ItemId.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal))
                         {
                             continue;
                         }
@@ -339,7 +340,7 @@ public sealed partial class RunnerHudWindow
                     var leve = _capturedLeves[i];
                     if (q.Length > 0 &&
                         !leve.Title.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                        !leve.LeveId.ToString().Contains(q, StringComparison.Ordinal))
+                        !leve.LeveId.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal))
                     {
                         continue;
                     }

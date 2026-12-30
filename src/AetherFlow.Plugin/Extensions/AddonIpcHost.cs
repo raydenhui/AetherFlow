@@ -24,7 +24,6 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
     public const string GateOnHostReady = "AetherFlow.OnHostReady";
 
     private const int MaintenanceTickMs = 250;
-    private static readonly long PluginCacheTtlTicks = Stopwatch.Frequency; // 1 second
 
     private sealed class AddonCallGateClients
     {
@@ -37,8 +36,8 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
     private readonly IDalamudPluginInterface _pluginInterface;
     private readonly MainThreadMicroDispatcher _dispatcher;
     private readonly AetherFlowLog _log;
+    private readonly LoadedPluginCache _pluginCache;
     private readonly ConcurrentDictionary<string, AddonCallGateClients> _clientCache = new(StringComparer.Ordinal);
-    private readonly object _pluginCacheLock = new();
 
     private readonly ICallGateProvider<int> _apiVersionGate;
     private readonly ICallGateProvider<string, string> _registerAddonGate;
@@ -47,21 +46,21 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
     private readonly ICallGateProvider<int, object> _onHostReadyGate;
 
     private BackgroundPeriodicWorker? _maintenanceWorker;
-    private HashSet<string> _loadedPluginNames = new(StringComparer.OrdinalIgnoreCase);
-    private long _pluginCacheExpiresAt;
     private int _started;
     private int _disposed;
 
-    public AddonIpcHost(
+    internal AddonIpcHost(
         IDalamudPluginInterface pluginInterface,
         BuiltInNodeRegistry registry,
         IExternalStateStore stateStore,
         MainThreadMicroDispatcher dispatcher,
-        AetherFlowLog log)
+        AetherFlowLog log,
+        LoadedPluginCache? pluginCache = null)
     {
         _pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _pluginCache = pluginCache ?? new LoadedPluginCache(_pluginInterface);
 
         Manager = new Tier3AddonManager(
             registry,
@@ -135,47 +134,10 @@ public sealed class AddonIpcHost : ITier3AddonTransport, IDisposable
     }
 
     public void InvalidatePluginCache()
-        => Volatile.Write(ref _pluginCacheExpiresAt, 0);
+        => _pluginCache.Invalidate();
 
     public bool IsPluginLoaded(string pluginInternalName)
-    {
-        if (string.IsNullOrWhiteSpace(pluginInternalName))
-            return true;
-
-        var now = Stopwatch.GetTimestamp();
-        var loaded = Volatile.Read(ref _loadedPluginNames);
-        if (now >= Volatile.Read(ref _pluginCacheExpiresAt))
-            loaded = RefreshLoadedPlugins(now);
-
-        return loaded.Contains(pluginInternalName.Trim());
-    }
-
-    private HashSet<string> RefreshLoadedPlugins(long now)
-    {
-        lock (_pluginCacheLock)
-        {
-            if (now < Volatile.Read(ref _pluginCacheExpiresAt))
-                return Volatile.Read(ref _loadedPluginNames);
-
-            var next = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (var p in _pluginInterface.InstalledPlugins)
-                {
-                    if (p.IsLoaded && !string.IsNullOrWhiteSpace(p.InternalName))
-                        next.Add(p.InternalName.Trim());
-                }
-            }
-            catch
-            {
-                // Treat query errors conservatively as empty loaded set.
-            }
-
-            Volatile.Write(ref _loadedPluginNames, next);
-            Volatile.Write(ref _pluginCacheExpiresAt, now + PluginCacheTtlTicks);
-            return next;
-        }
-    }
+        => _pluginCache.IsPluginLoaded(pluginInternalName);
 
     public Task<string> InvokeStartAsync(
         string ipcPrefix,

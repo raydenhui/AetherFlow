@@ -171,8 +171,7 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
 
         lock (_gate)
         {
-            if (_disposed)
-                throw new ObjectDisposedException(nameof(DeclarativePackManager));
+            ObjectDisposedException.ThrowIf(_disposed, this);
 
             Directory.CreateDirectory(baseDir);
             if (!overwrite && File.Exists(destPath))

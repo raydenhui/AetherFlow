@@ -168,19 +168,29 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 return cached.Graph;
             }
 
-            var migrated = WorkflowSchemaMigration.DeserializeAndMigrate(File.ReadAllText(path));
-            if (!migrated.Success)
+            try
+            {
+                var migrated = WorkflowSchemaMigration.DeserializeAndMigrate(File.ReadAllText(path));
+                if (!migrated.Success)
+                {
+                    _cache.Remove(path);
+                    _onWarning?.Invoke($"Failed to load workflow '{id}': {migrated.Error ?? "invalid JSON"}");
+                    return null;
+                }
+
+                var wf = migrated.Workflow;
+                if (wf is not null)
+                    _cache[path] = (lastWriteUtc, length, wf);
+                else
+                    _cache.Remove(path);
+                return wf;
+            }
+            catch (Exception ex)
             {
                 _cache.Remove(path);
-                throw new InvalidDataException(migrated.Error ?? $"Failed to load workflow '{id}'.");
+                _onWarning?.Invoke($"Failed to load workflow '{id}': {ex.Message}");
+                return null;
             }
-
-            var wf = migrated.Workflow;
-            if (wf is not null)
-                _cache[path] = (lastWriteUtc, length, wf);
-            else
-                _cache.Remove(path);
-            return wf;
         }
     }
 

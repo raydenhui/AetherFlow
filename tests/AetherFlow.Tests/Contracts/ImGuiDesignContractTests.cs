@@ -58,7 +58,8 @@ public sealed class ImGuiDesignContractTests
             {
                 // Remove background task invocation bodies (`RunBackgroundIo(...)` and `Task.Run(...)`)
                 // using balanced parentheses so lambdas off the render thread do not trigger false positives.
-                var body = StripBalancedCall(m.Groups["body"].Value, "RunBackgroundIo");
+                var body = StripBalancedCall(m.Groups["body"].Value, "RunBackgroundIoAsync");
+                body = StripBalancedCall(body, "RunBackgroundIo");
                 body = StripBalancedCall(body, "Task.Run");
 
                 Assert.DoesNotContain("_repository.ListAll", body, StringComparison.Ordinal);
@@ -91,6 +92,15 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("Directory.", body, StringComparison.Ordinal);
             }
         }
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_HasZeroBlockingGetAwaiterGetResult()
+    {
+        var path = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs");
+        var src = File.ReadAllText(path);
+        Assert.DoesNotContain(".GetAwaiter().GetResult()", src, StringComparison.Ordinal);
+        Assert.Contains("RunBackgroundIoAsync(", src, StringComparison.Ordinal);
     }
 
     [Fact]

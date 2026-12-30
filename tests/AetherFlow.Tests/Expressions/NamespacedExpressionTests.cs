@@ -122,6 +122,21 @@ public sealed class NamespacedExpressionTests
     }
 
     [Fact]
+    public async Task CharacterClientLanguage_ReadsSnapshotAndExistsInCatalog()
+    {
+        var gw = new FakeGameGateway
+        {
+            LatestSnapshot = new GameStateSnapshot { ClientLanguage = "ja" }
+        };
+        var ctx = CreateContext(gw: gw);
+
+        Assert.Equal("ja", (await _eval.EvaluateAsync("character.clientLanguage", ctx, CancellationToken.None)).AsString());
+        Assert.Contains(
+            ExpressionCatalog.BuiltInSymbols,
+            static s => string.Equals(s.Id, "character.clientLanguage", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ZeroArgCallTolerance_AllowsEmptyParensAndRejectsArgumentsOnProperties()
     {
         var gw = new FakeGameGateway

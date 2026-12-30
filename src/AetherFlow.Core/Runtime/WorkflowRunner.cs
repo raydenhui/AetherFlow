@@ -243,7 +243,8 @@ public sealed class WorkflowRunner : IDisposable
                 LastNodeOutputs: lastNodeOutputs,
                 CurrentItem: liveFrame?.CurrentItem,
                 CurrentIndex: liveFrame?.CurrentIndex,
-                Trigger: triggerVal);
+                Trigger: triggerVal,
+                Time: _time);
 
             if (isTemplate)
             {
