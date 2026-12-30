@@ -1,27 +1,11 @@
 <#
 .SYNOPSIS
     Builds AetherFlow and links the output into a Dalamud dev plugin folder.
-
 .DESCRIPTION
-    Builds AetherFlow (Debug by default) and creates a directory junction on Windows
-    or symbolic link on Linux/macOS inside the Dalamud dev plugin folder so the game
-    loads the build output directly.
-
-    Add the dev plugin folder once in Dalamud settings (/xlsettings -> Experimental
-    -> Dev Plugin Locations). Running this script twice is safe.
-
-.PARAMETER DevPluginPath
-    The Dalamud dev plugin folder (for example: "$env:APPDATA\XIVLauncher\devPlugins").
-
-.PARAMETER Configuration
-    Build configuration. Defaults to Debug for fast rebuilds.
-
-.PARAMETER NoBuild
-    Skip building and link the existing output directory.
-
+    Creates a directory junction (Windows) or symlink (Linux/macOS) inside the Dalamud
+    dev plugin folder (/xlsettings -> Experimental -> Dev Plugin Locations). Idempotent.
 .EXAMPLE
     pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$env:APPDATA\XIVLauncher\devPlugins"
-
 .EXAMPLE
     pwsh -File scripts/Deploy-DevPlugin.ps1 -DevPluginPath "$HOME/.xlcore/devPlugins" -WhatIf
 #>
@@ -29,15 +13,29 @@
 param(
     [Parameter(Mandatory)]
     [string]$DevPluginPath,
-
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Debug',
-
     [switch]$NoBuild
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Resolve-NormalizedPath {
+    param([string]$Path, [string]$BaseDir)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path
+    if ($p.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase) -or
+        $p.StartsWith('\??\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $p = '\\' + $p.Substring(8)
+    } elseif ($p.StartsWith('\\?\') -or $p.StartsWith('\??\')) {
+        $p = $p.Substring(4)
+    }
+    if (-not [System.IO.Path]::IsPathRooted($p) -and -not [string]::IsNullOrWhiteSpace($BaseDir)) {
+        $p = [System.IO.Path]::Combine($BaseDir, $p)
+    }
+    return [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($p))
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $pluginDir = Join-Path $repoRoot 'src/AetherFlow.Plugin'
@@ -74,12 +72,14 @@ if (Test-Path -LiteralPath $expectedDll -PathType Leaf) {
 }
 else {
     $binDir = Join-Path $pluginDir 'bin'
-    $dll = Get-ChildItem -LiteralPath $binDir -Recurse -Filter 'AetherFlow.dll' -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -like "*$Configuration*" } |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($dll) {
-        $target = $dll.Directory.FullName
+    if (Test-Path -LiteralPath $binDir -PathType Container) {
+        $dll = Get-ChildItem -LiteralPath $binDir -Recurse -Filter 'AetherFlow.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*$Configuration*" } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($dll) {
+            $target = $dll.Directory.FullName
+        }
     }
 }
 
@@ -88,12 +88,13 @@ if (-not $target) {
         Write-Host "What if: link $linkPath -> $expectedOutDir"
         return
     }
-
     throw "AetherFlow.dll was not found under $expectedOutDir. Build first or check -Configuration."
 }
 
 Write-Host "Plugin output: $target"
 
+$linkParent = (Resolve-Path -LiteralPath $DevPluginPath).Path
+$normalizedTarget = Resolve-NormalizedPath -Path $target -BaseDir ''
 $linkKind = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
 $existing = Get-Item -LiteralPath $linkPath -Force -ErrorAction SilentlyContinue
 
@@ -101,13 +102,13 @@ if ($null -ne $existing) {
     if ($existing.LinkType -notin @('Junction', 'SymbolicLink')) {
         throw "$linkPath already exists and is not a link. Move or remove it, then run this script again."
     }
-
-    $existingTarget = @($existing.Target)[0]
+    $targets = @($existing.Target)
+    $rawExisting = if ($targets.Count -gt 0) { [string]$targets[0] } else { '' }
+    $normalizedExisting = Resolve-NormalizedPath -Path $rawExisting -BaseDir $linkParent
     $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-    if (-not [string]::Equals($existingTarget, $target, $comparison)) {
-        throw "$linkPath points to $existingTarget instead of $target. Remove the existing link and run this script again."
+    if (-not [string]::Equals($normalizedExisting, $normalizedTarget, $comparison)) {
+        throw "$linkPath points to $rawExisting instead of $target. Remove the existing link and run this script again."
     }
-
     Write-Host "Dev plugin already linked: $linkPath -> $target"
 }
 elseif ($PSCmdlet.ShouldProcess($linkPath, "Create $linkKind to $target")) {

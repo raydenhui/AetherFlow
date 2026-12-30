@@ -1,5 +1,6 @@
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Storage;
 using Lumina.Excel.Sheets;
 
 namespace AetherFlow.Plugin.Game;
@@ -178,17 +179,10 @@ public sealed class ItemMetadataCache
         if (catalog is null)
         {
             WarmCatalogAsync();
-            var trimmed = (query ?? string.Empty).Trim();
-            if (uint.TryParse(trimmed, out var rawId))
-            {
-                var normId = WorkflowItemExtractor.NormalizeItemId(rawId);
-                if (normId != 0 && _byId.TryGetValue(normId, out var hit))
-                    return [hit];
-            }
-            return [];
+            return ItemCatalogSearch.SearchArray([], _byId, query, cap);
         }
 
-        return SearchArray(catalog, query, cap);
+        return ItemCatalogSearch.SearchArray(catalog, _byId, query, cap);
     }
 
     /// <summary>
@@ -201,14 +195,14 @@ public sealed class ItemMetadataCache
         var cap = Math.Clamp(limit, 1, 100);
         var existing = Volatile.Read(ref _catalog);
         if (existing is not null)
-            return Task.FromResult<IReadOnlyList<ItemSearchEntry>>(SearchArray(existing, query, cap));
+            return Task.FromResult<IReadOnlyList<ItemSearchEntry>>(ItemCatalogSearch.SearchArray(existing, _byId, query, cap));
 
         return Task.Run<IReadOnlyList<ItemSearchEntry>>(() =>
         {
             ct.ThrowIfCancellationRequested();
             var built = BuildCatalog();
             ct.ThrowIfCancellationRequested();
-            return SearchArray(built, query, cap);
+            return ItemCatalogSearch.SearchArray(built, _byId, query, cap);
         }, ct);
     }
 
@@ -372,89 +366,5 @@ public sealed class ItemMetadataCache
             Volatile.Write(ref _catalog, array);
             return array;
         }
-    }
-
-    private IReadOnlyList<ItemSearchEntry> SearchArray(ItemSearchEntry[] catalog, string? rawQuery, int limit)
-    {
-        var q = (rawQuery ?? string.Empty).Trim();
-        if (q.Length == 0)
-            return [];
-
-        var results = new List<ItemSearchEntry>(Math.Min(limit, 32));
-        var isAllDigits = IsAllAsciiDigits(q);
-        uint exactMatchId = 0;
-
-        if (isAllDigits && uint.TryParse(q, out var parsedId))
-        {
-            var normId = WorkflowItemExtractor.NormalizeItemId(parsedId);
-            if (normId != 0 && _byId.TryGetValue(normId, out var exact))
-            {
-                results.Add(exact);
-                exactMatchId = normId;
-                if (results.Count >= limit)
-                    return results;
-            }
-        }
-
-        // Prefix matches first for snappy item picker autocomplete.
-        for (var i = 0; i < catalog.Length && results.Count < limit; i++)
-        {
-            var entry = catalog[i];
-            if (entry.ItemId == exactMatchId)
-                continue;
-
-            if (entry.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-                results.Add(entry);
-        }
-
-        // Then substring matches by name, or zero-alloc numeric ID substring when query is all ASCII digits.
-        if (results.Count < limit)
-        {
-            var prefixCount = results.Count;
-            Span<char> idBuf = stackalloc char[16];
-            var qSpan = q.AsSpan();
-
-            for (var i = 0; i < catalog.Length && results.Count < limit; i++)
-            {
-                var entry = catalog[i];
-                if (entry.ItemId == exactMatchId)
-                    continue;
-
-                if (entry.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var matched = entry.Name.Contains(q, StringComparison.OrdinalIgnoreCase);
-                if (!matched && isAllDigits && entry.ItemId.TryFormat(idBuf, out var idLen))
-                    matched = idBuf[..idLen].Contains(qSpan, StringComparison.Ordinal);
-
-                if (matched)
-                {
-                    var dup = false;
-                    for (var j = 0; j < prefixCount; j++)
-                    {
-                        if (results[j].ItemId == entry.ItemId)
-                        {
-                            dup = true;
-                            break;
-                        }
-                    }
-
-                    if (!dup)
-                        results.Add(entry);
-                }
-            }
-        }
-
-        return results;
-    }
-
-    private static bool IsAllAsciiDigits(string text)
-    {
-        for (var i = 0; i < text.Length; i++)
-        {
-            if ((uint)(text[i] - '0') > 9u)
-                return false;
-        }
-        return text.Length > 0;
     }
 }

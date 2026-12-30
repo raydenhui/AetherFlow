@@ -883,13 +883,63 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
         var time = new ManualTimeProvider();
         using var runner = new WorkflowRunner(registry, gw, time: time);
         using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, time: time);
+
+        var firedEvents = new System.Collections.Concurrent.ConcurrentQueue<TriggerFiredEvent>();
+        engine.TriggerFired += firedEvents.Enqueue;
+
+        // Wait for initial disarmed tick to park on ManualTimeProvider before arming.
+        await time.WaitForActiveTimersAsync(1);
         engine.SetArmed(true);
 
-        var firedCount = 0;
-        engine.TriggerFired += _ => Interlocked.Increment(ref firedCount);
+        Assert.False(engine.HasActiveChatTriggers);
+        Assert.Equal(0, engine.GetStatusSnapshot().ArmedWorkflowCount);
+        Assert.Equal(0, engine.GetStatusSnapshot().ActiveTriggerCount);
+
+        // Complete the mandatory first-armed reseed tick before sending chat events.
+        time.Advance(TimeSpan.FromMilliseconds(WorkflowTriggerEngine.TickIntervalMs));
+        await time.WaitForActiveTimersAsync(1);
+
+        // Phase A: Imported (disarmed) workflows must never fire across multiple real ticks.
         engine.EnqueueChatEvent(new ChatTriggerEvent(time.GetUtcNow(), "say", "Private Character", "ping"));
-        await Task.Delay(80);
-        Assert.Equal(0, Volatile.Read(ref firedCount));
+        for (var tick = 0; tick < 3; tick++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(WorkflowTriggerEngine.TickIntervalMs));
+            await time.WaitForActiveTimersAsync(1);
+        }
+
+        Assert.Empty(firedEvents);
+
+        // Phase B: Positive control proves the exact same engine, virtual clock, and chat event
+        // fire when TriggersEnabled = true while all 3 imported workflows still never fire.
+        var control = armedSource with { Id = "control-armed", Name = "Control Armed", TriggersEnabled = true };
+        repo.Save(control);
+        engine.RebuildIndex();
+        Assert.True(engine.HasActiveChatTriggers);
+        Assert.Equal(1, engine.GetStatusSnapshot().ArmedWorkflowCount);
+
+        var controlFired = new TaskCompletionSource<TriggerFiredEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.TriggerFired += ev => controlFired.TrySetResult(ev);
+
+        engine.EnqueueChatEvent(new ChatTriggerEvent(time.GetUtcNow(), "say", "Private Character", "ping"));
+        time.Advance(TimeSpan.FromMilliseconds(WorkflowTriggerEngine.TickIntervalMs));
+
+        var fired = await controlFired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("control-armed", fired.WorkflowId);
+        Assert.Equal("t_chat", fired.TriggerId);
+        Assert.Equal("started", fired.Outcome);
+
+        // Wait for the triggered run to finish so its node resilience timeout timer is disposed
+        // before synchronizing on the trigger engine's single tick timer.
+        await (runner.ActiveRunTask ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(5));
+        await time.WaitForActiveTimersAsync(1);
+        for (var tick = 0; tick < 2; tick++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(WorkflowTriggerEngine.TickIntervalMs));
+            await time.WaitForActiveTimersAsync(1);
+        }
+
+        var only = Assert.Single(firedEvents);
+        Assert.Equal("control-armed", only.WorkflowId);
     }
 
     [Fact]

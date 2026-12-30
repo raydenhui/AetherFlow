@@ -321,10 +321,11 @@ public sealed class PackManifestAndHandlerTests
         };
         var execTask = handler.ExecuteAsync(CreateContext(node, new FakeGameGateway(), time), CancellationToken.None);
 
-        // Advance deterministic virtual clock in 50 ms increments until task completes.
-        for (var step = 0; step < 5 && !execTask.IsCompleted; step++)
+        // Advance deterministic virtual clock in 50 ms increments once each clamped poll timer arms.
+        for (var step = 0; step < 2; step++)
         {
-            await Task.Delay(5);
+            await time.WaitForActiveTimersAsync(1);
+            Assert.Equal(TimeSpan.FromMilliseconds(50), time.GetNextTimerDelay());
             time.Advance(TimeSpan.FromMilliseconds(50));
         }
 
@@ -382,7 +383,7 @@ public sealed class PackManifestAndHandlerTests
         };
 
         var task = handler.ExecuteAsync(CreateContext(node, new FakeGameGateway(), time), cts.Token);
-        await Task.Delay(15);
+        await time.WaitForActiveTimersAsync(1);
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(5)));

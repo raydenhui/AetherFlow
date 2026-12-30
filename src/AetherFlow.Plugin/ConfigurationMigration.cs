@@ -1,11 +1,10 @@
 using AetherFlow.Core.Abstractions;
-using AetherFlow.Core.Model;
 
 namespace AetherFlow.Plugin;
 
 /// <summary>
 /// Migrates saved plugin configurations forward to <see cref="Configuration.CurrentVersion"/>
-/// and clamps persisted values into safe runtime bounds.
+/// and delegates persisted value normalization to <see cref="PluginSettingsSnapshot.Normalize"/>.
 /// </summary>
 public static class ConfigurationMigration
 {
@@ -29,120 +28,118 @@ public static class ConfigurationMigration
             changed = true;
         }
 
-        var normalizedPort = config.WebServerPort == 0
-            ? Configuration.DefaultWebServerPort
-            : Math.Clamp(config.WebServerPort, Configuration.MinWebServerPort, Configuration.MaxWebServerPort);
-
-        if (config.WebServerPort != normalizedPort)
+        var normalizedSelected = string.IsNullOrWhiteSpace(config.SelectedWorkflowId)
+            ? null
+            : config.SelectedWorkflowId.Trim();
+        if (!string.Equals(config.SelectedWorkflowId, normalizedSelected, StringComparison.Ordinal))
         {
-            config.WebServerPort = normalizedPort;
+            config.SelectedWorkflowId = normalizedSelected;
             changed = true;
         }
 
-        if (config.SelectedWorkflowId is not null && string.IsNullOrWhiteSpace(config.SelectedWorkflowId))
+        var normalized = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot
         {
-            config.SelectedWorkflowId = null;
-            changed = true;
-        }
+            WebServerPort = config.WebServerPort,
+            AutoStartWebServer = config.AutoStartWebServer,
+            AbortOnLogout = config.AbortOnLogout,
+            PauseOnDeath = config.PauseOnDeath,
+            PauseOnZoneChange = config.PauseOnZoneChange,
+            PauseOnCutscene = config.PauseOnCutscene,
+            PauseOnDutyPop = config.PauseOnDutyPop,
+            PauseOnTell = config.PauseOnTell,
+            PauseOnGmChat = config.PauseOnGmChat,
+            StuckWatchdogThreshold = config.StuckWatchdogThreshold,
+            ShowMiniHudWhenRunning = config.ShowMiniHudWhenRunning,
+            DefaultNodeTimeoutMs = config.DefaultNodeTimeoutMs,
+            DefaultMaxRetries = config.DefaultMaxRetries,
+            Theme = config.StudioTheme,
+            Language = config.Language,
+            DefaultEdgeStyle = config.DefaultEdgeStyle,
+            FloatLoopEdgesAboveNodes = config.FloatLoopEdgesAboveNodes,
+            ShowEdgeArrows = config.ShowEdgeArrows,
+            SnapToGrid = config.SnapToGrid,
+            AutoFitOnOpen = config.AutoFitOnOpen,
+            ShowMinimap = config.ShowMinimap,
+            CanvasWheelMode = config.CanvasWheelMode,
+            LogLevel = config.LogLevel,
+            WatchedItemIds = config.WatchedItemIds ?? [],
+            PersistExecutionHistory = config.PersistExecutionHistory,
+            MaxExecutionHistoryRecords = config.MaxExecutionHistoryRecords,
+            MaxLogsPerRunRecord = config.MaxLogsPerRunRecord,
+            TriggersArmed = config.TriggersArmed,
+            DisarmTriggersOnEmergencyStop = config.DisarmTriggersOnEmergencyStop
+        });
 
-        var normalizedTimeout = Math.Clamp(config.DefaultNodeTimeoutMs, 0, 300_000);
-        if (config.DefaultNodeTimeoutMs != normalizedTimeout)
-        {
-            config.DefaultNodeTimeoutMs = normalizedTimeout;
-            changed = true;
-        }
+        changed |= ApplyNormalized(config, normalized);
+        return changed;
+    }
 
-        var normalizedRetries = Math.Clamp(config.DefaultMaxRetries, 0, 20);
-        if (config.DefaultMaxRetries != normalizedRetries)
-        {
-            config.DefaultMaxRetries = normalizedRetries;
-            changed = true;
-        }
+    private static bool ApplyNormalized(Configuration config, PluginSettingsSnapshot normalized)
+    {
+        var changed = false;
 
-        var normalizedWatchdog = PluginSettingsSnapshot.NormalizeStuckWatchdogThreshold(config.StuckWatchdogThreshold);
-        if (config.StuckWatchdogThreshold != normalizedWatchdog)
-        {
-            config.StuckWatchdogThreshold = normalizedWatchdog;
-            changed = true;
-        }
+        changed |= SetIfChanged(config.WebServerPort, normalized.WebServerPort, v => config.WebServerPort = v);
+        changed |= SetIfChanged(config.AutoStartWebServer, normalized.AutoStartWebServer, v => config.AutoStartWebServer = v);
+        changed |= SetIfChanged(config.AbortOnLogout, normalized.AbortOnLogout, v => config.AbortOnLogout = v);
+        changed |= SetIfChanged(config.PauseOnDeath, normalized.PauseOnDeath, v => config.PauseOnDeath = v);
+        changed |= SetIfChanged(config.PauseOnZoneChange, normalized.PauseOnZoneChange, v => config.PauseOnZoneChange = v);
+        changed |= SetIfChanged(config.PauseOnCutscene, normalized.PauseOnCutscene, v => config.PauseOnCutscene = v);
+        changed |= SetIfChanged(config.PauseOnDutyPop, normalized.PauseOnDutyPop, v => config.PauseOnDutyPop = v);
+        changed |= SetIfChanged(config.PauseOnTell, normalized.PauseOnTell, v => config.PauseOnTell = v);
+        changed |= SetIfChanged(config.PauseOnGmChat, normalized.PauseOnGmChat, v => config.PauseOnGmChat = v);
+        changed |= SetIfChanged(config.StuckWatchdogThreshold, normalized.StuckWatchdogThreshold, v => config.StuckWatchdogThreshold = v);
+        changed |= SetIfChanged(config.ShowMiniHudWhenRunning, normalized.ShowMiniHudWhenRunning, v => config.ShowMiniHudWhenRunning = v);
+        changed |= SetIfChanged(config.DefaultNodeTimeoutMs, normalized.DefaultNodeTimeoutMs, v => config.DefaultNodeTimeoutMs = v);
+        changed |= SetIfChanged(config.DefaultMaxRetries, normalized.DefaultMaxRetries, v => config.DefaultMaxRetries = v);
+        changed |= SetIfChanged(config.StudioTheme, normalized.Theme, v => config.StudioTheme = v);
+        changed |= SetIfChanged(config.Language, normalized.Language, v => config.Language = v);
+        changed |= SetIfChanged(config.DefaultEdgeStyle, normalized.DefaultEdgeStyle, v => config.DefaultEdgeStyle = v);
+        changed |= SetIfChanged(config.FloatLoopEdgesAboveNodes, normalized.FloatLoopEdgesAboveNodes, v => config.FloatLoopEdgesAboveNodes = v);
+        changed |= SetIfChanged(config.ShowEdgeArrows, normalized.ShowEdgeArrows, v => config.ShowEdgeArrows = v);
+        changed |= SetIfChanged(config.SnapToGrid, normalized.SnapToGrid, v => config.SnapToGrid = v);
+        changed |= SetIfChanged(config.AutoFitOnOpen, normalized.AutoFitOnOpen, v => config.AutoFitOnOpen = v);
+        changed |= SetIfChanged(config.ShowMinimap, normalized.ShowMinimap, v => config.ShowMinimap = v);
+        changed |= SetIfChanged(config.CanvasWheelMode, normalized.CanvasWheelMode, v => config.CanvasWheelMode = v);
+        changed |= SetIfChanged(config.LogLevel, normalized.LogLevel, v => config.LogLevel = v);
+        changed |= SetIfChanged(config.PersistExecutionHistory, normalized.PersistExecutionHistory, v => config.PersistExecutionHistory = v);
+        changed |= SetIfChanged(config.MaxExecutionHistoryRecords, normalized.MaxExecutionHistoryRecords, v => config.MaxExecutionHistoryRecords = v);
+        changed |= SetIfChanged(config.MaxLogsPerRunRecord, normalized.MaxLogsPerRunRecord, v => config.MaxLogsPerRunRecord = v);
+        changed |= SetIfChanged(config.TriggersArmed, normalized.TriggersArmed, v => config.TriggersArmed = v);
+        changed |= SetIfChanged(config.DisarmTriggersOnEmergencyStop, normalized.DisarmTriggersOnEmergencyStop, v => config.DisarmTriggersOnEmergencyStop = v);
 
-        var normalizedTheme = string.Equals(config.StudioTheme, "light", StringComparison.OrdinalIgnoreCase)
-            ? "light"
-            : "dark";
-        if (!string.Equals(config.StudioTheme, normalizedTheme, StringComparison.Ordinal))
+        if (config.WatchedItemIds is null || !config.WatchedItemIds.SequenceEqual(normalized.WatchedItemIds))
         {
-            config.StudioTheme = normalizedTheme;
-            changed = true;
-        }
-
-        var normalizedLanguage = AetherFlow.Core.Localization.LocalizationCatalog.NormalizeSetting(config.Language);
-        if (!string.Equals(config.Language, normalizedLanguage, StringComparison.Ordinal))
-        {
-            config.Language = normalizedLanguage;
-            changed = true;
-        }
-
-        var normalizedEdge = config.DefaultEdgeStyle?.Trim().ToLowerInvariant() switch
-        {
-            "step" => "step",
-            "straight" => "straight",
-            _ => "bezier"
-        };
-        if (!string.Equals(config.DefaultEdgeStyle, normalizedEdge, StringComparison.Ordinal))
-        {
-            config.DefaultEdgeStyle = normalizedEdge;
-            changed = true;
-        }
-
-        var normalizedWheelMode = config.CanvasWheelMode?.Trim().ToLowerInvariant() switch
-        {
-            "auto" => "auto",
-            "pan" => "pan",
-            _ => "zoom"
-        };
-        if (!string.Equals(config.CanvasWheelMode, normalizedWheelMode, StringComparison.Ordinal))
-        {
-            config.CanvasWheelMode = normalizedWheelMode;
-            changed = true;
-        }
-
-        var normalizedLogLevel = config.LogLevel?.Trim().ToUpperInvariant() switch
-        {
-            "DEBUG" => "DEBUG",
-            "WARN" => "WARN",
-            _ => "INFO"
-        };
-        if (!string.Equals(config.LogLevel, normalizedLogLevel, StringComparison.Ordinal))
-        {
-            config.LogLevel = normalizedLogLevel;
-            changed = true;
-        }
-
-        var normalizedWatched = WorkflowItemExtractor.NormalizeItemIds(config.WatchedItemIds);
-        if (config.WatchedItemIds is null || !config.WatchedItemIds.SequenceEqual(normalizedWatched))
-        {
-            config.WatchedItemIds = [.. normalizedWatched];
-            changed = true;
-        }
-
-        var normalizedMaxHistory = config.MaxExecutionHistoryRecords <= 0
-            ? 200
-            : Math.Clamp(config.MaxExecutionHistoryRecords, 10, 1000);
-        if (config.MaxExecutionHistoryRecords != normalizedMaxHistory)
-        {
-            config.MaxExecutionHistoryRecords = normalizedMaxHistory;
-            changed = true;
-        }
-
-        var normalizedMaxLogs = config.MaxLogsPerRunRecord <= 0
-            ? 500
-            : Math.Clamp(config.MaxLogsPerRunRecord, 50, 2000);
-        if (config.MaxLogsPerRunRecord != normalizedMaxLogs)
-        {
-            config.MaxLogsPerRunRecord = normalizedMaxLogs;
+            config.WatchedItemIds = [.. normalized.WatchedItemIds];
             changed = true;
         }
 
         return changed;
+    }
+
+    private static bool SetIfChanged(int current, int next, Action<int> assign)
+    {
+        if (current == next)
+            return false;
+
+        assign(next);
+        return true;
+    }
+
+    private static bool SetIfChanged(bool current, bool next, Action<bool> assign)
+    {
+        if (current == next)
+            return false;
+
+        assign(next);
+        return true;
+    }
+
+    private static bool SetIfChanged(string? current, string next, Action<string> assign)
+    {
+        if (string.Equals(current, next, StringComparison.Ordinal))
+            return false;
+
+        assign(next);
+        return true;
     }
 }

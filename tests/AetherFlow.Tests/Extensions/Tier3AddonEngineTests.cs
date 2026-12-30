@@ -197,9 +197,9 @@ public sealed class Tier3AddonEngineTests
             Config = new() { ["recipeId"] = WorkflowValue.FromInt(4501), ["count"] = WorkflowValue.FromInt(3) }
         };
         var execTask = craftHandler.ExecuteAsync(CreateContext(craftNode, new FakeGameGateway(), time), CancellationToken.None);
-        for (var i = 0; i < 4 && !execTask.IsCompleted; i++)
+        for (var i = 0; i < 2; i++)
         {
-            await Task.Delay(5);
+            await time.WaitForActiveTimersAsync(1);
             time.Advance(TimeSpan.FromMilliseconds(50));
         }
 
@@ -258,7 +258,7 @@ public sealed class Tier3AddonEngineTests
 
         using var abortCts = new CancellationTokenSource();
         var abortTask = craftHandler.ExecuteAsync(CreateContext(craftNode, new FakeGameGateway(), time), abortCts.Token);
-        await Task.Delay(15);
+        await time.WaitForActiveTimersAsync(1);
         abortCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await abortTask.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.False(string.IsNullOrWhiteSpace(cancelledExecId));
@@ -762,7 +762,7 @@ public sealed class Tier3AddonEngineTests
         transport.OnPoll = (_, _, _, _) => $"{{\"status\":\"completed\",\"outputs\":{{{manyOutputs}}}}}";
 
         var pollTask = handler.ExecuteAsync(CreateContext(wfNode, new FakeGameGateway(), time), CancellationToken.None);
-        await WaitForTimersAsync(time, 1);
+        await time.WaitForActiveTimersAsync(1);
         time.Advance(TimeSpan.FromMilliseconds(50));
         var resManyKeys = await pollTask;
 
@@ -845,12 +845,6 @@ public sealed class Tier3AddonEngineTests
         var takeoverResp = JsonDocument.Parse(manager.RegisterAddon(hijackJson));
         Assert.True(takeoverResp.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("AttackerPlugin", manager.ListAddons().Single().RequiredPlugin);
-    }
-
-    private static async Task WaitForTimersAsync(ManualTimeProvider time, int expected)
-    {
-        for (var i = 0; i < 200 && time.ActiveTimerCount < expected; i++)
-            await Task.Delay(5);
     }
 
     private static NodeExecutionContext CreateContext(WorkflowNode node, IGameGateway gw, TimeProvider time)

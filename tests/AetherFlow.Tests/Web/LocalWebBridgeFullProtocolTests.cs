@@ -312,19 +312,108 @@ public sealed class LocalWebBridgeFullProtocolTests : IDisposable
             Assert.True(startDoc.RootElement.GetProperty("result").GetProperty("startPaused").GetBoolean());
         }
 
-        for (var i = 0; i < 40 && h.Runner.LatestSnapshot.Status != RunStatus.Paused; i++)
-            await Task.Delay(15);
+        await WaitForSnapshotAsync(h.Runner, static s => s.Status == RunStatus.Paused);
 
         Assert.Equal(RunStatus.Paused, h.Runner.LatestSnapshot.Status);
         Assert.Empty(h.Runner.LatestSnapshot.Breakpoints);
 
+        var abortedTask = WaitForSnapshotAsync(h.Runner, static s => s.Status == RunStatus.Aborted);
         using (var stopDoc = await RpcAsync(ws, "s2", "run.stop"))
             Assert.True(stopDoc.RootElement.GetProperty("ok").GetBoolean());
 
-        for (var i = 0; i < 40 && h.Runner.LatestSnapshot.Status != RunStatus.Aborted; i++)
-            await Task.Delay(15);
+        await abortedTask;
+        await (h.Runner.ActiveRunTask ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(5));
 
+        Assert.Equal(RunStatus.Aborted, h.Runner.LatestSnapshot.Status);
         Assert.Empty(h.Runner.LatestSnapshot.Breakpoints);
+    }
+
+    [Fact]
+    public async Task RunnerLogAdded_PushesRunLogEventWithStructuredPayloadOverWebSocket()
+    {
+        using var h = new Harness(_tempDir);
+        using var ws = await ConnectAsync(h.Bridge);
+
+        var wf = new WorkflowGraph
+        {
+            Id = "ws-run-log-wf",
+            Name = "WS Run Log Workflow",
+            Nodes =
+            [
+                new WorkflowNode { Id = "n_start", Type = "core.start" },
+                new WorkflowNode
+                {
+                    Id = "n_log",
+                    Type = "core.log",
+                    Config = new(StringComparer.Ordinal)
+                    {
+                        ["level"] = WorkflowValue.FromString("WARN"),
+                        ["message"] = WorkflowValue.FromString("WS push log check")
+                    }
+                }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "n_start", FromPort = "exec.out", ToNode = "n_log", ToPort = "exec.in" }
+            ]
+        };
+
+        await h.Runner.StartAsync(wf).WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        JsonDocument? matched = null;
+        while (!cts.IsCancellationRequested)
+        {
+            var raw = await ReceiveEventAsync(ws, "run.log");
+            var doc = JsonDocument.Parse(raw);
+            var payload = doc.RootElement.GetProperty("payload");
+            if (payload.TryGetProperty("nodeId", out var nodeIdProp) &&
+                nodeIdProp.GetString() == "n_log")
+            {
+                matched = doc;
+                break;
+            }
+            doc.Dispose();
+        }
+
+        Assert.NotNull(matched);
+        using (matched!)
+        {
+            Assert.Equal("run.log", matched.RootElement.GetProperty("event").GetString());
+            var payload = matched.RootElement.GetProperty("payload");
+            Assert.Equal("n_log", payload.GetProperty("nodeId").GetString());
+            Assert.Equal("WARN", payload.GetProperty("level").GetString());
+            Assert.Equal("WS push log check", payload.GetProperty("message").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(payload.GetProperty("runId").GetString()));
+            Assert.True(payload.GetProperty("timestampUtc").TryGetDateTimeOffset(out _));
+        }
+    }
+
+    private static async Task<RunSnapshot> WaitForSnapshotAsync(
+        WorkflowRunner runner,
+        Func<RunSnapshot, bool> predicate,
+        TimeSpan? timeout = null)
+    {
+        var tcs = new TaskCompletionSource<RunSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Handler(RunSnapshot snap)
+        {
+            if (predicate(snap))
+                tcs.TrySetResult(snap);
+        }
+
+        runner.SnapshotChanged += Handler;
+        try
+        {
+            var current = runner.LatestSnapshot;
+            if (predicate(current))
+                return current;
+
+            return await tcs.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            runner.SnapshotChanged -= Handler;
+        }
     }
 
     public void Dispose()

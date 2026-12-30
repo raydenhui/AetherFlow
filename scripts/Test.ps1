@@ -46,22 +46,20 @@ if (-not $SkipJs) {
         }
     }
 
-    if (Test-Path -LiteralPath $webTestsDir -PathType Container) {
-        $webTests = @(Get-ChildItem -LiteralPath $webTestsDir -Filter '*.test.mjs' -File | Sort-Object Name)
-        if ($webTests.Count -gt 0) {
-            Write-Host "Running JavaScript tests ($($webTests.Count) suite(s))..."
-            $testPaths = @($webTests | ForEach-Object { $_.FullName })
-            & node --test @testPaths
-            if ($LASTEXITCODE -ne 0) {
-                throw "JavaScript tests failed with exit code $LASTEXITCODE."
-            }
-        }
-        else {
-            Write-Host "No *.test.mjs files found under $webTestsDir; skipped node --test."
-        }
+    if (-not (Test-Path -LiteralPath $webTestsDir -PathType Container)) {
+        throw "JavaScript test directory not found: $webTestsDir."
     }
-    else {
-        Write-Host "Directory $webTestsDir not present; skipped node --test."
+
+    $webTests = @(Get-ChildItem -LiteralPath $webTestsDir -Filter '*.test.mjs' -File | Sort-Object Name)
+    if ($webTests.Count -eq 0) {
+        throw "No *.test.mjs files found under $webTestsDir."
+    }
+
+    Write-Host "Running JavaScript tests ($($webTests.Count) suite(s))..."
+    $testPaths = @($webTests | ForEach-Object { $_.FullName })
+    & node --test @testPaths
+    if ($LASTEXITCODE -ne 0) {
+        throw "JavaScript tests failed with exit code $LASTEXITCODE."
     }
 }
 

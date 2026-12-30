@@ -116,6 +116,138 @@ public sealed class PluginSettingsBridgeTests : IDisposable
         Assert.Equal(expected, snap.StuckWatchdogThreshold);
     }
 
+    [Theory]
+    [InlineData(-50, 200)]
+    [InlineData(0, 200)]
+    [InlineData(1, 10)]
+    [InlineData(9, 10)]
+    [InlineData(10, 10)]
+    [InlineData(200, 200)]
+    [InlineData(1000, 1000)]
+    [InlineData(5000, 1000)]
+    public void Normalize_ClampsMaxExecutionHistoryRecordsWithNonPositiveDefault(int raw, int expected)
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot { MaxExecutionHistoryRecords = raw });
+        Assert.Equal(expected, snap.MaxExecutionHistoryRecords);
+    }
+
+    [Theory]
+    [InlineData(-10, 500)]
+    [InlineData(0, 500)]
+    [InlineData(1, 50)]
+    [InlineData(49, 50)]
+    [InlineData(50, 50)]
+    [InlineData(500, 500)]
+    [InlineData(2000, 2000)]
+    [InlineData(9999, 2000)]
+    public void Normalize_ClampsMaxLogsPerRunRecordWithNonPositiveDefault(int raw, int expected)
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot { MaxLogsPerRunRecord = raw });
+        Assert.Equal(expected, snap.MaxLogsPerRunRecord);
+    }
+
+    [Fact]
+    public void Normalize_HandlesNullStringsAndNullWatchedItemIdsCleanly()
+    {
+        var snap = PluginSettingsSnapshot.Normalize(new PluginSettingsSnapshot
+        {
+            Theme = null!,
+            Language = null!,
+            DefaultEdgeStyle = null!,
+            CanvasWheelMode = null!,
+            LogLevel = null!,
+            EmergencyStopHotkey = null!,
+            SessionLogPath = null!,
+            WatchedItemIds = null!
+        });
+
+        Assert.Equal("dark", snap.Theme);
+        Assert.Equal("auto", snap.Language);
+        Assert.Equal("bezier", snap.DefaultEdgeStyle);
+        Assert.Equal("zoom", snap.CanvasWheelMode);
+        Assert.Equal("INFO", snap.LogLevel);
+        Assert.Equal("Ctrl+Shift+Backspace", snap.EmergencyStopHotkey);
+        Assert.Equal(string.Empty, snap.SessionLogPath);
+        Assert.Empty(snap.WatchedItemIds);
+    }
+
+    [Fact]
+    public void PluginSettingsUpdate_ApplyTo_UpdatesAll29PersistedFieldsAndPreservesReadOnlyMetadata()
+    {
+        var current = PluginSettingsSnapshot.Default with
+        {
+            EmergencyStopHotkey = "Ctrl+Shift+Backspace",
+            SessionLogPath = "/tmp/session.log"
+        };
+
+        var update = new PluginSettingsUpdate
+        {
+            WebServerPort = 41234,
+            AutoStartWebServer = false,
+            AbortOnLogout = false,
+            PauseOnDeath = false,
+            PauseOnZoneChange = false,
+            PauseOnCutscene = false,
+            PauseOnDutyPop = false,
+            PauseOnTell = true,
+            PauseOnGmChat = false,
+            StuckWatchdogThreshold = 25,
+            ShowMiniHudWhenRunning = true,
+            DefaultNodeTimeoutMs = 15_000,
+            DefaultMaxRetries = 3,
+            Theme = "light",
+            Language = "ja",
+            DefaultEdgeStyle = "straight",
+            FloatLoopEdgesAboveNodes = false,
+            ShowEdgeArrows = false,
+            SnapToGrid = true,
+            AutoFitOnOpen = false,
+            ShowMinimap = false,
+            CanvasWheelMode = "pan",
+            LogLevel = "DEBUG",
+            WatchedItemIds = [36116u, 1036116u, 42u],
+            PersistExecutionHistory = false,
+            MaxExecutionHistoryRecords = 350,
+            MaxLogsPerRunRecord = 750,
+            TriggersArmed = true,
+            DisarmTriggersOnEmergencyStop = false
+        };
+
+        var next = update.ApplyTo(current);
+
+        Assert.Equal(41234, next.WebServerPort);
+        Assert.False(next.AutoStartWebServer);
+        Assert.False(next.AbortOnLogout);
+        Assert.False(next.PauseOnDeath);
+        Assert.False(next.PauseOnZoneChange);
+        Assert.False(next.PauseOnCutscene);
+        Assert.False(next.PauseOnDutyPop);
+        Assert.True(next.PauseOnTell);
+        Assert.False(next.PauseOnGmChat);
+        Assert.Equal(25, next.StuckWatchdogThreshold);
+        Assert.True(next.ShowMiniHudWhenRunning);
+        Assert.Equal(15_000, next.DefaultNodeTimeoutMs);
+        Assert.Equal(3, next.DefaultMaxRetries);
+        Assert.Equal("light", next.Theme);
+        Assert.Equal("ja", next.Language);
+        Assert.Equal("straight", next.DefaultEdgeStyle);
+        Assert.False(next.FloatLoopEdgesAboveNodes);
+        Assert.False(next.ShowEdgeArrows);
+        Assert.True(next.SnapToGrid);
+        Assert.False(next.AutoFitOnOpen);
+        Assert.False(next.ShowMinimap);
+        Assert.Equal("pan", next.CanvasWheelMode);
+        Assert.Equal("DEBUG", next.LogLevel);
+        Assert.Equal(new uint[] { 36116u, 42u }, next.WatchedItemIds);
+        Assert.False(next.PersistExecutionHistory);
+        Assert.Equal(350, next.MaxExecutionHistoryRecords);
+        Assert.Equal(750, next.MaxLogsPerRunRecord);
+        Assert.True(next.TriggersArmed);
+        Assert.False(next.DisarmTriggersOnEmergencyStop);
+        Assert.Equal("Ctrl+Shift+Backspace", next.EmergencyStopHotkey);
+        Assert.Equal("/tmp/session.log", next.SessionLogPath);
+    }
+
     [Fact]
     public void InMemorySettingsStore_UpdateAndResetEmitEventsAndIsolateFaultingSubscribers()
     {

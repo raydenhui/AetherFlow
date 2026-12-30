@@ -341,6 +341,106 @@ public sealed class DocsSyncContractTests
     }
 
     [Fact]
+    public void MinimumWebTestsFloor_MatchesAcrossCiReleaseAndTestingDoc()
+    {
+        var ciYml = File.ReadAllText(RepoPaths.PathFromRoot(".github", "workflows", "ci.yml"));
+        var releaseYml = File.ReadAllText(RepoPaths.PathFromRoot(".github", "workflows", "release.yml"));
+        var testingDoc = File.ReadAllText(RepoPaths.PathFromRoot("docs", "testing.md"));
+
+        var ciMatch = Regex.Match(ciYml, @"MINIMUM_WEB_TESTS:\s*""(\d+)""");
+        var releaseMatch = Regex.Match(releaseYml, @"MINIMUM_WEB_TESTS:\s*""(\d+)""");
+        var docMatch = Regex.Match(testingDoc, @"configured web floor \(`(\d+)`\)");
+
+        Assert.True(ciMatch.Success, "Could not find MINIMUM_WEB_TESTS in .github/workflows/ci.yml.");
+        Assert.True(releaseMatch.Success, "Could not find MINIMUM_WEB_TESTS in .github/workflows/release.yml.");
+        Assert.True(docMatch.Success, "Could not find configured web floor (`<N>`) in docs/testing.md.");
+
+        var ciWebFloor = int.Parse(ciMatch.Groups[1].Value);
+        var releaseWebFloor = int.Parse(releaseMatch.Groups[1].Value);
+        var docWebFloor = int.Parse(docMatch.Groups[1].Value);
+
+        Assert.True(ciWebFloor >= 196, $"Expected MINIMUM_WEB_TESTS >= 196, got {ciWebFloor}.");
+        Assert.Equal(ciWebFloor, releaseWebFloor);
+        Assert.Equal(ciWebFloor, docWebFloor);
+    }
+
+    [Fact]
+    public void Workflows_PinAllActionsToCommitSha_AndConfigureDependabotAndCiHardening()
+    {
+        var pinnedActionRegex = new Regex(
+            @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+$",
+            RegexOptions.CultureInvariant);
+
+        var workflowFiles = new[]
+        {
+            RepoPaths.PathFromRoot(".github", "workflows", "ci.yml"),
+            RepoPaths.PathFromRoot(".github", "workflows", "release.yml")
+        };
+
+        foreach (var path in workflowFiles)
+        {
+            var content = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+            var usesMatches = Regex.Matches(content, @"(?m)^\s*(?:-\s*)?uses:\s*(?<target>.+?)\s*$");
+            Assert.NotEmpty(usesMatches);
+            foreach (Match m in usesMatches)
+            {
+                var target = m.Groups["target"].Value.Trim();
+                Assert.True(
+                    pinnedActionRegex.IsMatch(target),
+                    $"Unpinned GitHub Action '{target}' in {Path.GetFileName(path)}; pin to a 40-char commit SHA with '# vX.Y.Z'.");
+            }
+        }
+
+        var ciYml = File.ReadAllText(workflowFiles[0]);
+        Assert.Contains("concurrency:", ciYml, StringComparison.Ordinal);
+        Assert.Contains("cancel-in-progress:", ciYml, StringComparison.Ordinal);
+        Assert.Contains("-warnaserror", ciYml, StringComparison.Ordinal);
+        Assert.Contains("--locked-mode", ciYml, StringComparison.Ordinal);
+        Assert.Contains("ubuntu-latest", ciYml, StringComparison.Ordinal);
+        Assert.Contains("scripts/Test.ps1", ciYml, StringComparison.Ordinal);
+        Assert.Contains("scripts/Deploy-DevPlugin.ps1", ciYml, StringComparison.Ordinal);
+        Assert.Contains("--experimental-test-coverage", ciYml, StringComparison.Ordinal);
+        Assert.Contains("--test-reporter=tap", ciYml, StringComparison.Ordinal);
+        Assert.Contains("GITHUB_STEP_SUMMARY", ciYml, StringComparison.Ordinal);
+
+        var releaseYml = File.ReadAllText(workflowFiles[1]);
+        Assert.Contains("--locked-mode", releaseYml, StringComparison.Ordinal);
+        Assert.Contains("--test-reporter=tap", releaseYml, StringComparison.Ordinal);
+
+        var dependabotPath = RepoPaths.PathFromRoot(".github", "dependabot.yml");
+        Assert.True(File.Exists(dependabotPath), $"Missing {dependabotPath}");
+        var dependabot = File.ReadAllText(dependabotPath);
+        Assert.Contains("version: 2", dependabot, StringComparison.Ordinal);
+        Assert.Contains("package-ecosystem: \"github-actions\"", dependabot, StringComparison.Ordinal);
+        Assert.Contains("package-ecosystem: \"nuget\"", dependabot, StringComparison.Ordinal);
+        Assert.Contains("interval: \"weekly\"", dependabot, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PowerShellScripts_EnforceStrictModeStopAndLineBudget()
+    {
+        var scripts = new[]
+        {
+            "Get-DalamudLib.ps1",
+            "Test.ps1",
+            "Build.ps1",
+            "Deploy-DevPlugin.ps1"
+        };
+
+        foreach (var name in scripts)
+        {
+            var scriptPath = RepoPaths.PathFromRoot("scripts", name);
+            Assert.True(File.Exists(scriptPath), $"Missing scripts/{name}");
+            var text = File.ReadAllText(scriptPath);
+            var lineCount = File.ReadAllLines(scriptPath).Length;
+
+            Assert.Contains("Set-StrictMode -Version Latest", text, StringComparison.Ordinal);
+            Assert.Contains("$ErrorActionPreference = 'Stop'", text, StringComparison.Ordinal);
+            Assert.True(lineCount <= 120, $"scripts/{name} has {lineCount} lines (budget <= 120).");
+        }
+    }
+
+    [Fact]
     public void ReleaseWorkflow_EnforcesSplitJobsVersionInjectionTestGateAndZipCheck()
     {
         var releasePath = RepoPaths.PathFromRoot(".github", "workflows", "release.yml");
