@@ -361,6 +361,7 @@
   "node.core.return.name": "Return",
   "node.core.setVariable.name": "Set Variable",
   "node.core.transform.name": "Edit Fields / Transform",
+  "node.core.code.name": "Code (JavaScript)",
   "node.core.log.name": "Log Message",
   "node.game.interactNpc.name": "Interact NPC",
   "node.game.talkAdvance.name": "Advance Talk Dialog",
@@ -383,5 +384,7 @@
   "preflight.bundleWorkflows": "Bundle Workflows",
   "preflight.skipExisting": "Skip",
   "preflight.rootBadge": "Root",
-  "preflight.childBadge": "Child"
+  "preflight.childBadge": "Child",
+  "preflight.codeNodes": "Embedded JavaScript Nodes",
+  "preflight.codeAuditWarning": "Review embedded code below before importing. Scripts run in a zero-CLR sandbox with read-only state and strict time/memory limits."
 }

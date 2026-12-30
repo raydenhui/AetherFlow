@@ -1981,9 +1981,11 @@ public sealed partial class RunnerHudWindow
             }
 
             ImGui.SetNextItemWidth(-1f);
-            var changed = string.Equals(p.Key, "localePatterns", StringComparison.Ordinal)
-                ? ImGui.InputTextMultiline("###paramVal", ref str, 1024, new Vector2(-1f, UiTheme.Scale(64f)))
-                : ImGui.InputText("###paramVal", ref str, 512);
+            var changed = p.FieldType == ParameterFieldType.Code
+                ? ImGui.InputTextMultiline("###paramVal", ref str, 16_384, new Vector2(-1f, UiTheme.Scale(140f)))
+                : (string.Equals(p.Key, "localePatterns", StringComparison.Ordinal)
+                    ? ImGui.InputTextMultiline("###paramVal", ref str, 1024, new Vector2(-1f, UiTheme.Scale(64f)))
+                    : ImGui.InputText("###paramVal", ref str, 512));
             if (changed)
             {
                 SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
@@ -2001,7 +2003,7 @@ public sealed partial class RunnerHudWindow
                     firstChip = false;
                     if (ImGui.SmallButton($"+ vars.{varKey}##vc_{varKey}"))
                     {
-                        var token = p.FieldType == ParameterFieldType.Expression ? $"vars.{varKey}" : $"{{{{ vars.{varKey} }}}}";
+                        var token = p.FieldType is ParameterFieldType.Expression or ParameterFieldType.Code ? $"vars.{varKey}" : $"{{{{ vars.{varKey} }}}}";
                         var nextVal = string.IsNullOrEmpty(str) ? token : $"{str} {token}";
                         SetEditingWorkflow(WorkflowGraphEditor.UpdateNodeParameter(
                             _editingWorkflow!, node.Id, p.Key, WorkflowGraphEditor.ParseParameterInput(nextVal, p.FieldType)));
@@ -2749,7 +2751,7 @@ public sealed partial class RunnerHudWindow
         var current = node.Config.TryGetValue(_exprHelperParamKey, out var curVal)
             ? curVal.AsString()
             : string.Empty;
-        var token = _exprHelperFieldType == ParameterFieldType.Expression
+        var token = _exprHelperFieldType is ParameterFieldType.Expression or ParameterFieldType.Code
             ? rawExprToken
             : $"{{{{ {rawExprToken} }}}}";
         var nextText = string.IsNullOrWhiteSpace(current) ? token : $"{current} {token}";

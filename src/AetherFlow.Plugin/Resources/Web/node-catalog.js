@@ -44,7 +44,7 @@ const FALLBACK_CATEGORY_PALETTE = [
 ];
 
 /**
- * Concise supplemental documentation metadata for the 21 built-in nodes.
+ * Concise supplemental documentation metadata for the 22 built-in nodes.
  * Displayed progressively inside the Node Detail drawer rather than cluttering cards.
  */
 export const NODE_GUIDE_META = {
@@ -242,6 +242,22 @@ export const NODE_GUIDE_META = {
     ],
     errors: ['INVALID_TRANSFORM_MODE', 'INVALID_TRANSFORM_CONFIG', 'INVALID_ARRAY', 'EXPRESSION_ERROR', 'TIMEOUT'],
     exampleConfig: { mode: 'setFields', sourceExpression: '$json', fields: '{"ready": "character.gil >= 1000"}', keepOnlySet: false }
+  },
+  'core.code': {
+    shortDesc: 'Runs sandboxed JavaScript off-thread with read-only context.',
+    tip: 'Zero direct game actuation: inspect $state/$vars/$json and return plain data.',
+    portNotes: {
+      'exec.in': 'Executes the sandboxed JavaScript snippet off-thread.',
+      'exec.out': 'Continues with returned value (objects merge top-level keys + json).',
+      'exec.error': 'Fires on syntax error, thrown error, memory/statement cap, or timeout.'
+    },
+    outputs: [
+      { key: 'result', type: 'any', desc: 'Returned scalar, null, array, or object.' },
+      { key: 'json', type: 'json', desc: 'Full returned object or array when applicable.' },
+      { key: '<field>', copyKey: 'ready', type: 'any', desc: 'Top-level keys merged when returning an object.' }
+    ],
+    errors: ['EMPTY_SCRIPT', 'SCRIPT_TOO_LARGE', 'INVALID_SCRIPT', 'SCRIPT_ERROR', 'TIMEOUT'],
+    exampleConfig: { script: 'return { ready: $state.character.gil >= 1000 };', targetVar: '' }
   },
   'core.log': {
     shortDesc: 'Writes a formatted message to Console and Runner HUD.',
@@ -478,6 +494,7 @@ function formatFieldTypeLabel(fieldType, options) {
     itempicker: 'ItemPicker',
     addonpicker: 'AddonPicker',
     workflowpicker: 'WorkflowPicker',
+    code: 'Code',
     select: 'Select'
   };
   return labels[ft] || String(fieldType || 'String');
@@ -491,7 +508,7 @@ function truncateClean(text, maxLen = 92) {
 
 /**
  * Merge a live `NodeDefinition` schema with optional curated guide metadata.
- * Works seamlessly for both the 21 built-in nodes and Tier 1 pack / Tier 3 addon nodes.
+ * Works seamlessly for both the 22 built-in nodes and Tier 1 pack / Tier 3 addon nodes.
  */
 export function buildNodeCatalogItem(schema) {
   if (!schema || typeof schema !== 'object' || typeof schema.typeId !== 'string' || schema.typeId.trim() === '') {

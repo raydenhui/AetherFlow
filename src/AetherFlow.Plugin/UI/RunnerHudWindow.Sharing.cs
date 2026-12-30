@@ -389,6 +389,26 @@ public sealed partial class RunnerHudWindow
             ImGui.TextDisabled($"  {T("preflight.triggersDisarmedNote")}");
         }
 
+        if (pf.CodeNodeCount > 0)
+        {
+            ImGui.TextColored(UiTheme.WarningColor, $"{T("preflight.codeNodes")} ({pf.CodeNodeCount})");
+            ImGui.TextWrapped(T("preflight.codeAuditWarning"));
+            if (pf.CodeNodes is { Count: > 0 })
+            {
+                var shownScripts = Math.Min(pf.CodeNodes.Count, 4);
+                for (var i = 0; i < shownScripts; i++)
+                {
+                    var cn = pf.CodeNodes[i];
+                    var wfPrefix = string.IsNullOrWhiteSpace(cn.WorkflowId) ? string.Empty : $"[{cn.WorkflowId}] ";
+                    var title = $"{wfPrefix}{(string.IsNullOrWhiteSpace(cn.Label) ? cn.NodeId : cn.Label)} ({cn.NodeId}) • {cn.ScriptLength} chars";
+                    ImGui.TextDisabled(title);
+                    ImGui.PushTextWrapPos(0f);
+                    ImGui.TextUnformatted(cn.ScriptPreview);
+                    ImGui.PopTextWrapPos();
+                }
+            }
+        }
+
         if (pf.ValidationIssues.Count > 0)
         {
             var errs = pf.ValidationIssues.Count(static i => i.Severity == ValidationSeverity.Error);

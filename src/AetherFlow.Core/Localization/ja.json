@@ -361,6 +361,7 @@
   "node.core.return.name": "早期リターン (Return)",
   "node.core.setVariable.name": "変数を設定",
   "node.core.transform.name": "フィールド編集・データ変換",
+  "node.core.code.name": "コード実行 (JavaScript)",
   "node.core.log.name": "ログ出力",
   "node.game.interactNpc.name": "NPC と話す・調べる",
   "node.game.talkAdvance.name": "会話を進める (Talk)",
@@ -383,5 +384,7 @@
   "preflight.bundleWorkflows": "バンドル内のワークフロー",
   "preflight.skipExisting": "スキップ",
   "preflight.rootBadge": "ルート",
-  "preflight.childBadge": "子"
+  "preflight.childBadge": "子",
+  "preflight.codeNodes": "埋め込み JavaScript ノード",
+  "preflight.codeAuditWarning": "インポート前に以下のコードを確認してください。スクリプトは CLR 無効・読み取り専用状態・厳格な時間／メモリ制限のサンドボックスで実行されます。"
 }

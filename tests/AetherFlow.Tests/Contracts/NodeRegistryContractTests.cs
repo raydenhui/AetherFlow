@@ -15,7 +15,7 @@ public sealed class NodeRegistryContractTests
         var registry = new BuiltInNodeRegistry();
         var defs = registry.GetDefinitions();
 
-        Assert.Equal(21, defs.Count);
+        Assert.Equal(22, defs.Count);
         Assert.Equal(defs.Count, defs.Select(d => d.TypeId).Distinct(StringComparer.Ordinal).Count());
 
         foreach (var def in defs)
@@ -86,6 +86,7 @@ public sealed class NodeRegistryContractTests
                     case ParameterFieldType.Expression:
                     case ParameterFieldType.Select:
                     case ParameterFieldType.AddonPicker:
+                    case ParameterFieldType.Code:
                         Assert.Equal(WorkflowValueKind.String, param.DefaultValue.Kind);
                         break;
                 }
@@ -169,7 +170,7 @@ public sealed class NodeRegistryContractTests
             while (!cts.IsCancellationRequested)
             {
                 var defs = registry.GetDefinitions();
-                Assert.True(defs.Count >= 21);
+                Assert.True(defs.Count >= 22);
                 foreach (var d in defs)
                     Assert.False(string.IsNullOrEmpty(d.TypeId));
                 Assert.True(registry.TryGet("core.start", out var _));

@@ -128,7 +128,7 @@ public sealed class TransformNodeHandler : INodeHandler, INodeValidator
             new ParameterDefinition(
                 "fields",
                 "Fields (JSON Object)",
-                ParameterFieldType.String,
+                ParameterFieldType.Code,
                 WorkflowValue.FromString("{}"),
                 false,
                 "JSON object mapping outputKey -> expression or {{ template }} (e.g. {\"total\": \"vars.a + 1\"}).",

@@ -361,6 +361,7 @@
   "node.core.return.name": "提前回傳 (Return)",
   "node.core.setVariable.name": "設定變數",
   "node.core.transform.name": "欄位編輯與資料轉換",
+  "node.core.code.name": "執行程式碼 (JavaScript)",
   "node.core.log.name": "寫入日誌訊息",
   "node.game.interactNpc.name": "與 NPC 互動",
   "node.game.talkAdvance.name": "推進對話 (Talk)",
@@ -383,5 +384,7 @@
   "preflight.bundleWorkflows": "組合包中的工作流",
   "preflight.skipExisting": "略過",
   "preflight.rootBadge": "主流程",
-  "preflight.childBadge": "子流程"
+  "preflight.childBadge": "子流程",
+  "preflight.codeNodes": "內嵌 JavaScript 節點",
+  "preflight.codeAuditWarning": "匯入前請檢視下方內嵌程式碼。腳本會在停用 CLR、唯讀狀態且具嚴格時間與記憶體限制的沙盒中執行。"
 }

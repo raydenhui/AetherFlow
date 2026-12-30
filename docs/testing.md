@@ -73,8 +73,8 @@ Pick the right tool for each subsystem:
    - Installs Dalamud API 15 libraries via `scripts/Get-DalamudLib.ps1` (3-attempt retry + atomic extraction) and runs `dotnet restore src/AetherFlow.Plugin/AetherFlow.Plugin.csproj --locked-mode`.
    - Compiles `AetherFlow.sln` in `Release` with `-warnaserror` and verifies idempotent `scripts/Deploy-DevPlugin.ps1` junction creation.
    - Runs `dotnet test` with `--blame-hang-timeout 30s` and `--logger trx` into `TestResults/`.
-   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`1081`). Raise this floor whenever new test suites land.
-   - **JavaScript syntax, test floor (`MINIMUM_WEB_TESTS`), and coverage gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and single-pass `node --test --experimental-test-coverage --test-coverage-exclude="tests/**" --test-reporter=tap` across `tests/web/*.test.mjs` under Node 22, verifying zero failed/cancelled/skipped/todo tests, passed tests at or above the configured web floor (`198`), and writing a per-file coverage table to `$GITHUB_STEP_SUMMARY`.
+   - **Minimum `.NET` test floor (`MINIMUM_VALIDATION_TESTS`):** Parses all `.trx` result files, verifies zero failures and zero skips, and fails the build if passed tests drop below the configured floor (`1099`). Raise this floor whenever new test suites land.
+   - **JavaScript syntax, test floor (`MINIMUM_WEB_TESTS`), and coverage gate:** Runs `node --check` on every `src/AetherFlow.Plugin/Resources/Web/*.js` file and single-pass `node --test --experimental-test-coverage --test-coverage-exclude="tests/**" --test-reporter=tap` across `tests/web/*.test.mjs` under Node 22, verifying zero failed/cancelled/skipped/todo tests, passed tests at or above the configured web floor (`199`), and writing a per-file coverage table to `$GITHUB_STEP_SUMMARY`.
 2. **Linux offline & script check (`ubuntu-latest`):**
    - Runs `pwsh -File scripts/Test.ps1` (offline `.NET` tests + JS syntax/tests) and `pwsh -File scripts/Deploy-DevPlugin.ps1 -NoBuild -WhatIf` against a temporary dev-plugin directory.
 
@@ -87,7 +87,7 @@ Pick the right tool for each subsystem:
    - Verify no errors in `/xllog`, a dev session log appears under `<PluginConfigDir>/logs/`, and FPS stays smooth while idle or running a loop.
 2. **Loopback Web Studio (Windows & Linux/Wine):**
    - Run `/af` and click **Open Web Studio** in the sidebar.
-   - Verify the browser loads `http://127.0.0.1:<port>/?token=...`, opens the **Workflows** dashboard showing `Connected` and workflow health badges, and switches cleanly into the **Canvas Editor** with all 21 built-in nodes.
+   - Verify the browser loads `http://127.0.0.1:<port>/?token=...`, opens the **Workflows** dashboard showing `Connected` and workflow health badges, and switches cleanly into the **Canvas Editor** with all 22 built-in nodes.
    - Verify custom right-click menus (dashboard, canvas, nodes, wires), per-wire customization (routing, loop side, above-nodes, color, label, bend), zero-overlap **Tidy**, left-side **Console & Diagnostics**, **Game State** live snapshot panel, **Plugin & Studio Settings** modal, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`), Save (`Ctrl+S`), and inline modals without browser prompts.
    - Verify opening `ws://127.0.0.1:<port>/ws?token=invalid` is rejected with `401` and zero `/favicon.ico` 404 errors occur.
 3. **Standalone In-Game ImGui Editor (`/af`) & Live Two-Way Sync:**

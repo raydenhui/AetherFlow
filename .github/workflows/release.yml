@@ -150,7 +150,7 @@ jobs:
       - name: Verify minimum .NET test floor
         shell: pwsh
         env:
-          MINIMUM_VALIDATION_TESTS: "1081"
+          MINIMUM_VALIDATION_TESTS: "1099"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -184,7 +184,7 @@ jobs:
       - name: Syntax-check and test embedded web editor JS
         shell: pwsh
         env:
-          MINIMUM_WEB_TESTS: "198"
+          MINIMUM_WEB_TESTS: "199"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -270,7 +270,7 @@ jobs:
             $masterDoc.Dispose()
           }
 
-          $requiredEntries = @('AetherFlow.dll', 'AetherFlow.Core.dll', 'AetherFlow.json', 'ECommons.dll')
+          $requiredEntries = @('AetherFlow.dll', 'AetherFlow.Core.dll', 'AetherFlow.json', 'ECommons.dll', 'Jint.dll')
           $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
           try {
             foreach ($required in $requiredEntries) {

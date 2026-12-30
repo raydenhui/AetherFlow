@@ -1202,6 +1202,10 @@ export function upsertLocalePattern(existingRaw, locale, pattern) {
  * preserving `{{ ... }}` expression templates untouched.
  */
 export function parseConfigValue(raw, fieldType) {
+  if (fieldType === 'code') {
+    return typeof raw === 'string' ? raw : (raw === null || raw === undefined ? '' : String(raw));
+  }
+
   if (typeof raw === 'string' && raw.includes('{{')) {
     return raw;
   }
