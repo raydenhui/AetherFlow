@@ -36,7 +36,10 @@ public sealed record ExecutionFrameSnapshot(
     string? CallingNodeId = null,
     string? LastEdgeId = null,
     IReadOnlyDictionary<string, WorkflowValue>? Variables = null,
-    IReadOnlyDictionary<string, NodePinSnapshot>? NodePins = null);
+    IReadOnlyDictionary<string, NodePinSnapshot>? NodePins = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowValue? CurrentItem = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentIndex = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowValue? Trigger = null);
 
 public sealed record RunSummary(
     string RunId,

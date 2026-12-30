@@ -1,12 +1,239 @@
 using System.Text.Json;
+using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
 
 namespace AetherFlow.Core.Nodes;
 
-public sealed class SubWorkflowNodeHandler : INodeHandler
+public sealed class SubWorkflowNodeHandler : INodeHandler, INodeValidator
 {
+    private const int MaxStaticSubWorkflowDepth = 32;
+
     public string TypeId => "core.subWorkflow";
+
+    public void Validate(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+        => ValidateParameters(node, context, issues);
+
+    internal static void ValidateParameters(WorkflowNode node, NodeValidationContext context, List<ValidationIssue> issues)
+    {
+        var rootGraph = context.Graph;
+        var resolver = context.Resolver;
+        var strictRunMode = context.StrictRunMode;
+
+        Dictionary<string, (string RawExpr, bool IsTemplate, bool IsLiteral)>? parsedInputs = null;
+        if (node.Config.TryGetValue("inputBindings", out var rawInBindings))
+        {
+            if (!TryParseInputBindingExpressions(rawInBindings, out parsedInputs, out var inErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_INPUT_BINDINGS",
+                    $"Sub-workflow node '{node.Id}' has invalid inputBindings: {inErr}",
+                    NodeId: node.Id,
+                    ParamKey: "inputBindings"));
+            }
+            else
+            {
+                foreach (var (childKey, entry) in parsedInputs)
+                {
+                    if (entry.IsLiteral)
+                        continue;
+
+                    if (entry.IsTemplate)
+                    {
+                        var tmplErr = ExpressionEvaluator.ValidateTemplate(entry.RawExpr);
+                        if (tmplErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_TEMPLATE",
+                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid template syntax: {tmplErr}",
+                                NodeId: node.Id,
+                                ParamKey: "inputBindings"));
+                        }
+                    }
+                    else
+                    {
+                        var exprErr = ExpressionEvaluator.ValidateSyntax(entry.RawExpr);
+                        if (exprErr is not null)
+                        {
+                            issues.Add(new ValidationIssue(
+                                ValidationSeverity.Error,
+                                "INVALID_EXPRESSION",
+                                $"Sub-workflow node '{node.Id}' input binding '{childKey}' has invalid expression syntax: {exprErr}",
+                                NodeId: node.Id,
+                                ParamKey: "inputBindings"));
+                        }
+                    }
+                }
+            }
+        }
+
+        Dictionary<string, string>? parsedOutputs = null;
+        if (node.Config.TryGetValue("outputBindings", out var rawOutBindings))
+        {
+            if (!TryParseOutputBindingMap(rawOutBindings, out parsedOutputs, out var outErr))
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "INVALID_OUTPUT_BINDINGS",
+                    $"Sub-workflow node '{node.Id}' has invalid outputBindings: {outErr}",
+                    NodeId: node.Id,
+                    ParamKey: "outputBindings"));
+            }
+        }
+
+        if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
+            wfIdVal.Kind != WorkflowValueKind.String ||
+            string.IsNullOrWhiteSpace(wfIdVal.StringValue))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "MISSING_SUBWORKFLOW_ID",
+                $"Sub-workflow node '{node.Id}' requires a non-empty 'workflowId'.",
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
+            return;
+        }
+
+        var targetId = wfIdVal.StringValue.Trim();
+        if (targetId.Contains("{{", StringComparison.Ordinal))
+            return;
+
+        if (!WorkflowGraph.IsValidId(targetId))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "INVALID_SUBWORKFLOW_ID",
+                $"Sub-workflow node '{node.Id}' has invalid target workflowId '{targetId}'.",
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
+            return;
+        }
+
+        if (string.Equals(targetId, rootGraph.Id, StringComparison.Ordinal))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "SUBWORKFLOW_CYCLE",
+                $"Sub-workflow node '{node.Id}' directly references its own workflow '{rootGraph.Id}'.",
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
+            return;
+        }
+
+        if (resolver is null)
+            return;
+
+        var targetGraph = resolver.Get(targetId);
+        if (targetGraph is null)
+        {
+            issues.Add(new ValidationIssue(
+                strictRunMode ? ValidationSeverity.Error : ValidationSeverity.Warning,
+                "MISSING_SUBWORKFLOW",
+                $"Sub-workflow node '{node.Id}' references missing workflow '{targetId}'.",
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
+            return;
+        }
+
+        // Contract check 1: Required child inputs without binding or non-empty default.
+        var contract = WorkflowContractInfo.FromGraph(targetGraph);
+        foreach (var reqInput in contract.Inputs)
+        {
+            if (!reqInput.Required)
+                continue;
+
+            var hasBinding = parsedInputs is not null && parsedInputs.ContainsKey(reqInput.Name);
+            var hasDefault = reqInput.Default.Kind != WorkflowValueKind.Null &&
+                             !(reqInput.Default.Kind == WorkflowValueKind.String && string.IsNullOrWhiteSpace(reqInput.Default.StringValue));
+
+            if (!hasBinding && !hasDefault)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "MISSING_REQUIRED_SUBWORKFLOW_INPUT",
+                    $"Sub-workflow node '{node.Id}' does not bind required input '{reqInput.Name}' of '{targetGraph.Name}' ({targetId}).",
+                    NodeId: node.Id,
+                    ParamKey: "inputBindings"));
+            }
+        }
+
+        // Contract check 2: Output bindings referencing undeclared child variables/return fields.
+        if (parsedOutputs is { Count: > 0 })
+        {
+            var declaredChildOutputs = new HashSet<string>(targetGraph.Variables.Keys, StringComparer.Ordinal);
+            foreach (var o in contract.Outputs)
+                declaredChildOutputs.Add(o.Name);
+
+            foreach (var (parentVar, childKey) in parsedOutputs)
+            {
+                if (!declaredChildOutputs.Contains(childKey))
+                {
+                    issues.Add(new ValidationIssue(
+                        ValidationSeverity.Warning,
+                        "UNDECLARED_SUBWORKFLOW_OUTPUT",
+                        $"Sub-workflow node '{node.Id}' binds '{parentVar}' from undeclared child output '{childKey}' on '{targetGraph.Name}' ({targetId}).",
+                        NodeId: node.Id,
+                        ParamKey: "outputBindings"));
+                }
+            }
+        }
+
+        var stack = new HashSet<string>(StringComparer.Ordinal) { rootGraph.Id };
+        if (HasSubWorkflowCycle(targetGraph, resolver, stack, 1))
+        {
+            issues.Add(new ValidationIssue(
+                ValidationSeverity.Error,
+                "SUBWORKFLOW_CYCLE",
+                $"Sub-workflow node '{node.Id}' creates a cyclic call chain through '{targetId}'.",
+                NodeId: node.Id,
+                ParamKey: "workflowId"));
+        }
+    }
+
+    private static bool HasSubWorkflowCycle(
+        WorkflowGraph current,
+        IWorkflowResolver resolver,
+        HashSet<string> activePath,
+        int depth)
+    {
+        if (depth > MaxStaticSubWorkflowDepth)
+            return true;
+
+        if (!activePath.Add(current.Id))
+            return true;
+
+        try
+        {
+            foreach (var node in current.Nodes)
+            {
+                if (!string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
+                    continue;
+                if (!node.Config.TryGetValue("workflowId", out var wfIdVal) ||
+                    wfIdVal.Kind != WorkflowValueKind.String ||
+                    string.IsNullOrWhiteSpace(wfIdVal.StringValue))
+                    continue;
+
+                var nextId = wfIdVal.StringValue.Trim();
+                if (nextId.Contains("{{", StringComparison.Ordinal) || !WorkflowGraph.IsValidId(nextId))
+                    continue;
+
+                if (activePath.Contains(nextId))
+                    return true;
+
+                var nextGraph = resolver.Get(nextId);
+                if (nextGraph is not null && HasSubWorkflowCycle(nextGraph, resolver, activePath, depth + 1))
+                    return true;
+            }
+            return false;
+        }
+        finally
+        {
+            activePath.Remove(current.Id);
+        }
+    }
 
     public NodeDefinition Definition { get; } = new(
         TypeId: "core.subWorkflow",

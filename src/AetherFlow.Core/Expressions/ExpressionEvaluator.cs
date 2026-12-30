@@ -984,14 +984,38 @@ public sealed class ExpressionEvaluator
             => EvaluateAccessChainAsync(this, ctx, ct);
     }
 
+    private static (ExprNode Root, PathStep[] Steps) AppendAccessStep(ExprNode target, PathStep tail)
+    {
+        if (target is MemberExpr m)
+        {
+            var prev = m.Chain.Steps;
+            var next = new PathStep[prev.Length + 1];
+            Array.Copy(prev, next, prev.Length);
+            next[prev.Length] = tail;
+            return (m.Chain.Root, next);
+        }
+
+        if (target is IndexExpr idx)
+        {
+            var prev = idx.Chain.Steps;
+            var next = new PathStep[prev.Length + 1];
+            Array.Copy(prev, next, prev.Length);
+            next[prev.Length] = tail;
+            return (idx.Chain.Root, next);
+        }
+
+        return (target, [tail]);
+    }
+
     private sealed class MemberExpr(ExprNode target, string propertyName) : ExprNode
     {
         public override int Height { get; } = target.Height + 1;
         public ExprNode Target => target;
         public string PropertyName => propertyName;
+        public (ExprNode Root, PathStep[] Steps) Chain { get; } = AppendAccessStep(target, new PathStep(propertyName, null));
 
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
-            => EvaluateAccessChainAsync(this, ctx, ct);
+            => EvaluateAccessChainAsync(Chain.Root, Chain.Steps, ctx, ct);
     }
 
     private sealed class IndexExpr(ExprNode target, ExprNode index) : ExprNode
@@ -999,61 +1023,64 @@ public sealed class ExpressionEvaluator
         public override int Height { get; } = Math.Max(target.Height, index.Height) + 1;
         public ExprNode Target => target;
         public ExprNode Index => index;
+        public (ExprNode Root, PathStep[] Steps) Chain { get; } = AppendAccessStep(target, new PathStep(null, index));
 
         public override ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
-            => EvaluateAccessChainAsync(this, ctx, ct);
+            => EvaluateAccessChainAsync(Chain.Root, Chain.Steps, ctx, ct);
     }
 
-    private static (ExprNode Root, List<PathStep> Steps) UnwindAccessChain(ExprNode node)
+    private static (ExprNode Root, IReadOnlyList<PathStep> Steps) UnwindAccessChain(ExprNode node) => node switch
     {
-        var steps = new List<PathStep>();
-        var current = node;
-        while (true)
+        MemberExpr m => (m.Chain.Root, m.Chain.Steps),
+        IndexExpr idx => (idx.Chain.Root, idx.Chain.Steps),
+        _ => (node, [])
+    };
+
+    private static string[]? ExtractDottedNameSegments(ExprNode node)
+    {
+        if (node is IdentifierExpr id)
+            return [id.Name];
+
+        if (node is MemberExpr m && m.Chain.Root is IdentifierExpr rootId)
         {
-            if (current is MemberExpr m)
+            var steps = m.Chain.Steps;
+            for (var i = 0; i < steps.Length; i++)
             {
-                steps.Add(new PathStep(m.PropertyName, null));
-                current = m.Target;
+                if (steps[i].PropertyName is null)
+                    return null;
             }
-            else if (current is IndexExpr idx)
-            {
-                steps.Add(new PathStep(null, idx.Index));
-                current = idx.Target;
-            }
-            else
-            {
-                break;
-            }
+
+            var segments = new string[steps.Length + 1];
+            segments[0] = rootId.Name;
+            for (var i = 0; i < steps.Length; i++)
+                segments[i + 1] = steps[i].PropertyName!;
+            return segments;
         }
 
-        steps.Reverse();
-        return (current, steps);
+        return null;
     }
 
-    private static bool TryExtractDottedName(ExprNode node, out List<string> segments)
+    private static bool TryExtractDottedName(ExprNode node, out string[] segments)
     {
-        segments = [];
-        var current = node;
-        while (current is MemberExpr m)
+        var extracted = ExtractDottedNameSegments(node);
+        if (extracted is null)
         {
-            segments.Add(m.PropertyName);
-            current = m.Target;
-        }
-
-        if (current is not IdentifierExpr id)
-        {
-            segments.Clear();
+            segments = [];
             return false;
         }
 
-        segments.Add(id.Name);
-        segments.Reverse();
+        segments = extracted;
         return true;
     }
 
-    private static async ValueTask<WorkflowValue> EvaluateAccessChainAsync(ExprNode node, ExpressionContext ctx, CancellationToken ct)
+    private static ValueTask<WorkflowValue> EvaluateAccessChainAsync(ExprNode node, ExpressionContext ctx, CancellationToken ct)
     {
         var (root, steps) = UnwindAccessChain(node);
+        return EvaluateAccessChainAsync(root, steps, ctx, ct);
+    }
+
+    private static async ValueTask<WorkflowValue> EvaluateAccessChainAsync(ExprNode root, IReadOnlyList<PathStep> steps, ExpressionContext ctx, CancellationToken ct)
+    {
 
         if (root is IdentifierExpr id)
         {
@@ -1579,12 +1606,12 @@ public sealed class ExpressionEvaluator
                 TokenKind.Star => EvalNum(lv, rv, static (a, b) => a * b, static (a, b) => a * b),
                 TokenKind.Slash => EvalDiv(lv, rv),
                 TokenKind.Percent => EvalMod(lv, rv),
-                TokenKind.EqEq => WorkflowValue.FromBool(ValuesEqual(lv, rv)),
-                TokenKind.BangEq => WorkflowValue.FromBool(!ValuesEqual(lv, rv)),
-                TokenKind.Lt => WorkflowValue.FromBool(TryCompare(lv, rv, out var c1) && c1 < 0),
-                TokenKind.LtEq => WorkflowValue.FromBool(TryCompare(lv, rv, out var c2) && c2 <= 0),
-                TokenKind.Gt => WorkflowValue.FromBool(TryCompare(lv, rv, out var c3) && c3 > 0),
-                TokenKind.GtEq => WorkflowValue.FromBool(TryCompare(lv, rv, out var c4) && c4 >= 0),
+                TokenKind.EqEq => WorkflowValue.FromBool(ExpressionDataHelpers.ValuesEqual(lv, rv)),
+                TokenKind.BangEq => WorkflowValue.FromBool(!ExpressionDataHelpers.ValuesEqual(lv, rv)),
+                TokenKind.Lt => WorkflowValue.FromBool(ExpressionDataHelpers.TryCompare(lv, rv, out var c1) && c1 < 0),
+                TokenKind.LtEq => WorkflowValue.FromBool(ExpressionDataHelpers.TryCompare(lv, rv, out var c2) && c2 <= 0),
+                TokenKind.Gt => WorkflowValue.FromBool(ExpressionDataHelpers.TryCompare(lv, rv, out var c3) && c3 > 0),
+                TokenKind.GtEq => WorkflowValue.FromBool(ExpressionDataHelpers.TryCompare(lv, rv, out var c4) && c4 >= 0),
                 _ => throw new ExpressionException($"Unsupported binary operator '{op}'.")
             };
         }
@@ -1627,79 +1654,42 @@ public sealed class ExpressionEvaluator
                 return WorkflowValue.FromInt(intOp(l.IntValue, r.IntValue));
             return WorkflowValue.FromDouble(dblOp(l.AsDouble(), r.AsDouble()));
         }
-
-        private static bool ValuesEqual(WorkflowValue l, WorkflowValue r)
-        {
-            if (l.Kind == WorkflowValueKind.Null || r.Kind == WorkflowValueKind.Null)
-                return l.Kind == r.Kind;
-
-            if (l.Kind == WorkflowValueKind.Bool || r.Kind == WorkflowValueKind.Bool)
-                return l.Kind == WorkflowValueKind.Bool && r.Kind == WorkflowValueKind.Bool && l.BoolValue == r.BoolValue;
-
-            if (l.IsNumber && r.IsNumber)
-            {
-                if (l.Kind == WorkflowValueKind.Int && r.Kind == WorkflowValueKind.Int)
-                    return l.IntValue == r.IntValue;
-                return Math.Abs(l.AsDouble() - r.AsDouble()) < 1e-9;
-            }
-
-            if (l.Kind == WorkflowValueKind.String && r.Kind == WorkflowValueKind.String)
-                return string.Equals(l.StringValue, r.StringValue, StringComparison.Ordinal);
-
-            if (l.Kind == WorkflowValueKind.Json && r.Kind == WorkflowValueKind.Json)
-                return string.Equals(l.StringValue, r.StringValue, StringComparison.Ordinal);
-
-            return false;
-        }
-
-        private static bool TryCompare(WorkflowValue l, WorkflowValue r, out int result)
-        {
-            if (l.Kind == WorkflowValueKind.Null || r.Kind == WorkflowValueKind.Null)
-            {
-                result = 0;
-                return false;
-            }
-
-            if (l.IsNumber && r.IsNumber)
-            {
-                if (l.Kind == WorkflowValueKind.Int && r.Kind == WorkflowValueKind.Int)
-                {
-                    result = l.IntValue.CompareTo(r.IntValue);
-                    return true;
-                }
-                var ld = l.AsDouble();
-                var rd = r.AsDouble();
-                if (double.IsNaN(ld) || double.IsNaN(rd))
-                {
-                    result = 0;
-                    return false;
-                }
-                result = ld.CompareTo(rd);
-                return true;
-            }
-
-            if (l.Kind == WorkflowValueKind.String && r.Kind == WorkflowValueKind.String)
-            {
-                result = string.Compare(l.StringValue, r.StringValue, StringComparison.Ordinal);
-                return true;
-            }
-
-            if (l.Kind == WorkflowValueKind.Bool && r.Kind == WorkflowValueKind.Bool)
-            {
-                result = l.BoolValue.CompareTo(r.BoolValue);
-                return true;
-            }
-
-            result = 0;
-            return false;
-        }
     }
 
-    private sealed class InvokeExpr(ExprNode target, IReadOnlyList<ExprNode> args) : ExprNode
+    private sealed class InvokeExpr : ExprNode
     {
-        public override int Height { get; } = ComputeHeight(target, args);
-        public ExprNode Target => target;
-        public IReadOnlyList<ExprNode> Args => args;
+        private readonly ExprNode _target;
+        private readonly IReadOnlyList<ExprNode> _args;
+        private readonly string[]? _calleeSegments;
+        private readonly string? _singleLower;
+        private readonly string? _fullName;
+        private readonly string? _nsLower;
+        private readonly string? _memberLower;
+        private readonly string[]? _subKeys;
+
+        public InvokeExpr(ExprNode target, IReadOnlyList<ExprNode> args)
+        {
+            _target = target;
+            _args = args;
+            Height = ComputeHeight(target, args);
+            _calleeSegments = ExtractDottedNameSegments(target);
+            if (_calleeSegments is { Length: 1 })
+            {
+                _singleLower = _calleeSegments[0].ToLowerInvariant();
+            }
+            else if (_calleeSegments is { Length: >= 2 })
+            {
+                _fullName = string.Join('.', _calleeSegments);
+                _nsLower = _calleeSegments[0].ToLowerInvariant();
+                if (_calleeSegments.Length == 2)
+                    _memberLower = _calleeSegments[1].ToLowerInvariant();
+                _subKeys = _calleeSegments[1..];
+            }
+        }
+
+        public override int Height { get; }
+        public ExprNode Target => _target;
+        public IReadOnlyList<ExprNode> Args => _args;
 
         private static int ComputeHeight(ExprNode target, IReadOnlyList<ExprNode> args)
         {
@@ -1714,19 +1704,19 @@ public sealed class ExpressionEvaluator
 
         public override async ValueTask<WorkflowValue> EvalAsync(ExpressionContext ctx, CancellationToken ct)
         {
-            if (!TryExtractDottedName(target, out var segments))
+            if (_calleeSegments is null)
                 throw new ExpressionException("Expression target is not callable.");
 
-            var evalArgs = new WorkflowValue[args.Count];
-            for (var i = 0; i < args.Count; i++)
-                evalArgs[i] = await args[i].EvalAsync(ctx, ct).ConfigureAwait(false);
+            var evalArgs = new WorkflowValue[_args.Count];
+            for (var i = 0; i < _args.Count; i++)
+                evalArgs[i] = await _args[i].EvalAsync(ctx, ct).ConfigureAwait(false);
 
             var snap = ctx.Game.LatestSnapshot;
 
-            if (segments.Count == 1)
+            if (_calleeSegments.Length == 1)
             {
-                var name = segments[0];
-                var lower = name.ToLowerInvariant();
+                var name = _calleeSegments[0];
+                var lower = _singleLower!;
                 if (lower == "$node")
                 {
                     if (evalArgs.Length < 1)
@@ -1770,12 +1760,11 @@ public sealed class ExpressionEvaluator
                 };
             }
 
-            var fullName = string.Join('.', segments);
-            var ns = segments[0].ToLowerInvariant();
-            if (segments.Count == 2)
+            var fullName = _fullName!;
+            var ns = _nsLower!;
+            if (_calleeSegments.Length == 2)
             {
-                var member = segments[1].ToLowerInvariant();
-                switch ((ns, member))
+                switch ((ns, _memberLower!))
                 {
                     case ("character", "hascondition"):
                         return WorkflowValue.FromBool(evalArgs.Length >= 1 && snap.ActiveConditions.Contains(evalArgs[0].AsString()));
@@ -1797,9 +1786,9 @@ public sealed class ExpressionEvaluator
             // Zero-arg call tolerance for canonical namespaced properties (e.g. character.gil() -> character.gil).
             if (ExpressionCatalog.IsReservedNamespace(ns))
             {
-                var subKeys = segments.GetRange(1, segments.Count - 1);
+                var subKeys = _subKeys!;
                 if (TryResolveGameStateProperty(ns, subKeys, snap, out var propVal, out var consumed) &&
-                    consumed == subKeys.Count)
+                    consumed == subKeys.Length)
                 {
                     if (evalArgs.Length > 0)
                         throw new ExpressionException($"Property '{fullName}' does not accept arguments.");

@@ -33,6 +33,7 @@ public sealed class WorkflowRunner : IDisposable
     private long _snapshotSeq;
     private long _lastNotifiedSnapshotSeq;
     private readonly HashSet<string> _breakpoints = new(StringComparer.Ordinal);
+    private IReadOnlyList<string> _cachedBreakpoints = [];
     private readonly ConcurrentQueue<RunLogEntry> _logs = new();
     private readonly ConcurrentQueue<RunSummary> _recentRuns = new();
 
@@ -231,13 +232,18 @@ public sealed class WorkflowRunner : IDisposable
                 }
             }
 
+            var liveFrame = matchedFrame ?? (isLiveRun ? snap.ActiveFrame : null);
+            var triggerVal = liveFrame?.Trigger ?? (isLiveRun && snap.CallStack is { Count: > 0 } ? snap.CallStack[0].Trigger : null);
             var beforeVal = PreActionBaseline.Capture(_game.LatestSnapshot).ToWorkflowValue();
             var exprCtx = new ExpressionContext(
                 vars,
                 nodeOutputs,
                 _game,
                 Before: beforeVal,
-                LastNodeOutputs: lastNodeOutputs);
+                LastNodeOutputs: lastNodeOutputs,
+                CurrentItem: liveFrame?.CurrentItem,
+                CurrentIndex: liveFrame?.CurrentIndex,
+                Trigger: triggerVal);
 
             if (isTemplate)
             {
@@ -352,6 +358,17 @@ public sealed class WorkflowRunner : IDisposable
             return new NodePinSnapshot(node.Id, "faulted", elapsedMs, outputs, code, msg);
         }
 
+        if (result.SubWorkflowCall is { } subCall)
+        {
+            var annotated = new Dictionary<string, WorkflowValue>(outputs, StringComparer.Ordinal)
+            {
+                ["subWorkflowSkipped"] = WorkflowValue.FromBool(true),
+                ["targetWorkflowId"] = WorkflowValue.FromString(subCall.WorkflowId)
+            };
+            LogForTest("INFO", node.Id, $"Test Node '{node.Label ?? node.Type}' skipped sub-workflow '{subCall.WorkflowId}' in single-node mode ({elapsedMs:0.#}ms).");
+            return new NodePinSnapshot(node.Id, "completed", elapsedMs, annotated);
+        }
+
         LogForTest("INFO", node.Id, $"Test Node '{node.Label ?? node.Type}' completed in {elapsedMs:0.#}ms.");
         return new NodePinSnapshot(node.Id, "completed", elapsedMs, outputs);
     }
@@ -374,6 +391,9 @@ public sealed class WorkflowRunner : IDisposable
                     _breakpoints.Add(id.Trim());
             }
 
+            _cachedBreakpoints = _breakpoints.Count == 0
+                ? []
+                : _breakpoints.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
             next = _latestSnapshot with { Breakpoints = GetBreakpointsSnapshotLocked() };
             seq = ++_snapshotSeq;
             Volatile.Write(ref _latestSnapshot, next);
@@ -406,7 +426,11 @@ public sealed class WorkflowRunner : IDisposable
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(options);
 
-        var errors = WorkflowValidator.ValidateForRun(graph, _registry, _workflowResolver)
+        var preResolvedGraphs = new Dictionary<string, WorkflowGraph>(StringComparer.Ordinal);
+        IWorkflowResolver? validationResolver = _workflowResolver is null
+            ? null
+            : new RunScopedWorkflowResolver(_workflowResolver, preResolvedGraphs);
+        var errors = WorkflowValidator.ValidateForRun(graph, _registry, validationResolver)
             .Where(static i => i.Severity == ValidationSeverity.Error)
             .Select(static i => i.Message)
             .ToList();
@@ -471,6 +495,7 @@ public sealed class WorkflowRunner : IDisposable
                 foreach (var (k, v) in variableOverrides)
                     initVars[k] = v;
             }
+            var initPins = new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal);
 
             initialSnapshot = new RunSnapshot(
                 RunId: runId,
@@ -482,7 +507,7 @@ public sealed class WorkflowRunner : IDisposable
                 StepsExecuted: 0,
                 StatusReason: _pauseReason,
                 Variables: initVars,
-                NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal),
+                NodePins: initPins,
                 Breakpoints: GetBreakpointsSnapshotLocked(),
                 CallStack:
                 [
@@ -493,8 +518,9 @@ public sealed class WorkflowRunner : IDisposable
                         Depth: 0,
                         CallingNodeId: null,
                         LastEdgeId: null,
-                        Variables: new Dictionary<string, WorkflowValue>(initVars, StringComparer.Ordinal),
-                        NodePins: new Dictionary<string, NodePinSnapshot>(StringComparer.Ordinal))
+                        Variables: initVars,
+                        NodePins: initPins,
+                        Trigger: triggerValue)
                 ],
                 StartedAtUtc: startedAtUtc,
                 FinishedAtUtc: null,
@@ -518,6 +544,7 @@ public sealed class WorkflowRunner : IDisposable
                 effectiveTriggerId,
                 triggerValue,
                 runLogs,
+                preResolvedGraphs,
                 cts));
             _runTask = runTask;
         }
@@ -689,10 +716,13 @@ public sealed class WorkflowRunner : IDisposable
         string? triggerId,
         WorkflowValue triggerValue,
         BoundedHeadTailBuffer<RunLogEntry> runLogs,
+        Dictionary<string, WorkflowGraph> preResolvedGraphs,
         CancellationTokenSource cts)
     {
         var ct = cts.Token;
         var isDryRun = options.DryRun;
+        var rootMetadata = CompiledGraphMetadata.Build(rootGraph);
+        var childGraphCache = new Dictionary<string, (WorkflowGraph Graph, CompiledGraphMetadata Metadata)>(StringComparer.Ordinal);
         var rootFrame = ExecutionFrame.Create(
             rootGraph,
             variableOverrides,
@@ -700,7 +730,8 @@ public sealed class WorkflowRunner : IDisposable
             startedTimestamp: runStartTs,
             startFromNodeId: options.StartFromNodeId,
             seededNodeOutputs: options.SeededNodeOutputs,
-            triggerValue: triggerValue);
+            triggerValue: triggerValue,
+            prebuiltMetadata: rootMetadata);
         var callStack = new Stack<ExecutionFrame>();
         callStack.Push(rootFrame);
 
@@ -956,7 +987,7 @@ public sealed class WorkflowRunner : IDisposable
                 // Handle sub-workflow frame push
                 if (result.Kind == NodeOutcomeKind.Next && result.SubWorkflowCall is { } subCall)
                 {
-                    var pushFault = TryPushSubWorkflowFrame(callStack, currentNode.Id, subCall, nodeStartTs);
+                    var pushFault = TryPushSubWorkflowFrame(callStack, currentNode.Id, subCall, nodeStartTs, preResolvedGraphs, childGraphCache);
                     if (pushFault is null)
                     {
                         ArmStepGate();
@@ -1092,7 +1123,9 @@ public sealed class WorkflowRunner : IDisposable
         Stack<ExecutionFrame> callStack,
         string callingNodeId,
         SubWorkflowCallRequest call,
-        long startedTimestamp)
+        long startedTimestamp,
+        Dictionary<string, WorkflowGraph> preResolvedGraphs,
+        Dictionary<string, (WorkflowGraph Graph, CompiledGraphMetadata Metadata)> childGraphCache)
     {
         if (callStack.Count >= MaxCallDepth)
         {
@@ -1108,36 +1141,60 @@ public sealed class WorkflowRunner : IDisposable
                 $"Cannot resolve sub-workflow '{call.WorkflowId}' because no IWorkflowResolver was configured.");
         }
 
-        var childGraph = _workflowResolver.Get(call.WorkflowId);
-        if (childGraph is null)
+        if (!childGraphCache.TryGetValue(call.WorkflowId, out var cached))
         {
-            return NodeResult.Fault(
-                "SUBWORKFLOW_NOT_FOUND",
-                $"Sub-workflow '{call.WorkflowId}' was not found.");
-        }
+            if (!preResolvedGraphs.TryGetValue(call.WorkflowId, out var childGraph))
+                childGraph = _workflowResolver.Get(call.WorkflowId);
+            if (childGraph is null)
+            {
+                return NodeResult.Fault(
+                    "SUBWORKFLOW_NOT_FOUND",
+                    $"Sub-workflow '{call.WorkflowId}' was not found.");
+            }
 
-        // Validate child graph structure and node types (allow dynamic recursion to hit MaxCallDepth cleanly).
-        var validationErrors = WorkflowValidator.ValidateForRun(childGraph, _registry, resolver: null)
-            .Where(static i => i.Severity == ValidationSeverity.Error)
-            .Select(static i => i.Message)
-            .ToList();
-        if (validationErrors.Count > 0)
-        {
-            return NodeResult.Fault(
-                "SUBWORKFLOW_INVALID",
-                $"Sub-workflow '{call.WorkflowId}' failed validation: {string.Join("; ", validationErrors)}");
+            // Validate child graph structure and node types (allow dynamic recursion to hit MaxCallDepth cleanly).
+            var validationErrors = WorkflowValidator.ValidateForRun(childGraph, _registry, resolver: null)
+                .Where(static i => i.Severity == ValidationSeverity.Error)
+                .Select(static i => i.Message)
+                .ToList();
+            if (validationErrors.Count > 0)
+            {
+                return NodeResult.Fault(
+                    "SUBWORKFLOW_INVALID",
+                    $"Sub-workflow '{call.WorkflowId}' failed validation: {string.Join("; ", validationErrors)}");
+            }
+
+            cached = (childGraph, CompiledGraphMetadata.Build(childGraph));
+            childGraphCache[call.WorkflowId] = cached;
         }
 
         var childFrame = ExecutionFrame.Create(
-            childGraph,
+            cached.Graph,
             call.InputVariables,
             depth: callStack.Count,
             startedTimestamp: startedTimestamp,
             callingNodeId: callingNodeId,
-            outputBindings: call.OutputBindings);
+            outputBindings: call.OutputBindings,
+            prebuiltMetadata: cached.Metadata);
 
         callStack.Push(childFrame);
         return null;
+    }
+
+    private sealed class RunScopedWorkflowResolver(
+        IWorkflowResolver inner,
+        Dictionary<string, WorkflowGraph> resolved) : IWorkflowResolver
+    {
+        public WorkflowGraph? Get(string id)
+        {
+            if (resolved.TryGetValue(id, out var cached))
+                return cached;
+
+            var graph = inner.Get(id);
+            if (graph is not null)
+                resolved[id] = graph;
+            return graph;
+        }
     }
 
     private static bool AdvanceFrameOnPort(ExecutionFrame frame, string fromNodeId, string port, ref string? lastEdgeId)
@@ -1625,6 +1682,12 @@ public sealed class WorkflowRunner : IDisposable
         var stackSnapshot = BuildCallStackSnapshot(callStack);
         var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         _currentDepth = callStack.Count > 0 ? callStack.Peek().Depth : 0;
+        var rootVarsSnapshot = stackSnapshot.Count > 0 && stackSnapshot[0].Variables is { } sv
+            ? sv
+            : new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal);
+        var rootPinsSnapshot = stackSnapshot.Count > 0 && stackSnapshot[0].NodePins is { } sp
+            ? sp
+            : new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
 
         return new RunSnapshot(
             RunId: runId,
@@ -1635,8 +1698,8 @@ public sealed class WorkflowRunner : IDisposable
             LastEdgeId: lastEdgeId,
             StepsExecuted: steps,
             StatusReason: reason,
-            Variables: new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal),
-            NodePins: new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal),
+            Variables: rootVarsSnapshot,
+            NodePins: rootPinsSnapshot,
             Breakpoints: GetBreakpointsSnapshotLocked(),
             CallStack: stackSnapshot,
             StartedAtUtc: startedAtUtc,
@@ -1718,8 +1781,12 @@ public sealed class WorkflowRunner : IDisposable
         var finishedAtUtc = _time.GetUtcNow();
         var durationMs = Math.Round(_time.GetElapsedTime(runStartTs).TotalMilliseconds, 1);
         var stackSnapshot = BuildCallStackSnapshot(callStack);
-        var varsSnapshot = new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal);
-        var pinsSnapshot = new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
+        var varsSnapshot = stackSnapshot.Count > 0 && stackSnapshot[0].Variables is { } sv
+            ? sv
+            : new Dictionary<string, WorkflowValue>(variables, StringComparer.Ordinal);
+        var pinsSnapshot = stackSnapshot.Count > 0 && stackSnapshot[0].NodePins is { } sp
+            ? sp
+            : new Dictionary<string, NodePinSnapshot>(nodePins, StringComparer.Ordinal);
         var activeNodeLabel = ResolveActiveNodeLabel(callStack, activeNodeId);
         RunSnapshot snapshot;
         long seq;
@@ -1897,7 +1964,7 @@ public sealed class WorkflowRunner : IDisposable
     }
 
     private IReadOnlyList<string> GetBreakpointsSnapshotLocked()
-        => _breakpoints.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
+        => _cachedBreakpoints;
 
     private void NotifySnapshotChanged(RunSnapshot snapshot, long seq)
     {

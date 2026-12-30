@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AetherFlow.Core.Abstractions;
 
 namespace AetherFlow.Core.Model;
@@ -99,7 +100,7 @@ public sealed record PreActionBaseline(
     }
 
     public WorkflowValue ToWorkflowValue()
-        => WorkflowValue.FromJson(WorkflowJson.Serialize(this));
+        => WorkflowValue.FromJsonElement(JsonSerializer.SerializeToElement(this, WorkflowJson.Options));
 }
 
 public static class NodeCompletionPresets

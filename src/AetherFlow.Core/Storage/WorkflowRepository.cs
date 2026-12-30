@@ -38,10 +38,15 @@ public sealed class WorkflowRepository : IWorkflowResolver
     private const string BackupTimestampFormat = "yyyyMMdd-HHmmssfff";
     private static readonly Regex ValidBackupIdRegex = new(@"^[0-9]{8}-[0-9]{9}(-[0-9]{1,3})?$", RegexOptions.Compiled);
 
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
     private readonly string _directory;
     private readonly TimeProvider _timeProvider;
     private readonly Action<string>? _onWarning;
     private readonly object _lock = new();
+    private readonly Dictionary<string, (DateTime LastWriteUtc, long Length, WorkflowGraph Graph)> _cache = new(PathComparer);
     private int _backupWarningLogged;
 
     public WorkflowRepository(string directory)
@@ -71,31 +76,69 @@ public sealed class WorkflowRepository : IWorkflowResolver
             Directory.CreateDirectory(_directory);
             var list = new List<WorkflowGraph>();
             var errors = new List<WorkflowLoadError>();
+            var seenPaths = new HashSet<string>(PathComparer);
 
             foreach (var file in Directory.EnumerateFiles(_directory, "*.json").OrderBy(static f => f, StringComparer.OrdinalIgnoreCase))
             {
+                var fullPath = Path.GetFullPath(file);
+                seenPaths.Add(fullPath);
+
                 try
                 {
-                    var json = File.ReadAllText(file);
+                    var info = new FileInfo(fullPath);
+                    var lastWriteUtc = info.LastWriteTimeUtc;
+                    var length = info.Length;
+
+                    if (_cache.TryGetValue(fullPath, out var cached) &&
+                        cached.LastWriteUtc == lastWriteUtc &&
+                        cached.Length == length)
+                    {
+                        var cachedWf = cached.Graph;
+                        if (cachedWf.UpdatedAtUtc is null)
+                            cachedWf = cachedWf with { UpdatedAtUtc = new DateTimeOffset(DateTime.SpecifyKind(lastWriteUtc, DateTimeKind.Utc)) };
+                        list.Add(cachedWf);
+                        continue;
+                    }
+
+                    var json = File.ReadAllText(fullPath);
                     var wf = WorkflowJson.Deserialize<WorkflowGraph>(json);
                     if (wf is null || string.IsNullOrWhiteSpace(wf.Id))
                     {
+                        _cache.Remove(fullPath);
                         errors.Add(new WorkflowLoadError(file, "Deserialized workflow was null or missing Id."));
                         continue;
                     }
 
+                    _cache[fullPath] = (lastWriteUtc, length, wf);
+
                     if (wf.UpdatedAtUtc is null)
-                    {
-                        var lastWrite = File.GetLastWriteTimeUtc(file);
-                        wf = wf with { UpdatedAtUtc = new DateTimeOffset(DateTime.SpecifyKind(lastWrite, DateTimeKind.Utc)) };
-                    }
+                        wf = wf with { UpdatedAtUtc = new DateTimeOffset(DateTime.SpecifyKind(lastWriteUtc, DateTimeKind.Utc)) };
 
                     list.Add(wf);
                 }
                 catch (Exception ex)
                 {
+                    _cache.Remove(fullPath);
                     // Skip unreadable/corrupt files so one bad JSON never blocks other workflows.
                     errors.Add(new WorkflowLoadError(file, ex.Message));
+                }
+            }
+
+            if (_cache.Count > 0)
+            {
+                List<string>? staleKeys = null;
+                foreach (var key in _cache.Keys)
+                {
+                    if (!seenPaths.Contains(key))
+                    {
+                        staleKeys ??= [];
+                        staleKeys.Add(key);
+                    }
+                }
+                if (staleKeys is not null)
+                {
+                    foreach (var key in staleKeys)
+                        _cache.Remove(key);
                 }
             }
 
@@ -105,13 +148,53 @@ public sealed class WorkflowRepository : IWorkflowResolver
 
     public WorkflowGraph? Get(string id)
     {
-        var path = GetSafePath(id);
+        var path = Path.GetFullPath(GetSafePath(id));
         lock (_lock)
         {
-            if (!File.Exists(path)) return null;
-            return WorkflowJson.Deserialize<WorkflowGraph>(File.ReadAllText(path));
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                _cache.Remove(path);
+                return null;
+            }
+
+            var lastWriteUtc = info.LastWriteTimeUtc;
+            var length = info.Length;
+            if (_cache.TryGetValue(path, out var cached) &&
+                cached.LastWriteUtc == lastWriteUtc &&
+                cached.Length == length)
+            {
+                return cached.Graph;
+            }
+
+            var wf = WorkflowJson.Deserialize<WorkflowGraph>(File.ReadAllText(path));
+            if (wf is not null)
+                _cache[path] = (lastWriteUtc, length, wf);
+            else
+                _cache.Remove(path);
+            return wf;
         }
     }
+
+    private void UpdateCacheAfterWriteLocked(string path, WorkflowGraph graph)
+    {
+        var fullPath = Path.GetFullPath(path);
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Exists)
+                _cache[fullPath] = (info.LastWriteTimeUtc, info.Length, graph);
+            else
+                _cache.Remove(fullPath);
+        }
+        catch
+        {
+            _cache.Remove(fullPath);
+        }
+    }
+
+    private void RemoveFromCacheLocked(string path)
+        => _cache.Remove(Path.GetFullPath(path));
 
     public WorkflowGraph Save(WorkflowGraph workflow)
     {
@@ -135,6 +218,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             Directory.CreateDirectory(_directory);
             TryBackupExistingFileLocked(stamped.Id, path);
             WriteAtomicLocked(path, json);
+            UpdateCacheAfterWriteLocked(path, stamped);
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
@@ -167,6 +251,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             if (File.Exists(path))
                 throw new InvalidOperationException($"Workflow '{stamped.Id}' already exists.");
             WriteAtomicLocked(path, json);
+            UpdateCacheAfterWriteLocked(path, stamped);
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
@@ -211,9 +296,17 @@ public sealed class WorkflowRepository : IWorkflowResolver
 
             TryBackupExistingFileLocked(oldId, oldPath);
             WriteAtomicLocked(newPath, json);
+            UpdateCacheAfterWriteLocked(newPath, stamped);
 
             if (!samePath && File.Exists(oldPath))
+            {
                 File.Delete(oldPath);
+                RemoveFromCacheLocked(oldPath);
+            }
+            else if (!samePath)
+            {
+                RemoveFromCacheLocked(oldPath);
+            }
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Renamed, stamped.Id, oldId));
@@ -364,9 +457,17 @@ public sealed class WorkflowRepository : IWorkflowResolver
             var json = WorkflowJson.Serialize(updated);
             TryBackupExistingFileLocked(oldId, oldPath);
             WriteAtomicLocked(newPath, json);
+            UpdateCacheAfterWriteLocked(newPath, updated);
 
             if (!samePath && File.Exists(oldPath))
+            {
                 File.Delete(oldPath);
+                RemoveFromCacheLocked(oldPath);
+            }
+            else if (!samePath)
+            {
+                RemoveFromCacheLocked(oldPath);
+            }
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Renamed, newId, oldId));
@@ -379,9 +480,14 @@ public sealed class WorkflowRepository : IWorkflowResolver
         bool deleted;
         lock (_lock)
         {
-            if (!File.Exists(path)) return false;
+            if (!File.Exists(path))
+            {
+                RemoveFromCacheLocked(path);
+                return false;
+            }
             TryBackupExistingFileLocked(id, path);
             File.Delete(path);
+            RemoveFromCacheLocked(path);
             deleted = true;
         }
 
@@ -545,6 +651,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
             Directory.CreateDirectory(_directory);
             TryBackupExistingFileLocked(id, livePath);
             WriteAtomicLocked(livePath, WorkflowJson.Serialize(restored));
+            UpdateCacheAfterWriteLocked(livePath, restored);
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, id));
