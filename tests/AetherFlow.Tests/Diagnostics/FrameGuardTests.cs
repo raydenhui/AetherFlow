@@ -255,4 +255,65 @@ public sealed class FrameGuardTests
             $"Unhandled exception in ConcurrentSurface; frame skipped fail-open. ({totalFailures - 1} repeated error(s) suppressed since last report)",
             reports[1]);
     }
+
+    [Fact]
+    public void Run_ConcurrentFailuresWithZeroCooldown_NeverSuppressesAnyFailure()
+    {
+        foreach (var cooldown in new[] { TimeSpan.Zero, TimeSpan.MinValue })
+        {
+            var loggedCount = 0;
+            var suppressedMessageCount = 0;
+            var guard = new FrameGuard(
+                (_, msg) =>
+                {
+                    Interlocked.Increment(ref loggedCount);
+                    if (msg.Contains("suppressed", StringComparison.OrdinalIgnoreCase))
+                        Interlocked.Increment(ref suppressedMessageCount);
+                },
+                cooldown,
+                TimeProvider.System);
+
+            const int threadCount = 8;
+            const int perThread = 1000;
+            const int totalFailures = threadCount * perThread;
+            using var startBarrier = new Barrier(threadCount);
+
+            var threads = new Thread[threadCount];
+            for (var i = 0; i < threadCount; i++)
+            {
+                threads[i] = new Thread(() =>
+                {
+                    startBarrier.SignalAndWait(TimeSpan.FromSeconds(10));
+                    for (var j = 0; j < perThread; j++)
+                        guard.Run("ZeroCooldownSurface", static () => throw new InvalidOperationException("boom"));
+                });
+                threads[i].Start();
+            }
+
+            foreach (var t in threads)
+                Assert.True(t.Join(TimeSpan.FromSeconds(30)));
+
+            Assert.Equal(totalFailures, Volatile.Read(ref loggedCount));
+            Assert.Equal(0, Volatile.Read(ref suppressedMessageCount));
+        }
+
+        // Even with a non-monotonic clock moving backwards, zero cooldown must never suppress failures.
+        var backwardsClock = new BackwardsTimeProvider(startTimestamp: 1_000_000);
+        var backwardsLogged = new List<string>();
+        var backwardsGuard = new FrameGuard((_, msg) => backwardsLogged.Add(msg), TimeSpan.Zero, backwardsClock);
+
+        backwardsGuard.Run("BackwardsSurface", static () => throw new InvalidOperationException("b1"));
+        backwardsGuard.Run("BackwardsSurface", static () => throw new InvalidOperationException("b2"));
+        backwardsGuard.Run("BackwardsSurface", static () => throw new InvalidOperationException("b3"));
+
+        Assert.Equal(3, backwardsLogged.Count);
+        Assert.All(backwardsLogged, static msg => Assert.DoesNotContain("suppressed", msg, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private sealed class BackwardsTimeProvider(long startTimestamp) : TimeProvider
+    {
+        private long _ticks = startTimestamp;
+
+        public override long GetTimestamp() => Interlocked.Add(ref _ticks, -10_000);
+    }
 }

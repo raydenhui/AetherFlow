@@ -193,8 +193,13 @@ public sealed class ConfigurationParityContractTests
 
             var snapProp = ConfigToSnapshotRenames.GetValueOrDefault(cfgProp, cfgProp);
             Assert.Contains($"{snapProp} = config.{cfgProp}", normalizeBody, StringComparison.Ordinal);
-            Assert.Contains($"config.{cfgProp}", applyBody, StringComparison.Ordinal);
-            Assert.Contains($"normalized.{snapProp}", applyBody, StringComparison.Ordinal);
+
+            var escapedCfg = Regex.Escape(cfgProp);
+            var escapedSnap = Regex.Escape(snapProp);
+            var pairedApplyRegex = new Regex(
+                $@"(?:SetIfChanged\(\s*config\.{escapedCfg}\s*,\s*normalized\.{escapedSnap}\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*=>\s*config\.{escapedCfg}\s*=\s*[A-Za-z_][A-Za-z0-9_]*\s*\)|config\.{escapedCfg}\s*=\s*(?:\[\.\.\s*)?normalized\.{escapedSnap}\b)",
+                RegexOptions.CultureInvariant);
+            Assert.Matches(pairedApplyRegex, applyBody);
         }
     }
 

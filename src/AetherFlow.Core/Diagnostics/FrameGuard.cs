@@ -61,13 +61,14 @@ public sealed class FrameGuard
 
         var surfaceKey = string.IsNullOrWhiteSpace(surface) ? "Unknown" : surface;
         var state = _surfaces.GetOrAdd(surfaceKey, static _ => new SurfaceErrorState());
-        var now = _timeProvider.GetTimestamp();
         var shouldLog = false;
         long suppressedBeforeThis = 0;
 
         lock (state.Gate)
         {
+            var now = _timeProvider.GetTimestamp();
             if (!state.HasLogged ||
+                _logCooldown == TimeSpan.Zero ||
                 _timeProvider.GetElapsedTime(state.LastLoggedTimestamp, now) >= _logCooldown)
             {
                 state.HasLogged = true;

@@ -161,6 +161,49 @@ public sealed class ItemCatalogSearchTests
     }
 
     [Fact]
+    public void SearchArray_ExcludesZeroIdSentinelEntries_EvenWhenTier1ExactMatchSucceeds()
+    {
+        var catalog = new[]
+        {
+            Entry(42, "Target Item"),
+            Entry(0, "42 Zero Prefix"),
+            Entry(0, "Sub 42 Zero"),
+            Entry(77, "42 Valid Prefix"),
+            Entry(88, "Valid 42 Substring")
+        };
+        var byId = BuildIndex(catalog);
+
+        var withIndex = ItemCatalogSearch.SearchArray(catalog, byId, "42", 10);
+        var withoutIndex = ItemCatalogSearch.SearchArray(catalog, byId: null, "42", 10);
+
+        Assert.Equal(new uint[] { 42, 77, 88 }, withIndex.Select(static r => r.ItemId).ToArray());
+        Assert.Equal(new uint[] { 42, 77, 88 }, withoutIndex.Select(static r => r.ItemId).ToArray());
+
+        // HQ-normalized exact match must likewise exclude ItemId == 0 entries matching the raw query string.
+        var hqCatalog = new[]
+        {
+            Entry(42, "Target Item"),
+            Entry(0, "1000042 Zero Prefix"),
+            Entry(0, "Sub 1000042 Zero")
+        };
+        var hqResults = ItemCatalogSearch.SearchArray(hqCatalog, BuildIndex(hqCatalog), "1000042", 10);
+        Assert.Equal(new uint[] { 42 }, hqResults.Select(static r => r.ItemId).ToArray());
+
+        // Malformed byId entry whose payload has ItemId == 0 must also be rejected in Tier 1.
+        var corruptById = new Dictionary<uint, ItemSearchEntry>
+        {
+            [42] = Entry(0, "Corrupt Sentinel")
+        };
+        var corruptCatalog = new[]
+        {
+            Entry(0, "42 Zero Prefix"),
+            Entry(77, "42 Valid Prefix")
+        };
+        var corruptResults = ItemCatalogSearch.SearchArray(corruptCatalog, corruptById, "42", 10);
+        Assert.Equal(new uint[] { 77 }, corruptResults.Select(static r => r.ItemId).ToArray());
+    }
+
+    [Fact]
     public void SearchArray_OverflowNumericQuery_DoesNotThrowAndMatchesByName()
     {
         const string huge = "99999999999999999999";
