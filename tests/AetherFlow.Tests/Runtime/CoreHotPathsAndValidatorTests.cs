@@ -561,6 +561,8 @@ public sealed class CoreHotPathsAndValidatorTests
             };
 
             await time.WaitForActiveTimersAsync(1);
+            Assert.Equal(1, time.ActiveTimerCount);
+            Assert.InRange(time.TimerMutations, 1, 2);
             Assert.Equal(TimeSpan.FromMilliseconds(50), time.GetNextTimerDelay());
 
             gw.LatestSnapshot = gw.LatestSnapshot with { TerritoryType = 999 };
@@ -579,6 +581,118 @@ public sealed class CoreHotPathsAndValidatorTests
             Assert.Equal(0, countsAfterDelete.RuntimeStates);
             Assert.Equal(0, countsAfterDelete.LastFiredByWorkflow);
             Assert.Equal(0, countsAfterDelete.LastInvalidWarnAt);
+        }
+        finally
+        {
+            DeleteTempDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task WorkflowTriggerEngine_StartupAndInTickWake_DoesNotCreateDoomedDelayTimers()
+    {
+        var dir = CreateTempDir("trig-wake-drain");
+        try
+        {
+            var time = new ManualTimeProvider();
+            var repo = new WorkflowRepository(dir, time);
+            repo.Save(new WorkflowGraph
+            {
+                Id = "wf-fast",
+                Name = "Fast Poll",
+                TriggersEnabled = true,
+                Triggers =
+                [
+                    new WorkflowTrigger
+                    {
+                        Id = "gs",
+                        Kind = WorkflowTriggerKind.GameState,
+                        Enabled = true,
+                        Condition = "world.territoryId == 999",
+                        PollIntervalMs = 50,
+                        HoldMs = 0,
+                        CooldownMs = 500
+                    }
+                ],
+                Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+            });
+            repo.Save(new WorkflowGraph
+            {
+                Id = "wf-hk",
+                Name = "Hotkey Trigger",
+                TriggersEnabled = true,
+                Triggers =
+                [
+                    new WorkflowTrigger
+                    {
+                        Id = "hk",
+                        Kind = WorkflowTriggerKind.Hotkey,
+                        Enabled = true,
+                        Hotkey = "Ctrl+Alt+F10",
+                        CooldownMs = 500,
+                        ConflictPolicy = TriggerConflictPolicy.Skip
+                    }
+                ],
+                Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+            });
+            repo.Save(new WorkflowGraph
+            {
+                Id = "wf-ch",
+                Name = "Chat Trigger",
+                TriggersEnabled = true,
+                Triggers =
+                [
+                    new WorkflowTrigger
+                    {
+                        Id = "ch",
+                        Kind = WorkflowTriggerKind.Chat,
+                        Enabled = true,
+                        ChatPattern = "mid-tick-chat",
+                        CooldownMs = 500,
+                        ConflictPolicy = TriggerConflictPolicy.Skip
+                    }
+                ],
+                Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+            });
+
+            var gw = new FakeGameGateway { LatestSnapshot = new GameStateSnapshot { IsLoggedIn = true, TerritoryType = 100 } };
+            using var runner = new WorkflowRunner(_registry, gw, workflowResolver: repo, time: time);
+            var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { TriggersArmed = true });
+            using var engine = new WorkflowTriggerEngine(runner, repo, _registry, gw, time: time, settings: settings, autoStart: true);
+
+            // Part 1: startup wake signal coalesces into the initial tick with no doomed delay timer.
+            await time.WaitForActiveTimersAsync(1);
+            for (var i = 0; i < 5; i++)
+                await Task.Yield();
+
+            Assert.Equal(1, time.ActiveTimerCount);
+            Assert.Equal(TimeSpan.FromMilliseconds(50), time.GetNextTimerDelay());
+            Assert.InRange(time.TimerMutations, 1, 2);
+
+            // Part 2: a chat event enqueued mid-tick (after channel drain) wakes the next tick immediately without advancing time.
+            var beforeNow = time.GetUtcNow();
+            var chFired = new TaskCompletionSource<TriggerFiredEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var enqueuedMidTick = false;
+            engine.TriggerFired += evt =>
+            {
+                if (evt.TriggerId == "hk" && !enqueuedMidTick)
+                {
+                    enqueuedMidTick = true;
+                    engine.EnqueueChatEvent(new ChatTriggerEvent(beforeNow, "Say", "Bob", "mid-tick-chat"));
+                }
+                else if (evt.TriggerId == "ch")
+                {
+                    chFired.TrySetResult(evt);
+                }
+            };
+
+            engine.EnqueueHotkeyEvent(new HotkeyTriggerEvent(beforeNow, "wf-hk", "hk", "Ctrl+Alt+F10"));
+            await chFired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(enqueuedMidTick);
+            Assert.Equal(beforeNow, time.GetUtcNow());
+
+            if (runner.ActiveRunTask is { } activeRun)
+                await activeRun;
         }
         finally
         {
