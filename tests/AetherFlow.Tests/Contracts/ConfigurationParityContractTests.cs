@@ -214,6 +214,114 @@ public sealed class ConfigurationParityContractTests
         Assert.Contains("ItemCatalogSearch.SearchArray(", itemCacheSrc, StringComparison.Ordinal);
         Assert.DoesNotContain("private IReadOnlyList<ItemSearchEntry> SearchArray(", itemCacheSrc, StringComparison.Ordinal);
         Assert.DoesNotContain("IsAllAsciiDigits(", itemCacheSrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("record struct LeveMetadata(", itemCacheSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ECommonsGameGateway_GuardsZeroIdLeveAcceptAndIsolatesUnsafeAddonAdapters()
+    {
+        var guildLeveReaderPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "GuildLeveReader.cs");
+        var npcTradeHandoverPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "NpcTradeHandover.cs");
+        Assert.True(File.Exists(guildLeveReaderPath), $"Missing {guildLeveReaderPath}");
+        Assert.True(File.Exists(npcTradeHandoverPath), $"Missing {npcTradeHandoverPath}");
+
+        var gatewaySrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "ECommonsGameGateway.cs"));
+
+        // Zero-ID guard must precede Callback.Fire(gl, true, 3, (int)targetId).
+        var guardMatch = Regex.Match(
+            gatewaySrc,
+            @"if\s*\(\s*targetId\s*==\s*0\s*\)\s*return\s+false;\s*ECommons\.Automation\.Callback\.Fire\(gl,\s*true,\s*3,\s*\(int\)targetId\);",
+            RegexOptions.Singleline);
+        Assert.True(guardMatch.Success, "ExecuteLeveActionOnMainThread must return false when targetId == 0 before Callback.Fire(gl, true, 3, targetId).");
+
+        // All leveId == 0 accepts (both title-filtered and first-open-entry) must route off-thread via GuildLeveEntryResolver.
+        var leveActionMatch = Regex.Match(
+            gatewaySrc,
+            @"public\s+Task<bool>\s+LeveActionAsync\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(leveActionMatch.Success, "Expected LeveActionAsync in ECommonsGameGateway.cs");
+        var leveActionBody = leveActionMatch.Groups["body"].Value;
+        Assert.Contains("if (normalizedMode == \"accept\" && leveId == 0)", leveActionBody, StringComparison.Ordinal);
+        Assert.Contains("GatewayAsyncHelper.AcceptLeveAsync(this, titleContains, ct)", leveActionBody, StringComparison.Ordinal);
+
+        var executeLeveMatch = Regex.Match(
+            gatewaySrc,
+            @"private\s+bool\s+ExecuteLeveActionOnMainThread\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(executeLeveMatch.Success, "Expected ExecuteLeveActionOnMainThread in ECommonsGameGateway.cs");
+        Assert.DoesNotContain("GuildLeveReader.ReadOpenEntries(", executeLeveMatch.Groups["body"].Value, StringComparison.Ordinal);
+
+        Assert.Contains("GuildLeveEntryResolver.TrySelectAcceptLeveId(", gatewaySrc, StringComparison.Ordinal);
+
+        // Unsafe GuildLeve tree-list and AgentNpcTrade adapters live in dedicated focused files.
+        Assert.Contains("GuildLeveReader.ReadOpenEntries(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("GuildLeveReader.ReadAcceptedLeveIds(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("GuildLeveEntryResolver.ResolveEntries(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("NpcTradeHandover.TrySubmitReady(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("NpcTradeHandover.FillAndTryHandOver(", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AtkComponentTreeList228", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentNpcTrade.Instance", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentNpcTrade*", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("UIState.Instance", gatewaySrc, StringComparison.Ordinal);
+
+        var guildLeveReaderSrc = File.ReadAllText(guildLeveReaderPath);
+        Assert.Contains("AtkComponentTreeList228", guildLeveReaderSrc, StringComparison.Ordinal);
+
+        var npcTradeSrc = File.ReadAllText(npcTradeHandoverPath);
+        Assert.Contains("AgentNpcTrade", npcTradeSrc, StringComparison.Ordinal);
+        Assert.Contains("TurnInSlotSelector.PlanSlotSelections(", npcTradeSrc, StringComparison.Ordinal);
+        Assert.Contains("WorkflowItemExtractor.NormalizeItemId(", npcTradeSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuntimeSettingsSync_IsUnifiedInPluginAndAetherFlowLogGatesDebugAndInfo()
+    {
+        var pluginSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Plugin.cs"));
+        Assert.Contains("_log.SetLogLevel(_config.LogLevel);", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("logLevel: _config.LogLevel", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("ApplyRuntimeSettings(_settingsBridge.GetSettings());", pluginSrc, StringComparison.Ordinal);
+        Assert.Contains("private void OnSettingsChanged(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)", pluginSrc, StringComparison.Ordinal);
+
+        var applyMatch = Regex.Match(
+            pluginSrc,
+            @"private\s+void\s+ApplyRuntimeSettings\s*\([^)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(applyMatch.Success, "Expected ApplyRuntimeSettings in Plugin.cs");
+        var applyBody = applyMatch.Groups["body"].Value;
+        Assert.Contains("_log.SetLogLevel(snapshot.LogLevel);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.SetLogLevel(snapshot.LogLevel);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);", applyBody, StringComparison.Ordinal);
+        Assert.Contains("_historyStore.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);", applyBody, StringComparison.Ordinal);
+
+        // LocalWebBridge.OnSettingsChanged only syncs watched items and broadcasts settings.changed.
+        var bridgeSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Core", "Web", "LocalWebBridge.cs"));
+        var bridgeMatch = Regex.Match(
+            bridgeSrc,
+            @"private\s+void\s+OnSettingsChanged\s*\(\s*PluginSettingsSnapshot\s+snapshot\s*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(bridgeMatch.Success, "Expected OnSettingsChanged in LocalWebBridge.cs");
+        var bridgeBody = bridgeMatch.Groups["body"].Value;
+        Assert.Contains("SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);", bridgeBody, StringComparison.Ordinal);
+        Assert.Contains("Broadcast(new ServerPushEvent(\"settings.changed\", snapshot));", bridgeBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("_runner.SetMaxLogsPerRunRecord", bridgeBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("_historyStore?.ApplySettings", bridgeBody, StringComparison.Ordinal);
+
+        // AetherFlowLog gates Debug & Information via LogLevelFilter while keeping Warning & Error unconditional.
+        var logSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Diagnostics", "AetherFlowLog.cs"));
+        Assert.Contains("public void SetLogLevel(", logSrc, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.ShouldEmit(LogSeverity.Debug,", logSrc, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.ShouldEmit(LogSeverity.Info,", logSrc, StringComparison.Ordinal);
+
+        var warningMatch = Regex.Match(logSrc, @"public\s+void\s+Warning\s*\(\s*string\s+message[\s\S]*?\n    \}", RegexOptions.Singleline);
+        var errorMatch = Regex.Match(logSrc, @"public\s+void\s+Error\s*\(\s*string\s+message[\s\S]*?\n    \}", RegexOptions.Singleline);
+        Assert.True(warningMatch.Success && errorMatch.Success);
+        Assert.DoesNotContain("ShouldEmit", warningMatch.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShouldEmit", errorMatch.Value, StringComparison.Ordinal);
+
+        // GlobalSafetySupervisor marks safety pauses with forceLog: true.
+        var supervisorSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "GlobalSafetySupervisor.cs"));
+        Assert.Contains("forceLog: true", supervisorSrc, StringComparison.Ordinal);
     }
 
     private static Dictionary<string, string?> ParseConfigurationProperties(string configSrc)

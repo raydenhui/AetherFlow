@@ -146,13 +146,13 @@ public sealed class MiniHudWindow : Window, IDisposable
         var statusColor = StatusColor(snap.Status);
         var isActive = snap.Status is RunStatus.Running or RunStatus.Paused;
 
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6f, 4f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, UiTheme.Scale(4f));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, UiTheme.Scale(6f, 4f));
         try
         {
             // Row 1: status dot, workflow name, active node label, and step counter
             UiTheme.DrawStatusDot(statusColor, radius: 4.5f);
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scale(4f));
 
             var wfLabel = string.IsNullOrWhiteSpace(snap.WorkflowName)
                 ? T("run.idle")
@@ -164,10 +164,10 @@ public sealed class MiniHudWindow : Window, IDisposable
                 : (!string.IsNullOrWhiteSpace(snap.ActiveNodeId)
                     ? TruncateLabel(snap.ActiveNodeId, 20)
                     : StatusLabel(snap.Status));
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, UiTheme.Scale(8f));
             ImGui.TextColored(UiTheme.InfoAccentColor, nodeLabel);
 
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, UiTheme.Scale(8f));
             ImGui.TextDisabled($"#{snap.StepsExecuted}");
 
             if (snap.Status is RunStatus.Paused or RunStatus.Faulted or RunStatus.Aborted &&

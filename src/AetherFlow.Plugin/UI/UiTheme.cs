@@ -32,7 +32,15 @@ internal static class UiTheme
     public static readonly Vector4 DangerButtonBg = new(0.66f, 0.20f, 0.26f, 0.90f);
     public static readonly Vector4 DangerButtonHoverBg = new(0.78f, 0.26f, 0.33f, 0.95f);
 
-    public const float SidebarWidth = 196f;
+    public static float Scale(float px) => px * MathF.Max(0.75f, ImGuiHelpers.GlobalScale);
+
+    public static Vector2 Scale(float x, float y)
+    {
+        var s = MathF.Max(0.75f, ImGuiHelpers.GlobalScale);
+        return new Vector2(x * s, y * s);
+    }
+
+    public static float SidebarWidth => Scale(196f);
 
     public static void DrawCard(
         IFontHandle iconFont,
@@ -61,7 +69,7 @@ internal static class UiTheme
                     ImGui.TextColored(SectionColor, cardIcon.ToIconString());
                 }
 
-                ImGui.SameLine(0f, 8f);
+                ImGui.SameLine(0f, Scale(8f));
             }
 
             ImGui.TextColored(SectionColor, title);
@@ -83,12 +91,12 @@ internal static class UiTheme
     {
         var drawList = ImGui.GetWindowDrawList();
         var cursor = ImGui.GetCursorScreenPos();
-        const float radius = 4.5f;
+        var radius = Scale(4.5f);
         var center = new Vector2(cursor.X + radius, cursor.Y + ImGui.GetTextLineHeight() * 0.5f);
         drawList.AddCircleFilled(center, radius, ImGui.GetColorU32(color));
 
-        ImGui.Dummy(new Vector2(radius * 2f + 2f, ImGui.GetTextLineHeight()));
-        ImGui.SameLine(0f, 4f);
+        ImGui.Dummy(new Vector2(radius * 2f + Scale(2f), ImGui.GetTextLineHeight()));
+        ImGui.SameLine(0f, Scale(4f));
         ImGui.TextColored(color, label);
     }
 
@@ -97,26 +105,39 @@ internal static class UiTheme
         var drawList = ImGui.GetWindowDrawList();
         var cursor = ImGui.GetCursorScreenPos();
         var lineHeight = ImGui.GetTextLineHeight();
-        var center = new Vector2(cursor.X + radius, cursor.Y + lineHeight * 0.5f);
-        drawList.AddCircleFilled(center, radius, ImGui.GetColorU32(color));
-        ImGui.Dummy(new Vector2(radius * 2f + 4f, lineHeight));
+        var scaledRadius = Scale(radius);
+        var center = new Vector2(cursor.X + scaledRadius, cursor.Y + lineHeight * 0.5f);
+        drawList.AddCircleFilled(center, scaledRadius, ImGui.GetColorU32(color));
+        ImGui.Dummy(new Vector2(scaledRadius * 2f + Scale(4f), lineHeight));
     }
 
-    public static void DrawAlertBanner(
+    public static bool DrawAlertBanner(
         IFontHandle iconFont,
         Vector4 color,
         FontAwesomeIcon icon,
         string message,
-        string? id = null)
+        string? id = null,
+        bool dismissible = false,
+        string? dismissTooltip = null)
     {
+        var dismissed = false;
         var bg = new Vector4(color.X, color.Y, color.Z, 0.12f);
         ImGui.PushID(id ?? message);
         try
         {
-            if (!ImGui.BeginTable("###banner", 1,
-                    ImGuiTableFlags.BordersOuter | ImGuiTableFlags.PadOuterX))
+            var flags = dismissible
+                ? ImGuiTableFlags.BordersOuter | ImGuiTableFlags.PadOuterX | ImGuiTableFlags.SizingStretchProp
+                : ImGuiTableFlags.BordersOuter | ImGuiTableFlags.PadOuterX;
+            if (!ImGui.BeginTable("###banner", dismissible ? 2 : 1, flags))
+                return false;
+
+            if (dismissible)
             {
-                return;
+                var btnWidth = MathF.Max(
+                    Scale(26f),
+                    ImGui.CalcTextSize("×").X + ImGui.GetStyle().FramePadding.X * 2f + Scale(4f));
+                ImGui.TableSetupColumn("###msg", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("###act", ImGuiTableColumnFlags.WidthFixed, btnWidth);
             }
 
             ImGui.TableNextRow();
@@ -128,10 +149,23 @@ internal static class UiTheme
                 ImGui.TextColored(color, icon.ToIconString());
             }
 
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, Scale(8f));
             ImGui.PushStyleColor(ImGuiCol.Text, color);
             ImGui.TextWrapped(message);
             ImGui.PopStyleColor();
+
+            if (dismissible)
+            {
+                ImGui.TableNextColumn();
+                var dismissWidth = ImGui.CalcTextSize("×").X + ImGui.GetStyle().FramePadding.X * 2f;
+                var availX = ImGui.GetContentRegionAvail().X;
+                if (availX > dismissWidth)
+                    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + (availX - dismissWidth));
+
+                dismissed = ImGui.SmallButton("×###dismiss");
+                if (ImGui.IsItemHovered())
+                    DrawWrappedTooltip(dismissTooltip ?? "Dismiss");
+            }
 
             ImGui.EndTable();
         }
@@ -139,12 +173,14 @@ internal static class UiTheme
         {
             ImGui.PopID();
         }
+
+        return dismissed;
     }
 
     public static void DrawWrappedTooltip(string text, float wrapWidth = 380f)
     {
         ImGui.BeginTooltip();
-        ImGui.PushTextWrapPos(wrapWidth);
+        ImGui.PushTextWrapPos(Scale(wrapWidth));
         ImGui.TextUnformatted(text);
         ImGui.PopTextWrapPos();
         ImGui.EndTooltip();
@@ -191,7 +227,7 @@ internal static class UiTheme
         string? badge = null)
     {
         var startPos = ImGui.GetCursorScreenPos();
-        var rowHeight = ImGui.GetFrameHeight() + 2f;
+        var rowHeight = ImGui.GetFrameHeight() + Scale(2f);
 
         if (selected)
             ImGui.PushStyleColor(ImGuiCol.Header, SidebarNavActiveBg);
@@ -210,19 +246,19 @@ internal static class UiTheme
         using (iconFont.Push())
         {
             var iconY = rectMin.Y + (rectMax.Y - rectMin.Y - ImGui.GetTextLineHeight()) * 0.5f;
-            ImGui.SetCursorScreenPos(new Vector2(startPos.X + 6f, iconY));
+            ImGui.SetCursorScreenPos(new Vector2(startPos.X + Scale(6f), iconY));
             ImGui.TextColored(iconColorOverride ?? (selected ? SectionColor : MutedTextColor), icon.ToIconString());
         }
 
         var labelY = rectMin.Y + (rectMax.Y - rectMin.Y - ImGui.GetTextLineHeight()) * 0.5f;
-        ImGui.SetCursorScreenPos(new Vector2(startPos.X + 32f, labelY));
+        ImGui.SetCursorScreenPos(new Vector2(startPos.X + Scale(32f), labelY));
         ImGui.TextUnformatted(label);
 
         if (!string.IsNullOrEmpty(badge))
         {
             var badgeSize = ImGui.CalcTextSize(badge);
-            var badgeX = rectMax.X - badgeSize.X - 8f;
-            if (badgeX > startPos.X + 36f)
+            var badgeX = rectMax.X - badgeSize.X - Scale(8f);
+            if (badgeX > startPos.X + Scale(36f))
             {
                 ImGui.SetCursorScreenPos(new Vector2(badgeX, labelY));
                 ImGui.TextColored(selected ? SectionColor : MutedTextColor, badge);

@@ -39,6 +39,7 @@ Without that flag, the `await` continuation inside the calling node runs inline 
 - Read settings and selected workflow ID through `PluginSettingsBridge`'s lock-free `Volatile.Read` snapshots; `CoalescedAsyncSaver` persists cloned `Configuration` copies outside `_gate` and flushes cleanly on unload.
 - Refresh cached workflow lists asynchronously on startup, on `WorkflowRepository.Changed`, and when the user clicks **Refresh**, publishing the new list with `Volatile.Write`.
 - Read `WorkflowRunner.LatestSnapshot` directly (`Volatile.Read`, zero locks).
+- Cache `WorkflowHealthSummary`, filtered workflow lists, flow order, and serialized `pin.Outputs` across frames (invalidated on `_cachedWorkflows` reference swap, `_flowCacheEpoch`, and `INodeRegistry.CatalogChanged`), and clip large uniform-row History/Trace/Log tables via `ImGui.ImGuiListClipper()` with `End()`/`Destroy()` inside `finally`.
 - Do not build large temporary strings or emit logs inside `Draw()`.
 
 ### 5. Off-Thread Loop & Bridge Safety
@@ -57,17 +58,21 @@ Without that flag, the `await` continuation inside the calling node runs inline 
 AetherFlow uses two separate log streams:
 
 1. **Workflow Execution Console (`WorkflowRunner` ring buffer, max 250 entries):**
-   - Records run start/finish, node faults, retry attempts, safety-supervisor pauses, and `core.log` nodes (tagged with `RunId`).
-   - Streamed live to both the in-game Runner HUD **Logs** tab and the Web Editor bottom console.
+   - Records run start/finish, verbose `DEBUG` node transitions (when `LogLevel == "DEBUG"`), node faults, retry attempts, safety-supervisor pauses, and `core.log` nodes (tagged with `RunId`).
+   - Enforces the configured minimum level (`DEBUG`, `INFO`, `WARN`) live via `WorkflowRunner.SetLogLevel(...)` and `LogLevelFilter` before allocating `RunLogEntry`, while **never** suppressing `ERROR` entries or safety pause/stop logs (`forceLog: true` / `alwaysEmit: true`).
+   - Streamed live to both the in-game Runner HUD **Logs** tab (with `ALL`/`DEBUG`/`INFO`/`WARN`/`ERROR` toggles, text search, and **Copy Logs**) and the Web Editor bottom console.
 2. **Plugin Diagnostics (`AetherFlowLog`):**
    - Wraps Dalamud's `IPluginLog` with structured `[Category]` tags for lifecycle events, bridge errors, `FrameGuard` failures, and unhandled micro-dispatch faults.
+   - Enforces the configured minimum level live via `AetherFlowLog.SetLogLevel(...)` and `LogLevelFilter`, gating `Debug` and `Information` on both `IPluginLog` and `SessionLogFile` while keeping `Warning` and `Error` unconditional.
    - Never prefixes messages with `[AetherFlow]` because Dalamud already tags plugin logs.
    - When `PluginInterface.IsDev` is true, mirrors entries to an asynchronous bounded `SessionLogFile` under `<PluginConfigDir>/logs/aetherflow-YYYYMMDD-HHMMSS.log`. `SessionLogFile` fails open if the disk or path is unwritable so logging can never take down the plugin.
 
+`Plugin.ApplyRuntimeSettings` (called on startup and in `Plugin.OnSettingsChanged`) owns unified live sync of `LogLevel` (both `AetherFlowLog` and `WorkflowRunner`), `StuckWatchdogThreshold`, `MaxLogsPerRunRecord`, and `ExecutionHistoryStore.ApplySettings(...)`. `LocalWebBridge.OnSettingsChanged` stays focused on watched-item sync and broadcasting `settings.changed`.
+
 ### Log Levels
-- `DEBUG` — Verbose diagnostics and dev-only traces.
+- `DEBUG` — Verbose node transitions (`WorkflowRunner`), diagnostics, and dev-only traces.
 - `INFO` — Workflow started/completed, user-requested save/import/rename, plugin server started.
-- `WARN` — Retried node failure, `OnError` routing, emergency stop, missing NPC target during picker capture, workflow deletion.
-- `ERROR` — Unhandled node fault, `FrameGuard` exception, broken workflow load, failed server bind.
+- `WARN` — Retried node failure, `OnError` routing, safety watchdog/supervisor pauses, emergency stop, missing NPC target during picker capture, workflow deletion. Always recorded regardless of `LogLevel`.
+- `ERROR` — Unhandled node fault, `FrameGuard` exception, broken workflow load, failed server bind. Always recorded regardless of `LogLevel`.
 
 Never log inside `RunnerHudWindow.Draw`, `OnFrameworkUpdate`, or `PublishSnapshot`. When adding any new work to `OnFrameworkUpdate`, document its per-frame cost in the PR description.

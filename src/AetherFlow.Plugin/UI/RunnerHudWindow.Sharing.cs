@@ -49,13 +49,13 @@ public sealed partial class RunnerHudWindow
             DrawTemplateCategoryButton(cat);
         }
 
-        ImGui.SetNextItemWidth(440f);
+        ImGui.SetNextItemWidth(UiTheme.Scale(440f));
         ImGui.InputTextWithHint("###tplSearch", T("tpl.searchPlaceholder"), ref _templateSearch, 96);
         ImGui.Separator();
 
         var q = _templateSearch.Trim();
 
-        if (ImGui.BeginChild("###tplScroll", new Vector2(500f, 320f), false))
+        if (ImGui.BeginChild("###tplScroll", UiTheme.Scale(500f, 320f), false))
         {
             var shown = 0;
             for (var i = 0; i < summaries.Count; i++)
@@ -97,7 +97,7 @@ public sealed partial class RunnerHudWindow
                     }, onSuccessUi: () =>
                     {
                         if (created is not null)
-                            OpenWorkflowInEditor(created);
+                            RequestOpenWorkflowInEditor(created, switchToWorkflowsSection: true);
                     });
                     ImGui.CloseCurrentPopup();
                 }
@@ -280,7 +280,7 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.Spacing();
-        ImGui.SetNextItemWidth(280f);
+        ImGui.SetNextItemWidth(UiTheme.Scale(280f));
         ImGui.InputText($"{T("preflight.targetWorkflowId")}###impTargetId", ref _importTargetId, 64);
 
         var trimmedTarget = _importTargetId.Trim();

@@ -490,4 +490,257 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("ImGui.TableSetupColumn(\"Contract\", ImGuiTableColumnFlags.WidthFixed, 138f * scale)", workflowsSrc, StringComparison.Ordinal);
         Assert.Contains("ImGuiHelpers.GlobalScale", workflowsSrc, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RunnerHudWindowWorkflows_CachesHealthEvaluationsAndPinOutputSerializationInDraw()
+    {
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+
+        // CatalogChanged must increment _registryVersion and unsubscribe in Dispose().
+        Assert.Contains("_registry.CatalogChanged += OnRegistryCatalogChanged;", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("_registry.CatalogChanged -= OnRegistryCatalogChanged;", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Increment(ref _registryVersion)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Read(ref _registryVersion)", workflowsSrc, StringComparison.Ordinal);
+
+        // DrawWorkflowsListView and DrawStructuredWorkflowEditor must use cached health helpers, never direct EvaluateHealth.
+        var listViewMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawWorkflowsListView\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var editorMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawStructuredWorkflowEditor\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var flowOrderMatch = Regex.Match(workflowsSrc, @"private\s+IReadOnlyList<FlowOrderedNode>\s+GetCachedFlowOrder\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var inspectorMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawSelectedNodeInspector\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+
+        Assert.True(listViewMatch.Success && editorMatch.Success && flowOrderMatch.Success && inspectorMatch.Success);
+
+        var listViewBody = listViewMatch.Groups["body"].Value;
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", listViewBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedWorkflowHealthMap(", listViewBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedFilteredWorkflows(", listViewBody, StringComparison.Ordinal);
+
+        var editorBody = editorMatch.Groups["body"].Value;
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", editorBody, StringComparison.Ordinal);
+        Assert.Contains("GetCachedEditorHealth(", editorBody, StringComparison.Ordinal);
+
+        var flowOrderBody = flowOrderMatch.Groups["body"].Value;
+        Assert.Contains("_cachedFlowRegistryVersion", flowOrderBody, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Read(ref _registryVersion)", flowOrderBody, StringComparison.Ordinal);
+
+        // DrawSelectedNodeInspector must cache serialized pin.Outputs by pin & Outputs reference, never re-serializing every frame.
+        var inspectorBody = inspectorMatch.Groups["body"].Value;
+        Assert.DoesNotContain("TextWrapped(WorkflowJson.Serialize(pin.Outputs))", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(pin, _cachedPinRef)", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(pin.Outputs, _cachedPinOutputsRef)", inspectorBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedPinOutputsJson", inspectorBody, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(inspectorBody, @"WorkflowJson\.Serialize\(pin\.Outputs\)"));
+
+        // ClearEditorDerivedCaches must release cached workflow/node references so closed graphs can be collected immediately.
+        var clearCachesMatch = Regex.Match(workflowsSrc, @"private\s+void\s+ClearEditorDerivedCaches\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(clearCachesMatch.Success);
+        var clearCachesBody = clearCachesMatch.Groups["body"].Value;
+        Assert.Contains("_cachedFlowWorkflowsRef = null;", clearCachesBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedFlowOrder = [];", clearCachesBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedNodeDisplayTitles.Clear();", clearCachesBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedOutEdgeCounts.Clear();", clearCachesBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedNodeValidation.Clear();", clearCachesBody, StringComparison.Ordinal);
+        Assert.Contains("_cachedUnreachableCount = 0;", clearCachesBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_UsesImGuiListClipperWithLeakFreeDestroyInLargeTables()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        // Never allow stack-allocated ImGuiListClipper (calling Destroy on stack struct corrupts native heap).
+        Assert.DoesNotContain("new ImGuiListClipper(", panelsSrc, StringComparison.Ordinal);
+
+        var createMatches = Regex.Matches(panelsSrc, @"ImGui\.ImGuiListClipper\(\)");
+        var destroyMatches = Regex.Matches(panelsSrc, @"clipper\.Destroy\(\)");
+        var finallyMatches = Regex.Matches(
+            panelsSrc,
+            @"finally\s*\{\s*if\s*\(!clipper\.IsNull\)\s*\{\s*clipper\.End\(\);\s*clipper\.Destroy\(\);\s*\}\s*\}",
+            RegexOptions.Singleline);
+
+        Assert.True(createMatches.Count >= 4, $"Expected >= 4 ImGuiListClipper tables (History Runs, Trace, History Logs, Console Logs), found {createMatches.Count}.");
+        Assert.Equal(createMatches.Count, destroyMatches.Count);
+        Assert.Equal(createMatches.Count, finallyMatches.Count);
+
+        // Clipped log/trace renderers must never use TextWrapped inside uniform-height table rows and must sanitize single-line cells.
+        var logsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawLogsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var rowMatch = Regex.Match(panelsSrc, @"private\s+static\s+void\s+DrawSingleLineLogTableRow\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var detailMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawLoadedHistoryDetailPane\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(logsMatch.Success && rowMatch.Success && detailMatch.Success);
+        Assert.DoesNotContain("ImGui.TextWrapped(", logsMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("ImGui.TextWrapped(", rowMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.NormalizeEntryLevel(entry.Level)", rowMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("LogLevelFilter.ParseEntrySeverity(level)", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("CollapseNewlines(step.Status)", detailMatch.Groups["body"].Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UiTheme_DefinesGlobalScaleHelperAndScalesSidebarWidth()
+    {
+        var src = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "UiTheme.cs"));
+
+        Assert.Contains("public static float Scale(float px) => px * MathF.Max(0.75f, ImGuiHelpers.GlobalScale);", src, StringComparison.Ordinal);
+        Assert.Contains("public static Vector2 Scale(float x, float y)", src, StringComparison.Ordinal);
+        Assert.Contains("public static float SidebarWidth => Scale(196f);", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.PushTextWrapPos(Scale(wrapWidth));", src, StringComparison.Ordinal);
+        Assert.Contains("public static bool DrawAlertBanner(", src, StringComparison.Ordinal);
+        Assert.Contains("bool dismissible = false", src, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SmallButton(\"×###dismiss\")", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindow_ScalesUiLayoutAndAvoidsHardcodedSameLine145()
+    {
+        string[] uiFiles =
+        [
+            "RunnerHudWindow.cs",
+            "RunnerHudWindow.Panels.cs",
+            "RunnerHudWindow.Workflows.cs",
+            "RunnerHudWindow.Pickers.cs",
+            "RunnerHudWindow.Sharing.cs",
+            "MiniHudWindow.cs"
+        ];
+
+        foreach (var file in uiFiles)
+        {
+            var src = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", file));
+            Assert.Contains("UiTheme.Scale(", src, StringComparison.Ordinal);
+        }
+
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        Assert.DoesNotContain("ImGui.SameLine(145f)", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("UiTheme.Scale(145f)", workflowsSrc, StringComparison.Ordinal);
+
+        // Dalamud Window auto-scales Size and MinimumSize — verify RunnerHudWindow does not double-scale them.
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        Assert.Contains("Size = new Vector2(960f, 680f);", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("MinimumSize = new Vector2(720f, 500f),", hudSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindow_GuardsDirtyEditorNavigationAndAutoClearsDismissibleFeedback()
+    {
+        var hudSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.cs"));
+        var workflowsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Workflows.cs"));
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+        var sharingSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Sharing.cs"));
+
+        // DrawUnsavedChangesPopup must run in DrawBody root scope (outside child windows).
+        var drawBodyMatch = Regex.Match(hudSrc, @"private\s+void\s+DrawBody\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(drawBodyMatch.Success);
+        Assert.Contains("DrawUnsavedChangesPopup();", drawBodyMatch.Groups["body"].Value, StringComparison.Ordinal);
+
+        // All navigation and async open sites must route through RequestCloseEditor / RequestOpenWorkflowInEditor.
+        Assert.Contains("if (RequestCloseEditor())", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(targetWf, switchToWorkflowsSection: false);", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true, allowSameWorkflowReplace: true);", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(persisted, switchToWorkflowsSection: true);", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(selected, switchToWorkflowsSection: true);", panelsSrc, StringComparison.Ordinal);
+        Assert.Contains("RequestOpenWorkflowInEditor(created, switchToWorkflowsSection: true);", sharingSrc, StringComparison.Ordinal);
+
+        // RequestOpenWorkflowInEditor must support allowSameWorkflowReplace + PreferTargetSnapshot, guard solely on _editingOriginalId,
+        // and latch _editingOriginalReplacedOnDisk when a dirty original workflow is overwritten on disk.
+        var reqOpenMatch = Regex.Match(workflowsSrc, @"private\s+void\s+RequestOpenWorkflowInEditor\s*\((?<params>[^\)]*)\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(reqOpenMatch.Success);
+        Assert.Contains("bool allowSameWorkflowReplace = false", reqOpenMatch.Groups["params"].Value, StringComparison.Ordinal);
+        var reqOpenBody = reqOpenMatch.Groups["body"].Value;
+        Assert.Contains("string.Equals(_editingOriginalId, target.Id, StringComparison.Ordinal)", reqOpenBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("_editingWorkflow.Id", reqOpenBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = true;", reqOpenBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = _nextSaveSequence;", reqOpenBody, StringComparison.Ordinal);
+        Assert.Contains("PreferTargetSnapshot: allowSameWorkflowReplace", reqOpenBody, StringComparison.Ordinal);
+
+        // Monotonic _editorSessionId, non-resetting _nextEditVersion, and session-scoped _editingOriginalReplacedOnDisk
+        // prevent stale in-flight saves or overwrite-import retries from corrupting editor state or deleting imported files.
+        Assert.Contains("private long _editorSessionId;", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("private bool _editingOriginalReplacedOnDisk;", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("private long _editingOriginalReplacedAfterSaveSeq;", workflowsSrc, StringComparison.Ordinal);
+        var openMatch = Regex.Match(workflowsSrc, @"private\s+void\s+OpenWorkflowInEditor\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var closeMatch = Regex.Match(workflowsSrc, @"private\s+void\s+CloseEditingWorkflow\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var saveMatch = Regex.Match(workflowsSrc, @"private\s+void\s+SaveEditingWorkflowAsync\s*\((?<params>[^\)]*)\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var overviewMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawEditorOverviewTab\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(openMatch.Success && closeMatch.Success && saveMatch.Success && overviewMatch.Success);
+        Assert.Contains("_editorSessionId++;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = 0;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("_nextEditVersion = 1;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editorSessionId++;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = 0;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("!_editingOriginalReplacedOnDisk", overviewMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("bool preserveOriginalFile = false", saveMatch.Groups["params"].Value, StringComparison.Ordinal);
+        var saveBody = saveMatch.Groups["body"].Value;
+        Assert.Contains("var saveSessionId = _editorSessionId;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("saveSessionId == _editorSessionId", saveBody, StringComparison.Ordinal);
+        Assert.Contains("saveSeq > _lastAppliedSaveSequence", saveBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("string.Equals(_editingWorkflow.Id, draft.Id", saveBody, StringComparison.Ordinal);
+        Assert.Contains("effectivePreserveOriginal = preserveOriginalFile || _editingOriginalReplacedOnDisk;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("if (effectivePreserveOriginal)", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = _repository.CreateNew(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = res.Workflow;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = _repository.Save(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("if (saveSeq > _editingOriginalReplacedAfterSaveSeq)", saveBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", saveBody, StringComparison.Ordinal);
+        var serializePersistedIdx = saveBody.IndexOf("savedJson = WorkflowJson.Serialize(persisted);", StringComparison.Ordinal);
+        var onSuccessIdx = saveBody.IndexOf("onSuccessUi:", StringComparison.Ordinal);
+        Assert.True(serializePersistedIdx >= 0 && onSuccessIdx > serializePersistedIdx,
+            "SaveEditingWorkflowAsync must serialize the repository-persisted (stamped) WorkflowGraph before onSuccessUi.");
+        var savedVersionIdx = saveBody.IndexOf("_editingSavedVersion = savingVersion;", StringComparison.Ordinal);
+        var origJsonIdx = saveBody.IndexOf("_editingOriginalJson = savedJson;", StringComparison.Ordinal);
+        var sameVersionGuardIdx = saveBody.IndexOf("if (_editingVersion == savingVersion)", StringComparison.Ordinal);
+        Assert.True(savedVersionIdx >= 0 && origJsonIdx >= 0 && sameVersionGuardIdx > savedVersionIdx && sameVersionGuardIdx > origJsonIdx,
+            "SaveEditingWorkflowAsync must update _editingSavedVersion and _editingOriginalJson before the _editingVersion == savingVersion guard.");
+
+        // Unsaved popup uses cached health, displays Save-blocking issue (not Run-only error), and saves off-thread via SaveEditingWorkflowAsync.
+        var unsavedMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawUnsavedChangesPopup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(unsavedMatch.Success);
+        var unsavedBody = unsavedMatch.Groups["body"].Value;
+        Assert.Contains("GetCachedEditorHealth(wf)", unsavedBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("health.SaveIssues.FirstOrDefault(static i => i.Severity == ValidationSeverity.Error)?.Message", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("var isSameIdReplace =", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(capturedNav.TargetWorkflow.Id, wf.Id, StringComparison.OrdinalIgnoreCase)", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("var isReplacingOriginalId = !isSameIdReplace", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(capturedNav.TargetWorkflow.Id, _editingOriginalId, StringComparison.OrdinalIgnoreCase)", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("SaveEditingWorkflowAsync(", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("onSavedUi:", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("preserveOriginalFile: isReplacingOriginalId", unsavedBody, StringComparison.Ordinal);
+
+        // Dismissible feedback banner with 6s monotonic auto-clear for non-error messages.
+        Assert.Contains("TimeSpan.FromSeconds(6)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Stopwatch.GetTimestamp()", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("Stopwatch.GetElapsedTime(_uiFeedbackSetTimestamp)", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("dismissible: true", hudSrc, StringComparison.Ordinal);
+        Assert.Contains("T(\"hud.dismiss\")", hudSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunnerHudWindowPanels_ExposesLogLevelSettingSessionLogCopyAndLogDiagnostics()
+    {
+        var panelsSrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "UI", "RunnerHudWindow.Panels.cs"));
+
+        // Settings Diagnostics card: LogLevel combo + Copy Session Log Path button.
+        var settingsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawSettingsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(settingsMatch.Success);
+        var settingsBody = settingsMatch.Groups["body"].Value;
+        Assert.Contains("settingsDiagnosticsCard", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("T(\"hud.diagnosticsCard\")", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("###setLogLevel", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("new PluginSettingsUpdate { LogLevel = opt }", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("snap.SessionLogPath", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("###setCopySessionLog", settingsBody, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SetClipboardText(snap.SessionLogPath)", settingsBody, StringComparison.Ordinal);
+
+        // Logs Diagnostics: ALL/DEBUG/INFO/WARN/ERROR filter options, text search, and Copy Logs.
+        Assert.Contains("[\"ALL\", \"DEBUG\", \"INFO\", \"WARN\", \"ERROR\"]", panelsSrc, StringComparison.Ordinal);
+        var logsMatch = Regex.Match(panelsSrc, @"private\s+void\s+DrawLogsSection\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(logsMatch.Success);
+        var logsBody = logsMatch.Groups["body"].Value;
+        Assert.Contains("LogLevelFilterOptions", logsBody, StringComparison.Ordinal);
+        Assert.Contains("###logSearch", logsBody, StringComparison.Ordinal);
+        Assert.Contains("###copyLogsBtn", logsBody, StringComparison.Ordinal);
+        Assert.Contains("FormatLogsForClipboard(", logsBody, StringComparison.Ordinal);
+        Assert.Contains("ImGui.SetClipboardText(", logsBody, StringComparison.Ordinal);
+    }
 }

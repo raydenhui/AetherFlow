@@ -1,11 +1,10 @@
 using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Nodes;
 using AetherFlow.Core.Storage;
 using Lumina.Excel.Sheets;
 
 namespace AetherFlow.Plugin.Game;
-
-public readonly record struct LeveMetadata(uint LeveId, string Title, int ClassJobLevel);
 
 /// <summary>
 /// Thread-safe Lumina Item and Leve sheet cache. Resolves item and leve names off-thread and serves

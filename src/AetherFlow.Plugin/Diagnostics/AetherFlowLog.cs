@@ -11,11 +11,17 @@ public sealed class AetherFlowLog : IDisposable
 {
     private readonly IPluginLog _pluginLog;
     private readonly SessionLogFile? _sessionLog;
+    private int _minLogSeverity;
     private int _disposed;
 
-    public AetherFlowLog(IPluginLog pluginLog, string? pluginConfigDir = null, bool isDev = false)
+    public AetherFlowLog(
+        IPluginLog pluginLog,
+        string? pluginConfigDir = null,
+        bool isDev = false,
+        string? logLevel = LogLevelFilter.DefaultMinimumLevel)
     {
         _pluginLog = pluginLog ?? throw new ArgumentNullException(nameof(pluginLog));
+        _minLogSeverity = (int)LogLevelFilter.ParseMinimumSeverity(logLevel);
 
         if (isDev && !string.IsNullOrWhiteSpace(pluginConfigDir))
         {
@@ -27,14 +33,25 @@ public sealed class AetherFlowLog : IDisposable
 
     public string? SessionLogPath => _sessionLog is { IsEnabled: true } ? _sessionLog.FilePath : null;
 
+    public string LogLevel => LogLevelFilter.FormatMinimumLevel((LogSeverity)Volatile.Read(ref _minLogSeverity));
+
+    public void SetLogLevel(string? level)
+        => Volatile.Write(ref _minLogSeverity, (int)LogLevelFilter.ParseMinimumSeverity(level));
+
     public void Debug(string message, string? category = null)
     {
+        if (!LogLevelFilter.ShouldEmit(LogSeverity.Debug, (LogSeverity)Volatile.Read(ref _minLogSeverity)))
+            return;
+
         WriteSession("DEBUG", category, message, exception: null);
         _pluginLog.Debug(FormatForPluginLog(category, message));
     }
 
     public void Information(string message, string? category = null)
     {
+        if (!LogLevelFilter.ShouldEmit(LogSeverity.Info, (LogSeverity)Volatile.Read(ref _minLogSeverity)))
+            return;
+
         WriteSession("INFO", category, message, exception: null);
         _pluginLog.Information(FormatForPluginLog(category, message));
     }

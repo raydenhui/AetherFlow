@@ -1,3 +1,4 @@
+using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 
@@ -99,12 +100,7 @@ public sealed record PluginSettingsSnapshot
             _ => "zoom"
         };
 
-        var logLevel = raw.LogLevel?.Trim().ToUpperInvariant() switch
-        {
-            "DEBUG" => "DEBUG",
-            "WARN" => "WARN",
-            _ => "INFO"
-        };
+        var logLevel = LogLevelFilter.NormalizeMinimumLevel(raw.LogLevel);
 
         var hotkey = string.IsNullOrWhiteSpace(raw.EmergencyStopHotkey)
             ? "Ctrl+Shift+Backspace"

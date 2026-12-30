@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AetherFlow.Core.Abstractions;
+using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Expressions;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Storage;
@@ -55,6 +56,7 @@ public sealed class WorkflowRunner : IDisposable
     private string? _activeRunId;
     private BoundedHeadTailBuffer<RunLogEntry>? _activeRunLogs;
     private int _stuckWatchdogThreshold;
+    private int _minLogSeverity;
     private bool _disposed;
 
     private RunSnapshot _latestSnapshot = new(
@@ -80,7 +82,8 @@ public sealed class WorkflowRunner : IDisposable
         IWorkflowResolver? workflowResolver = null,
         IExecutionHistoryStore? historyStore = null,
         int maxLogsPerRun = PluginSettingsSnapshot.DefaultMaxLogsPerRunRecord,
-        int stuckWatchdogThreshold = 0)
+        int stuckWatchdogThreshold = 0,
+        string? logLevel = LogLevelFilter.DefaultMinimumLevel)
     {
         _registry = registry;
         _game = game;
@@ -90,11 +93,20 @@ public sealed class WorkflowRunner : IDisposable
         _historyStore = historyStore;
         _maxLogsPerRun = Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit);
         _stuckWatchdogThreshold = PluginSettingsSnapshot.NormalizeStuckWatchdogThreshold(stuckWatchdogThreshold);
+        _minLogSeverity = (int)LogLevelFilter.ParseMinimumSeverity(logLevel);
     }
 
     public event Action<RunSnapshot>? SnapshotChanged;
     public event Action<RunLogEntry>? LogAdded;
     public event Action<RunHistoryDetail>? RunCompleted;
+
+    public string LogLevel => LogLevelFilter.FormatMinimumLevel((LogSeverity)Volatile.Read(ref _minLogSeverity));
+
+    public void SetLogLevel(string? level)
+        => Volatile.Write(ref _minLogSeverity, (int)LogLevelFilter.ParseMinimumSeverity(level));
+
+    private bool IsLogLevelEnabled(LogSeverity severity)
+        => LogLevelFilter.ShouldEmit(severity, (LogSeverity)Volatile.Read(ref _minLogSeverity));
 
     public void SetMaxLogsPerRunRecord(int maxLogsPerRun)
         => Volatile.Write(ref _maxLogsPerRun, Math.Clamp(maxLogsPerRun, PluginSettingsSnapshot.MinLogsPerRunRecord, PluginSettingsSnapshot.MaxLogsPerRunRecordLimit));
@@ -531,7 +543,7 @@ public sealed class WorkflowRunner : IDisposable
         return "manual";
     }
 
-    public void Pause(string reason = "Paused by user", string logLevel = "INFO")
+    public void Pause(string reason = "Paused by user", string logLevel = "INFO", bool forceLog = false)
     {
         RunSnapshot? next = null;
         long seq = 0;
@@ -557,7 +569,7 @@ public sealed class WorkflowRunner : IDisposable
 
         if (next is not null)
         {
-            AppendLog(logLevel, activeNodeId, reason, runId);
+            AppendLog(logLevel, activeNodeId, reason, runId, alwaysEmit: forceLog);
             NotifySnapshotChanged(next, seq);
         }
     }
@@ -660,7 +672,7 @@ public sealed class WorkflowRunner : IDisposable
         }
 
         if (cts is not null)
-            AppendLog("WARN", activeNodeId, reason, runId);
+            AppendLog("WARN", activeNodeId, reason, runId, alwaysEmit: true);
 
         pauseTcs?.TrySetCanceled();
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -980,7 +992,7 @@ public sealed class WorkflowRunner : IDisposable
                     if (TryRouteFaultAcrossFrames(callStack, currentNode.Id, errCode, errMessage, ref lastEdgeId, LogForRun))
                     {
                         if (watchdogTriggered)
-                            Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
+                            Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN", forceLog: true);
                         ArmStepGate();
                         await Task.Yield();
                         continue;
@@ -1005,6 +1017,12 @@ public sealed class WorkflowRunner : IDisposable
                     Depth: frame.Depth,
                     WorkflowId: frame.Graph.Id));
 
+                if (IsLogLevelEnabled(LogSeverity.Debug))
+                {
+                    var nextPort = result.Kind == NodeOutcomeKind.Return ? "return" : (result.ExecOutPort ?? "exec.out");
+                    LogForRun("DEBUG", currentNode.Id, $"Node '{FormatNodeLabel(currentNode)}' ({currentNode.Type}) -> {nextPort} ({nodeElapsedMs:0.#}ms).");
+                }
+
                 if (result.Kind == NodeOutcomeKind.Return)
                 {
                     frame.ReturnOutputs = outputs;
@@ -1018,7 +1036,7 @@ public sealed class WorkflowRunner : IDisposable
                 if (AdvanceFrameOnPort(frame, currentNode.Id, outPort, ref lastEdgeId))
                 {
                     if (watchdogTriggered)
-                        Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN");
+                        Pause($"Safety Watchdog: possible stuck loop on '{FormatNodeLabel(currentNode)}'", logLevel: "WARN", forceLog: true);
                     ArmStepGate();
                     await Task.Yield();
                 }
@@ -1907,9 +1925,20 @@ public sealed class WorkflowRunner : IDisposable
         }
     }
 
-    private void AppendLog(string level, string? nodeId, string message, string? runId, BoundedHeadTailBuffer<RunLogEntry>? explicitRunLogs = null)
+    private void AppendLog(
+        string level,
+        string? nodeId,
+        string message,
+        string? runId,
+        BoundedHeadTailBuffer<RunLogEntry>? explicitRunLogs = null,
+        bool alwaysEmit = false)
     {
-        var entry = new RunLogEntry(_time.GetUtcNow(), level, nodeId, message, runId);
+        var minSeverity = (LogSeverity)Volatile.Read(ref _minLogSeverity);
+        var entrySeverity = LogLevelFilter.ParseEntrySeverity(level);
+        if (!LogLevelFilter.ShouldEmit(entrySeverity, minSeverity, alwaysEmit))
+            return;
+
+        var entry = new RunLogEntry(_time.GetUtcNow(), LogLevelFilter.FormatEntryLevel(entrySeverity), nodeId, message, runId);
         _logs.Enqueue(entry);
         while (_logs.Count > MaxLogEntries)
             _logs.TryDequeue(out _);

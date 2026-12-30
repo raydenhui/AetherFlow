@@ -75,6 +75,14 @@ public sealed class ExecutionHistoryRpcTests : IDisposable
         var settings = new InMemoryPluginSettingsStore();
         using var history = new ExecutionHistoryStore(histDir, persistEnabled: true, maxRecords: 20);
         using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo, historyStore: history);
+        // Mirror Plugin.OnSettingsChanged host runtime sync so settings.update propagates to runner & historyStore.
+        settings.SettingsChanged += snap =>
+        {
+            runner.SetLogLevel(snap.LogLevel);
+            runner.StuckWatchdogThreshold = snap.StuckWatchdogThreshold;
+            runner.SetMaxLogsPerRunRecord(snap.MaxLogsPerRunRecord);
+            history.ApplySettings(snap.PersistExecutionHistory, snap.MaxExecutionHistoryRecords);
+        };
         using var bridge = new LocalWebBridge(runner, repo, registry, gw, static _ => null, settings, historyStore: history);
         bridge.Start(0);
 

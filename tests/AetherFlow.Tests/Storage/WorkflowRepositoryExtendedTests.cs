@@ -27,6 +27,36 @@ public sealed class WorkflowRepositoryExtendedTests : IDisposable
     }
 
     [Fact]
+    public void Save_ReturnsStampedWorkflowMatchingPersistedDiskJson()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.Zero));
+        var repo = new WorkflowRepository(_tempDir, clock);
+
+        var initial = WorkflowGraphEditor.CreateBlank("wf-stamped-return", "Stamped Return");
+        var firstSaved = repo.Save(initial);
+        Assert.Equal(clock.GetUtcNow(), firstSaved.UpdatedAtUtc);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var withPackNode = firstSaved with
+        {
+            Nodes =
+            [
+                .. firstSaved.Nodes,
+                new WorkflowNode { Id = "n_pack", Type = "pack.vnavmesh.move" }
+            ]
+        };
+
+        var persisted = repo.Save(withPackNode);
+        var loaded = repo.Get("wf-stamped-return");
+
+        Assert.NotNull(loaded);
+        Assert.Equal(clock.GetUtcNow(), persisted.UpdatedAtUtc);
+        Assert.Contains("core.builtin", persisted.RequiredPacks);
+        Assert.Contains("pack.vnavmesh", persisted.RequiredPacks);
+        Assert.Equal(WorkflowJson.Serialize(loaded), WorkflowJson.Serialize(persisted));
+    }
+
+    [Fact]
     public void Duplicate_ClonesWorkflowWithUniqueIdAndPreservesEdgeStyles()
     {
         var repo = new WorkflowRepository(_tempDir);

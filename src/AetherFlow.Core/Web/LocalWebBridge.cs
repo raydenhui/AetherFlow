@@ -1645,8 +1645,6 @@ public sealed class LocalWebBridge : IDisposable
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
         SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
-        _runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);
-        _historyStore?.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);
         Broadcast(new ServerPushEvent("settings.changed", snapshot));
     }
 

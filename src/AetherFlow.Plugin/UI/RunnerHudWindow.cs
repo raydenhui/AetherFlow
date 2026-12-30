@@ -61,11 +61,16 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private IReadOnlyList<WorkflowGraph> _cachedWorkflows = [];
     private IReadOnlyList<WorkflowLoadError> _loadErrors = [];
     private string? _loadedWorkflowId;
+    private static readonly TimeSpan FeedbackAutoClearDelay = TimeSpan.FromSeconds(6);
     private string? _uiFeedbackMessage;
     private bool _uiFeedbackIsError;
+    private long _uiFeedbackSetTimestamp;
 
     private NavSection _selectedSection = NavSection.Runner;
     private string _logLevelFilter = "ALL";
+    private string _logSearchFilter = string.Empty;
+    private readonly List<RunLogEntry> _filteredLogEntries = [];
+    private readonly List<RunSummary> _filteredHistoryRuns = [];
     private string _gameStateFilter = string.Empty;
     private string _inventoryPinQuery = string.Empty;
     private string _lastInventorySearchQuery = string.Empty;
@@ -82,6 +87,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private int _refreshPending;
     private int _startInFlight;
     private int _disposed;
+    private long _registryVersion;
     private string _cachedLanguageSetting;
     private string _frameResolvedLanguage = LocalizationCatalog.DefaultLanguage;
 
@@ -109,6 +115,9 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private void OnSettingsChangedForLocale(PluginSettingsSnapshot snap)
         => Volatile.Write(ref _cachedLanguageSetting, snap.Language);
+
+    private void OnRegistryCatalogChanged()
+        => Interlocked.Increment(ref _registryVersion);
 
     private string StatusLabel(RunStatus status) => status switch
     {
@@ -167,6 +176,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         _cachedLanguageSetting = LocalizationCatalog.NormalizeSetting(_settingsBridge.GetSettings().Language);
         _settingsBridge.SettingsChanged += OnSettingsChangedForLocale;
 
+        // Dalamud WindowSystem automatically multiplies Size and SizeConstraints by ImGuiHelpers.GlobalScale; keep logical px here.
         Size = new Vector2(960f, 680f);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
@@ -179,6 +189,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         RespectCloseHotkey = true;
 
         _repository.Changed += OnRepositoryChanged;
+        _registry.CatalogChanged += OnRegistryCatalogChanged;
         RequestWorkflowRefresh();
     }
 
@@ -204,13 +215,14 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
 
     private void DrawBody()
     {
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, UiTheme.Scale(4f));
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, UiTheme.Scale(5f));
         try
         {
             DrawSidebar();
             ImGui.SameLine();
             DrawContentArea();
+            DrawUnsavedChangesPopup();
         }
         finally
         {
@@ -256,7 +268,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
         // Anchor quick controls to bottom of sidebar (matching Sinophone's sidebar layout)
         var isRunning = snap.Status is RunStatus.Running or RunStatus.Paused;
         var footerLines = isRunning ? 4f : 3f;
-        var footerHeight = ImGui.GetFrameHeightWithSpacing() * footerLines + 14f;
+        var footerHeight = ImGui.GetFrameHeightWithSpacing() * footerLines + UiTheme.Scale(14f);
         var remaining = ImGui.GetContentRegionAvail().Y - footerHeight;
         if (remaining > 0f)
             ImGui.Dummy(new Vector2(0f, remaining));
@@ -327,14 +339,27 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             return;
         }
 
+        if (!string.IsNullOrEmpty(_uiFeedbackMessage) &&
+            !_uiFeedbackIsError &&
+            _uiFeedbackSetTimestamp != 0 &&
+            Stopwatch.GetElapsedTime(_uiFeedbackSetTimestamp) >= FeedbackAutoClearDelay)
+        {
+            ClearFeedback();
+        }
+
         if (!string.IsNullOrEmpty(_uiFeedbackMessage))
         {
-            UiTheme.DrawAlertBanner(
-                IconFont,
-                _uiFeedbackIsError ? UiTheme.ErrorColor : UiTheme.ActiveGreenColor,
-                _uiFeedbackIsError ? FontAwesomeIcon.ExclamationCircle : FontAwesomeIcon.CheckCircle,
-                _uiFeedbackMessage,
-                "afFeedbackBanner");
+            if (UiTheme.DrawAlertBanner(
+                    IconFont,
+                    _uiFeedbackIsError ? UiTheme.ErrorColor : UiTheme.ActiveGreenColor,
+                    _uiFeedbackIsError ? FontAwesomeIcon.ExclamationCircle : FontAwesomeIcon.CheckCircle,
+                    _uiFeedbackMessage,
+                    "afFeedbackBanner",
+                    dismissible: true,
+                    dismissTooltip: T("hud.dismiss")))
+            {
+                ClearFeedback();
+            }
             ImGui.Spacing();
         }
 
@@ -367,6 +392,14 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     {
         _uiFeedbackMessage = message;
         _uiFeedbackIsError = isError;
+        _uiFeedbackSetTimestamp = Stopwatch.GetTimestamp();
+    }
+
+    private void ClearFeedback()
+    {
+        _uiFeedbackMessage = null;
+        _uiFeedbackIsError = false;
+        _uiFeedbackSetTimestamp = 0;
     }
 
     private void PostUi(Action callback)
@@ -536,6 +569,7 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
             return;
 
         _repository.Changed -= OnRepositoryChanged;
+        _registry.CatalogChanged -= OnRegistryCatalogChanged;
         _settingsBridge.SettingsChanged -= OnSettingsChangedForLocale;
     }
 

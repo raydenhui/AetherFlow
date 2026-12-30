@@ -66,7 +66,7 @@ public sealed class GlobalSafetySupervisor : IDisposable
                 break;
 
             case SafetyActionKind.Pause:
-                _runner.Pause(action.Reason ?? "Safety Supervisor: paused", logLevel: "WARN");
+                _runner.Pause(action.Reason ?? "Safety Supervisor: paused", logLevel: "WARN", forceLog: true);
                 break;
         }
 
