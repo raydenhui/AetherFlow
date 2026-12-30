@@ -91,7 +91,8 @@ public sealed class MainThreadMicroDispatcherTests
     [Fact]
     public async Task EnforcesBoundedQueueCapacityAndRestoresCapacityOnDrain()
     {
-        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 2);
+        var clock = new ManualTimeProvider();
+        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 2, time: clock);
 
         var t1 = dispatcher.DispatchAsync(() => 1);
         var t2 = dispatcher.DispatchAsync(() => 2);
@@ -128,7 +129,8 @@ public sealed class MainThreadMicroDispatcherTests
     [Fact]
     public async Task DisposeCancelsAllQueuedOpsAndRejectsFutureDispatches()
     {
-        var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 8);
+        var clock = new ManualTimeProvider();
+        var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 8, time: clock);
         using var cts = new CancellationTokenSource();
 
         var ran = false;
@@ -193,7 +195,7 @@ public sealed class MainThreadMicroDispatcherTests
     public async Task Drain_NeverBlocksOnConcurrentCancellationCallbacks_HighContention()
     {
         // Part 1: Verify Drain() never waits on a blocking sibling callback registered on the same CTS.
-        using (var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64))
+        using (var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64, time: new ManualTimeProvider()))
         using (var cts = new CancellationTokenSource())
         using (var siblingEntered = new ManualResetEventSlim(false))
         using (var releaseSibling = new ManualResetEventSlim(false))
@@ -224,7 +226,7 @@ public sealed class MainThreadMicroDispatcherTests
         }
 
         // Part 2: 2,000-iteration high-contention cancel + drain stress race.
-        using (var stressDispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 256))
+        using (var stressDispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 256, time: new ManualTimeProvider()))
         {
             for (var i = 0; i < 2000; i++)
             {

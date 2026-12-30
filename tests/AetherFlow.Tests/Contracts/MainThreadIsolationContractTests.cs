@@ -11,7 +11,7 @@ public sealed class MainThreadIsolationContractTests
     [Fact]
     public async Task DispatchAsync_ContinuationsNeverExecuteOnFakeMainThread()
     {
-        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 256);
+        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 256, time: new ManualTimeProvider());
         using var drainTrigger = new ManualResetEventSlim(false);
         using var drainDone = new ManualResetEventSlim(false);
         using var stopCts = new CancellationTokenSource();

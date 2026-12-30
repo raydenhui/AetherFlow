@@ -368,7 +368,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         var settings = new InMemoryPluginSettingsStore(new PluginSettingsSnapshot { DisarmTriggersOnEmergencyStop = true });
         using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
         using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
-        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+        var trackedEngine = new TrackingTriggerEngine(engine);
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
         // 400 iterations on stock InMemoryPluginSettingsStore with zero hooks (Probe2A2).
         for (var i = 0; i < 400; i++)
@@ -392,7 +393,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         }
 
         // Final settle to catch any trailing background CompleteDisarm tasks.
-        await Task.Delay(50);
+        await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
         Assert.True(engine.IsArmed);
         Assert.True(engine.GetStatusSnapshot().Armed);
         Assert.True(settings.GetSettings().TriggersArmed);
@@ -651,7 +652,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                     Volatile.Read(ref disarmSettled)?.TrySetResult(true);
             };
 
-            using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+            var trackedEngine = new TrackingTriggerEngine(engine);
+            using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
             using var stopWriters = new CancellationTokenSource();
             var startedWriters = 0;
@@ -696,6 +698,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                     try
                     {
                         await settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
                     }
                     catch (TimeoutException)
                     {
@@ -770,7 +773,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 Interlocked.Increment(ref disarmEvents);
         };
 
-        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+        var trackedEngine = new TrackingTriggerEngine(engine);
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
         // 150 rounds of concurrent overlapping Emergency Stop triggers from armed state (Probe5B).
         for (var round = 0; round < 150; round++)
@@ -800,14 +804,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             startGate.Set();
             await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(5));
-
-            // Wait for off-thread CompleteDisarm tasks to deliver the DISARMED log + StateChanged(Armed=false).
-            var deadline = Environment.TickCount64 + 5000;
-            while ((Volatile.Read(ref disarmLogs) == 0 || Volatile.Read(ref disarmEvents) == 0 || settings.GetSettings().TriggersArmed) &&
-                   Environment.TickCount64 < deadline)
-            {
-                await Task.Delay(1);
-            }
+            await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
 
             Assert.False(engine.IsArmed, $"Round {round}: IsArmed stayed true.");
             Assert.False(engine.GetStatusSnapshot().Armed, $"Round {round}: StatusSnapshot.Armed stayed true.");
@@ -921,7 +918,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                     events.Add(snap.Armed);
             };
 
-            using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+            var trackedEngine = new TrackingTriggerEngine(engine);
+            using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
             for (var i = 0; i < 300; i++)
             {
@@ -945,7 +943,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 }
             }
 
-            await Task.Delay(50);
+            await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
             Assert.True(engine.IsArmed);
             lock (eventsGate)
             {
@@ -1085,7 +1083,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
             using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: settings, autoStart: false);
-            using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+            var trackedEngine = new TrackingTriggerEngine(engine);
+            using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
             for (var round = 0; round < 500; round++)
             {
@@ -1121,15 +1120,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
                 gate.Set();
                 await Task.WhenAll(engineTask, externalTask).WaitAsync(TimeSpan.FromSeconds(5));
-
-                // Wait for any background CompleteDisarm Task.Run to reach quiescence.
-                var deadline = Environment.TickCount64 + 2000;
-                while ((engine.IsArmed != settings.GetSettings().TriggersArmed ||
-                        engine.IsArmed != engine.GetStatusSnapshot().Armed) &&
-                       Environment.TickCount64 < deadline)
-                {
-                    await Task.Delay(1);
-                }
+                await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
 
                 var isArmed = engine.IsArmed;
                 var snapArmed = engine.GetStatusSnapshot().Armed;
@@ -1182,7 +1173,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 Interlocked.Increment(ref disarmEvents);
         };
 
-        using var coordinator = new EmergencyStopCoordinator(runner, settings, engine);
+        var trackedEngine = new TrackingTriggerEngine(engine);
+        using var coordinator = new EmergencyStopCoordinator(runner, settings, trackedEngine);
 
         // Sub-test A (Probe8A): 200 rounds of concurrent SetArmed(true) + SetArmed(true) from disarmed state.
         for (var round = 0; round < 200; round++)
@@ -1244,15 +1236,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             gate.Set();
             await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(5));
-
-            var deadline = Environment.TickCount64 + 5000;
-            while ((Volatile.Read(ref disarmLogs) == 0 ||
-                    Volatile.Read(ref disarmEvents) == 0 ||
-                    settings.GetSettings().TriggersArmed) &&
-                   Environment.TickCount64 < deadline)
-            {
-                await Task.Delay(1);
-            }
+            await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
 
             Assert.False(engine.IsArmed, $"Probe8B round {round}: IsArmed stayed true.");
             Assert.False(engine.GetStatusSnapshot().Armed, $"Probe8B round {round}: StatusSnapshot.Armed stayed true.");
@@ -1338,7 +1322,8 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
 
             using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
             using var engine = new WorkflowTriggerEngine(runner, repo, registry, gw, settings: hookedStore, autoStart: false);
-            using var coordinator = new EmergencyStopCoordinator(runner, innerStore, engine);
+            var trackedEngine = new TrackingTriggerEngine(engine);
+            using var coordinator = new EmergencyStopCoordinator(runner, innerStore, trackedEngine);
             coordinatorRef = coordinator;
 
             engine.StateChanged += snap =>
@@ -1394,16 +1379,7 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
                 });
 
                 await Task.WhenAll(t1, t3).WaitAsync(TimeSpan.FromSeconds(10));
-
-                // Wait for background CompleteDisarm Task.Run to reach quiescence.
-                var deadline = Environment.TickCount64 + 3000;
-                while ((engine.IsArmed != innerStore.GetSettings().TriggersArmed ||
-                        engine.IsArmed != engine.GetStatusSnapshot().Armed ||
-                        (waitForDisarmEvent && !engine.IsArmed)) &&
-                       Environment.TickCount64 < deadline)
-                {
-                    await Task.Delay(1);
-                }
+                await trackedEngine.WaitForPendingDisarmsAsync(TimeSpan.FromSeconds(5));
 
                 var isArmed = engine.IsArmed;
                 var snapArmed = engine.GetStatusSnapshot().Armed;
@@ -1715,5 +1691,97 @@ public sealed class EmergencyStopCoordinatorTests : IDisposable
         }
 
         public PluginSettingsSnapshot ResetSettings() => inner.ResetSettings();
+    }
+
+    private sealed class TrackingTriggerEngine(ITriggerEngine inner) : ITriggerEngine
+    {
+        private readonly object _gate = new();
+        private int _inFlightDisarms;
+        private TaskCompletionSource<bool>? _drained;
+
+        public event Action<TriggerStatusSnapshot>? StateChanged
+        {
+            add => inner.StateChanged += value;
+            remove => inner.StateChanged -= value;
+        }
+
+        public event Action<TriggerFiredEvent>? TriggerFired
+        {
+            add => inner.TriggerFired += value;
+            remove => inner.TriggerFired -= value;
+        }
+
+        public bool IsArmed => inner.IsArmed;
+        public bool HasActiveChatTriggers => inner.HasActiveChatTriggers;
+        public TriggerStatusSnapshot GetStatusSnapshot() => inner.GetStatusSnapshot();
+        public ActiveHotkeyBinding[] GetActiveHotkeys() => inner.GetActiveHotkeys();
+        public TriggerStatusSnapshot SetArmed(bool armed, string? reason = null) => inner.SetArmed(armed, reason);
+        public void Disarm(string reason) => inner.Disarm(reason);
+
+        public long RequestDisarmImmediate()
+        {
+            lock (_gate)
+                _inFlightDisarms++;
+
+            try
+            {
+                return inner.RequestDisarmImmediate();
+            }
+            catch
+            {
+                MarkCompleteDisarmFinished();
+                throw;
+            }
+        }
+
+        public void CompleteDisarm(string reason, long disarmToken)
+        {
+            try
+            {
+                inner.CompleteDisarm(reason, disarmToken);
+            }
+            finally
+            {
+                MarkCompleteDisarmFinished();
+            }
+        }
+
+        public TriggerStatusSnapshot SetWorkflowEnabled(string workflowId, bool enabled)
+            => inner.SetWorkflowEnabled(workflowId, enabled);
+
+        public void EnqueueChatEvent(ChatTriggerEvent evt) => inner.EnqueueChatEvent(evt);
+        public void EnqueueHotkeyEvent(HotkeyTriggerEvent evt) => inner.EnqueueHotkeyEvent(evt);
+
+        public Task WaitForPendingDisarmsAsync(TimeSpan timeout)
+        {
+            TaskCompletionSource<bool> waitTcs;
+            lock (_gate)
+            {
+                if (_inFlightDisarms == 0)
+                    return Task.CompletedTask;
+
+                waitTcs = _drained ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            return waitTcs.Task.WaitAsync(timeout);
+        }
+
+        private void MarkCompleteDisarmFinished()
+        {
+            TaskCompletionSource<bool>? toSignal = null;
+            lock (_gate)
+            {
+                if (_inFlightDisarms > 0)
+                    _inFlightDisarms--;
+
+                if (_inFlightDisarms == 0 && _drained is not null)
+                {
+                    toSignal = _drained;
+                    _drained = null;
+                }
+            }
+
+            toSignal?.TrySetResult(true);
+        }
     }
 }
