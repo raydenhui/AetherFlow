@@ -137,7 +137,7 @@ public sealed class Tier3AddonEngineTests
     [Fact]
     public async Task RegisterAddon_EndToEnd_StartPollCancelMainThreadPushStateEvaluateAndGhostNodePreservation()
     {
-        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64);
+        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64, time: new ManualTimeProvider());
         var transport = new SimulatedAddonTransport(dispatcher);
         transport.LoadedPlugins.Add("Artisan");
 

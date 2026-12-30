@@ -183,7 +183,7 @@ public sealed class DeclarativePackManagerAndPollerTests : IDisposable
     [Fact]
     public async Task PackStatePollScheduler_Enforces250msClampSingleOpBatchingOffMainThreadContinuationAndCircuitBreaker()
     {
-        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64);
+        using var dispatcher = new MainThreadMicroDispatcher(maxQueueCapacity: 64, time: new ManualTimeProvider());
         var ipc = new DispatchedFakeIpcInvoker(dispatcher);
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
         var store = new ExternalStateStore(time: time);
@@ -227,6 +227,7 @@ public sealed class DeclarativePackManagerAndPollerTests : IDisposable
 
         // 2. Advance +1 ms (total 250 ms) with a dedicated fake main thread draining MainThreadMicroDispatcher.
         using var stopFakeMain = new CancellationTokenSource();
+        using var drainRecorded = new SemaphoreSlim(0, int.MaxValue);
         var fakeMainThreadId = -1;
         var drainedOps = 0;
         var fakeMain = new Thread(() =>
@@ -235,7 +236,11 @@ public sealed class DeclarativePackManagerAndPollerTests : IDisposable
             while (!stopFakeMain.IsCancellationRequested)
             {
                 var n = dispatcher.Drain(maxOps: 2, maxBudgetMs: 0.5);
-                if (n > 0) Interlocked.Add(ref drainedOps, n);
+                if (n > 0)
+                {
+                    Interlocked.Add(ref drainedOps, n);
+                    drainRecorded.Release(n);
+                }
                 Thread.Sleep(2);
             }
         })
@@ -257,6 +262,7 @@ public sealed class DeclarativePackManagerAndPollerTests : IDisposable
             // All 5 fields executed in EXACTLY 1 micro-dispatch op on fakeMainThread, continuation ran off-thread!
             Assert.Equal(1, ipc.BatchCallCount);
             Assert.Equal(1, ipc.MainThreadDispatchCount);
+            Assert.True(await drainRecorded.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal(1, Volatile.Read(ref drainedOps));
             Assert.Equal(fakeMainThreadId, ipc.LastBatchThreadId);
             Assert.NotEqual(fakeMainThreadId, continuationThreadId);
