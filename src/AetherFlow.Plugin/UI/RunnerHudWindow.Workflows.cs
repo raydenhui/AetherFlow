@@ -63,6 +63,8 @@ public sealed partial class RunnerHudWindow
     private long _editorSessionId;
     private long _nextSaveSequence;
     private long _lastAppliedSaveSequence;
+    private bool _editingOriginalReplacedOnDisk;
+    private long _editingOriginalReplacedAfterSaveSeq;
     private long _flowCacheEpoch;
     private string? _editingSelectedNodeId;
     private EditorSubTab _editorSubTab = EditorSubTab.Nodes;
@@ -382,6 +384,8 @@ public sealed partial class RunnerHudWindow
     {
         var cloned = WorkflowGraphEditor.Clone(wf);
         _editorSessionId++;
+        _editingOriginalReplacedOnDisk = false;
+        _editingOriginalReplacedAfterSaveSeq = 0;
         _editingWorkflow = cloned;
         _editingOriginalId = cloned.Id;
         _editingOriginalJson = WorkflowJson.Serialize(cloned);
@@ -404,6 +408,8 @@ public sealed partial class RunnerHudWindow
     private void CloseEditingWorkflow()
     {
         _editorSessionId++;
+        _editingOriginalReplacedOnDisk = false;
+        _editingOriginalReplacedAfterSaveSeq = 0;
         _editingWorkflow = null;
         _editingOriginalId = null;
         _editingOriginalJson = string.Empty;
@@ -451,6 +457,14 @@ public sealed partial class RunnerHudWindow
 
         if (IsEditorDirty)
         {
+            if (allowSameWorkflowReplace &&
+                !string.IsNullOrEmpty(_editingOriginalId) &&
+                string.Equals(target.Id, _editingOriginalId, StringComparison.OrdinalIgnoreCase))
+            {
+                _editingOriginalReplacedOnDisk = true;
+                _editingOriginalReplacedAfterSaveSeq = _nextSaveSequence;
+            }
+
             _pendingEditorNav = new PendingEditorNavigation(
                 EditorNavKind.OpenWorkflow,
                 target,
@@ -2355,7 +2369,8 @@ public sealed partial class RunnerHudWindow
             var report = depIdx.GetReport(lookupId);
             var contract = WorkflowContractInfo.FromGraph(wf);
 
-            if (!string.IsNullOrEmpty(_editingOriginalId) &&
+            if (!_editingOriginalReplacedOnDisk &&
+                !string.IsNullOrEmpty(_editingOriginalId) &&
                 !string.Equals(_editingOriginalId, wf.Id, StringComparison.Ordinal))
             {
                 ImGui.Checkbox(
@@ -3117,21 +3132,24 @@ public sealed partial class RunnerHudWindow
         var saveSeq = ++_nextSaveSequence;
         var savingVersion = _editingVersion;
         var updateCallerRefs = _updateCallerRefsOnRename;
+        var effectivePreserveOriginal = preserveOriginalFile || _editingOriginalReplacedOnDisk;
         var savedJson = string.Empty;
 
         RunBackgroundIo(() =>
         {
+            WorkflowGraph persisted;
             string message;
             if (!string.IsNullOrEmpty(origId) && !string.Equals(origId, draft.Id, StringComparison.Ordinal))
             {
-                if (preserveOriginalFile)
+                if (effectivePreserveOriginal)
                 {
-                    _repository.CreateNew(draft);
+                    persisted = _repository.CreateNew(draft);
                     message = $"Saved '{draft.Name}' as new workflow ({draft.Id}).";
                 }
                 else
                 {
                     var res = _repository.SaveAndRenameWithReferences(origId, draft, updateCallerRefs);
+                    persisted = res.Workflow;
                     message = res.UpdatedCallerIds.Count > 0
                         ? $"Saved workflow '{draft.Name}' ({draft.Id}) and updated {res.UpdatedCallerIds.Count} caller(s)."
                         : $"Saved workflow '{draft.Name}' ({draft.Id}).";
@@ -3139,11 +3157,11 @@ public sealed partial class RunnerHudWindow
             }
             else
             {
-                _repository.Save(draft);
+                persisted = _repository.Save(draft);
                 message = $"Saved workflow '{draft.Name}' ({draft.Id}).";
             }
 
-            savedJson = WorkflowJson.Serialize(draft);
+            savedJson = WorkflowJson.Serialize(persisted);
             return message;
         }, onSuccessUi: () =>
         {
@@ -3153,6 +3171,8 @@ public sealed partial class RunnerHudWindow
             {
                 _lastAppliedSaveSequence = saveSeq;
                 _editingOriginalId = draft.Id;
+                if (saveSeq > _editingOriginalReplacedAfterSaveSeq)
+                    _editingOriginalReplacedOnDisk = false;
                 _editingSavedVersion = savingVersion;
                 _editingOriginalJson = savedJson;
                 if (_editingVersion == savingVersion)

@@ -113,7 +113,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         }
     }
 
-    public void Save(WorkflowGraph workflow)
+    public WorkflowGraph Save(WorkflowGraph workflow)
     {
         var errors = WorkflowValidator.ValidateForSave(workflow)
             .Where(static i => i.Severity == ValidationSeverity.Error)
@@ -138,6 +138,7 @@ public sealed class WorkflowRepository : IWorkflowResolver
         }
 
         RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, stamped.Id));
+        return stamped;
     }
 
     /// <summary>

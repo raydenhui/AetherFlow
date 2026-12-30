@@ -639,38 +639,58 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("RequestOpenWorkflowInEditor(selected, switchToWorkflowsSection: true);", panelsSrc, StringComparison.Ordinal);
         Assert.Contains("RequestOpenWorkflowInEditor(created, switchToWorkflowsSection: true);", sharingSrc, StringComparison.Ordinal);
 
-        // RequestOpenWorkflowInEditor must support allowSameWorkflowReplace + PreferTargetSnapshot and guard solely on _editingOriginalId.
+        // RequestOpenWorkflowInEditor must support allowSameWorkflowReplace + PreferTargetSnapshot, guard solely on _editingOriginalId,
+        // and latch _editingOriginalReplacedOnDisk when a dirty original workflow is overwritten on disk.
         var reqOpenMatch = Regex.Match(workflowsSrc, @"private\s+void\s+RequestOpenWorkflowInEditor\s*\((?<params>[^\)]*)\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
         Assert.True(reqOpenMatch.Success);
         Assert.Contains("bool allowSameWorkflowReplace = false", reqOpenMatch.Groups["params"].Value, StringComparison.Ordinal);
         var reqOpenBody = reqOpenMatch.Groups["body"].Value;
         Assert.Contains("string.Equals(_editingOriginalId, target.Id, StringComparison.Ordinal)", reqOpenBody, StringComparison.Ordinal);
         Assert.DoesNotContain("_editingWorkflow.Id", reqOpenBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = true;", reqOpenBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = _nextSaveSequence;", reqOpenBody, StringComparison.Ordinal);
         Assert.Contains("PreferTargetSnapshot: allowSameWorkflowReplace", reqOpenBody, StringComparison.Ordinal);
 
-        // Monotonic _editorSessionId and non-resetting _nextEditVersion prevent stale in-flight saves from corrupting editor dirty state.
+        // Monotonic _editorSessionId, non-resetting _nextEditVersion, and session-scoped _editingOriginalReplacedOnDisk
+        // prevent stale in-flight saves or overwrite-import retries from corrupting editor state or deleting imported files.
         Assert.Contains("private long _editorSessionId;", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("private bool _editingOriginalReplacedOnDisk;", workflowsSrc, StringComparison.Ordinal);
+        Assert.Contains("private long _editingOriginalReplacedAfterSaveSeq;", workflowsSrc, StringComparison.Ordinal);
         var openMatch = Regex.Match(workflowsSrc, @"private\s+void\s+OpenWorkflowInEditor\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
         var closeMatch = Regex.Match(workflowsSrc, @"private\s+void\s+CloseEditingWorkflow\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
         var saveMatch = Regex.Match(workflowsSrc, @"private\s+void\s+SaveEditingWorkflowAsync\s*\((?<params>[^\)]*)\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
-        Assert.True(openMatch.Success && closeMatch.Success && saveMatch.Success);
+        var overviewMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawEditorOverviewTab\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        Assert.True(openMatch.Success && closeMatch.Success && saveMatch.Success && overviewMatch.Success);
         Assert.Contains("_editorSessionId++;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = 0;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.DoesNotContain("_nextEditVersion = 1;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.Contains("_editorSessionId++;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedAfterSaveSeq = 0;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("!_editingOriginalReplacedOnDisk", overviewMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.Contains("bool preserveOriginalFile = false", saveMatch.Groups["params"].Value, StringComparison.Ordinal);
         var saveBody = saveMatch.Groups["body"].Value;
         Assert.Contains("var saveSessionId = _editorSessionId;", saveBody, StringComparison.Ordinal);
         Assert.Contains("saveSessionId == _editorSessionId", saveBody, StringComparison.Ordinal);
         Assert.Contains("saveSeq > _lastAppliedSaveSequence", saveBody, StringComparison.Ordinal);
         Assert.DoesNotContain("string.Equals(_editingWorkflow.Id, draft.Id", saveBody, StringComparison.Ordinal);
-        Assert.Contains("if (preserveOriginalFile)", saveBody, StringComparison.Ordinal);
-        Assert.Contains("_repository.CreateNew(draft);", saveBody, StringComparison.Ordinal);
-        Assert.Contains("savedJson = WorkflowJson.Serialize(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("effectivePreserveOriginal = preserveOriginalFile || _editingOriginalReplacedOnDisk;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("if (effectivePreserveOriginal)", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = _repository.CreateNew(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = res.Workflow;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("persisted = _repository.Save(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("if (saveSeq > _editingOriginalReplacedAfterSaveSeq)", saveBody, StringComparison.Ordinal);
+        Assert.Contains("_editingOriginalReplacedOnDisk = false;", saveBody, StringComparison.Ordinal);
+        var serializePersistedIdx = saveBody.IndexOf("savedJson = WorkflowJson.Serialize(persisted);", StringComparison.Ordinal);
+        var onSuccessIdx = saveBody.IndexOf("onSuccessUi:", StringComparison.Ordinal);
+        Assert.True(serializePersistedIdx >= 0 && onSuccessIdx > serializePersistedIdx,
+            "SaveEditingWorkflowAsync must serialize the repository-persisted (stamped) WorkflowGraph before onSuccessUi.");
         var savedVersionIdx = saveBody.IndexOf("_editingSavedVersion = savingVersion;", StringComparison.Ordinal);
         var origJsonIdx = saveBody.IndexOf("_editingOriginalJson = savedJson;", StringComparison.Ordinal);
         var sameVersionGuardIdx = saveBody.IndexOf("if (_editingVersion == savingVersion)", StringComparison.Ordinal);
-        Assert.True(savedVersionIdx >= 0 && origJsonIdx > savedVersionIdx && sameVersionGuardIdx > origJsonIdx,
-            "SaveEditingWorkflowAsync must update _editingOriginalJson alongside _editingSavedVersion before the _editingVersion == savingVersion guard.");
+        Assert.True(savedVersionIdx >= 0 && origJsonIdx >= 0 && sameVersionGuardIdx > savedVersionIdx && sameVersionGuardIdx > origJsonIdx,
+            "SaveEditingWorkflowAsync must update _editingSavedVersion and _editingOriginalJson before the _editingVersion == savingVersion guard.");
 
         // Unsaved popup uses cached health, displays Save-blocking issue (not Run-only error), and saves off-thread via SaveEditingWorkflowAsync.
         var unsavedMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawUnsavedChangesPopup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
