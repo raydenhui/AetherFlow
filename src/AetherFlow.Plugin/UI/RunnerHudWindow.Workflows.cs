@@ -25,7 +25,11 @@ public sealed partial class RunnerHudWindow
         OpenWorkflow
     }
 
-    private sealed record PendingEditorNavigation(EditorNavKind Kind, WorkflowGraph? TargetWorkflow, bool SwitchToWorkflowsSection);
+    private sealed record PendingEditorNavigation(
+        EditorNavKind Kind,
+        WorkflowGraph? TargetWorkflow,
+        bool SwitchToWorkflowsSection,
+        bool PreferTargetSnapshot = false);
 
     // Workflows List View state
     private string _wfSearchQuery = string.Empty;
@@ -56,6 +60,9 @@ public sealed partial class RunnerHudWindow
     private long _editingVersion;
     private long _editingSavedVersion;
     private long _nextEditVersion = 1;
+    private long _editorSessionId;
+    private long _nextSaveSequence;
+    private long _lastAppliedSaveSequence;
     private long _flowCacheEpoch;
     private string? _editingSelectedNodeId;
     private EditorSubTab _editorSubTab = EditorSubTab.Nodes;
@@ -227,7 +234,13 @@ public sealed partial class RunnerHudWindow
     {
         _cachedFlowEpoch = -1;
         _cachedFlowRegistryVersion = -1;
+        _cachedFlowWorkflowsRef = null;
         _cachedEditorHealth = null;
+        _cachedFlowOrder = [];
+        _cachedNodeDisplayTitles.Clear();
+        _cachedOutEdgeCounts.Clear();
+        _cachedNodeValidation.Clear();
+        _cachedUnreachableCount = 0;
         ClearPinOutputCache();
     }
 
@@ -368,12 +381,12 @@ public sealed partial class RunnerHudWindow
     private void OpenWorkflowInEditor(WorkflowGraph wf)
     {
         var cloned = WorkflowGraphEditor.Clone(wf);
+        _editorSessionId++;
         _editingWorkflow = cloned;
         _editingOriginalId = cloned.Id;
         _editingOriginalJson = WorkflowJson.Serialize(cloned);
         _editingVersion = 0;
         _editingSavedVersion = 0;
-        _nextEditVersion = 1;
         _flowCacheEpoch++;
         ClearEditorDerivedCaches();
         _undoStack.Clear();
@@ -390,6 +403,7 @@ public sealed partial class RunnerHudWindow
 
     private void CloseEditingWorkflow()
     {
+        _editorSessionId++;
         _editingWorkflow = null;
         _editingOriginalId = null;
         _editingOriginalJson = string.Empty;
@@ -419,12 +433,16 @@ public sealed partial class RunnerHudWindow
         return true;
     }
 
-    private void RequestOpenWorkflowInEditor(WorkflowGraph target, bool switchToWorkflowsSection)
+    private void RequestOpenWorkflowInEditor(
+        WorkflowGraph target,
+        bool switchToWorkflowsSection,
+        bool allowSameWorkflowReplace = false)
     {
-        // Same-workflow lossless guard: if the requested workflow is already open, preserve live edits & undo stack.
-        if (_editingWorkflow is not null &&
-            (string.Equals(_editingOriginalId, target.Id, StringComparison.Ordinal) ||
-             string.Equals(_editingWorkflow.Id, target.Id, StringComparison.Ordinal)))
+        // Same-workflow lossless guard: if the requested workflow is already open (by its saved ID), preserve live edits & undo stack
+        // unless the caller explicitly requests replacing it (for example, overwrite import).
+        if (!allowSameWorkflowReplace &&
+            _editingWorkflow is not null &&
+            string.Equals(_editingOriginalId, target.Id, StringComparison.Ordinal))
         {
             if (switchToWorkflowsSection)
                 _selectedSection = NavSection.Workflows;
@@ -433,7 +451,11 @@ public sealed partial class RunnerHudWindow
 
         if (IsEditorDirty)
         {
-            _pendingEditorNav = new PendingEditorNavigation(EditorNavKind.OpenWorkflow, target, switchToWorkflowsSection);
+            _pendingEditorNav = new PendingEditorNavigation(
+                EditorNavKind.OpenWorkflow,
+                target,
+                switchToWorkflowsSection,
+                PreferTargetSnapshot: allowSameWorkflowReplace);
             _openUnsavedChangesPopup = true;
             return;
         }
@@ -454,9 +476,11 @@ public sealed partial class RunnerHudWindow
         if (nav.TargetWorkflow is null)
             return;
 
-        var workflows = Volatile.Read(ref _cachedWorkflows);
-        var resolvedTarget = workflows.FirstOrDefault(w => string.Equals(w.Id, nav.TargetWorkflow.Id, StringComparison.Ordinal))
-                             ?? nav.TargetWorkflow;
+        var resolvedTarget = nav.PreferTargetSnapshot
+            ? nav.TargetWorkflow
+            : Volatile.Read(ref _cachedWorkflows)
+                  .FirstOrDefault(w => string.Equals(w.Id, nav.TargetWorkflow.Id, StringComparison.Ordinal))
+              ?? nav.TargetWorkflow;
         OpenWorkflowInEditor(resolvedTarget);
         if (nav.SwitchToWorkflowsSection)
             _selectedSection = NavSection.Workflows;
@@ -2753,7 +2777,7 @@ public sealed partial class RunnerHudWindow
                 }, onSuccessUi: () =>
                 {
                     if (persisted is not null)
-                        OpenWorkflowInEditor(persisted);
+                        RequestOpenWorkflowInEditor(persisted, switchToWorkflowsSection: true);
                 });
                 ImGui.CloseCurrentPopup();
             }
@@ -2849,7 +2873,7 @@ public sealed partial class RunnerHudWindow
                 }, onSuccessUi: () =>
                 {
                     if (imported is not null)
-                        RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true);
+                        RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true, allowSameWorkflowReplace: true);
                 });
                 _importPreflight = null;
                 _importPreflightError = null;
@@ -2979,8 +3003,10 @@ public sealed partial class RunnerHudWindow
         {
             ImGui.Spacing();
             ImGui.TextColored(UiTheme.ErrorColor, T("hud.unsavedCannotSave"));
-            if (!string.IsNullOrEmpty(health.FirstIssueMessage))
-                ImGui.TextColored(UiTheme.ErrorColor, health.FirstIssueMessage);
+            var saveBlocker = health.SaveIssues.FirstOrDefault(static i => i.Severity == ValidationSeverity.Error)?.Message
+                              ?? health.FirstIssueMessage;
+            if (!string.IsNullOrEmpty(saveBlocker))
+                ImGui.TextColored(UiTheme.ErrorColor, saveBlocker);
         }
         ImGui.PopTextWrapPos();
 
@@ -2989,8 +3015,21 @@ public sealed partial class RunnerHudWindow
         if (UiTheme.DrawAccentButton($"{T("nav.save")}###unsavedSave"))
         {
             var capturedNav = nav;
+            var isSameIdReplace = capturedNav.PreferTargetSnapshot &&
+                capturedNav.Kind == EditorNavKind.OpenWorkflow &&
+                capturedNav.TargetWorkflow is not null &&
+                string.Equals(capturedNav.TargetWorkflow.Id, wf.Id, StringComparison.Ordinal);
             _pendingEditorNav = null;
-            SaveEditingWorkflowAsync(onSavedUi: () => ExecuteEditorNavigation(capturedNav));
+            SaveEditingWorkflowAsync(onSavedUi: () =>
+            {
+                if (isSameIdReplace)
+                {
+                    if (capturedNav.SwitchToWorkflowsSection)
+                        _selectedSection = NavSection.Workflows;
+                    return;
+                }
+                ExecuteEditorNavigation(capturedNav);
+            });
             ImGui.CloseCurrentPopup();
         }
         ImGui.EndDisabled();
@@ -3073,6 +3112,8 @@ public sealed partial class RunnerHudWindow
         if (_editingWorkflow is null) return;
         var draft = WorkflowGraphEditor.Clone(_editingWorkflow);
         var origId = _editingOriginalId;
+        var saveSessionId = _editorSessionId;
+        var saveSeq = ++_nextSaveSequence;
         var savingVersion = _editingVersion;
         var updateCallerRefs = _updateCallerRefsOnRename;
 
@@ -3090,8 +3131,12 @@ public sealed partial class RunnerHudWindow
             return $"Saved workflow '{draft.Name}' ({draft.Id}).";
         }, onSuccessUi: () =>
         {
-            if (_editingWorkflow is not null && string.Equals(_editingWorkflow.Id, draft.Id, StringComparison.Ordinal))
+            if (saveSessionId == _editorSessionId &&
+                saveSeq > _lastAppliedSaveSequence &&
+                _editingWorkflow is not null &&
+                string.Equals(_editingWorkflow.Id, draft.Id, StringComparison.Ordinal))
             {
+                _lastAppliedSaveSequence = saveSeq;
                 _editingOriginalId = draft.Id;
                 _editingSavedVersion = savingVersion;
                 if (_editingVersion == savingVersion)

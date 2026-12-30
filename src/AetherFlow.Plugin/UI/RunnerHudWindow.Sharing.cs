@@ -97,7 +97,7 @@ public sealed partial class RunnerHudWindow
                     }, onSuccessUi: () =>
                     {
                         if (created is not null)
-                            OpenWorkflowInEditor(created);
+                            RequestOpenWorkflowInEditor(created, switchToWorkflowsSection: true);
                     });
                     ImGui.CloseCurrentPopup();
                 }
