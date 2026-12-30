@@ -3018,18 +3018,19 @@ public sealed partial class RunnerHudWindow
             var isSameIdReplace = capturedNav.PreferTargetSnapshot &&
                 capturedNav.Kind == EditorNavKind.OpenWorkflow &&
                 capturedNav.TargetWorkflow is not null &&
-                string.Equals(capturedNav.TargetWorkflow.Id, wf.Id, StringComparison.Ordinal);
+                string.Equals(capturedNav.TargetWorkflow.Id, wf.Id, StringComparison.OrdinalIgnoreCase);
+            var isReplacingOriginalId = !isSameIdReplace &&
+                capturedNav.PreferTargetSnapshot &&
+                capturedNav.Kind == EditorNavKind.OpenWorkflow &&
+                capturedNav.TargetWorkflow is not null &&
+                !string.IsNullOrEmpty(_editingOriginalId) &&
+                string.Equals(capturedNav.TargetWorkflow.Id, _editingOriginalId, StringComparison.OrdinalIgnoreCase);
             _pendingEditorNav = null;
-            SaveEditingWorkflowAsync(onSavedUi: () =>
-            {
-                if (isSameIdReplace)
-                {
-                    if (capturedNav.SwitchToWorkflowsSection)
-                        _selectedSection = NavSection.Workflows;
-                    return;
-                }
-                ExecuteEditorNavigation(capturedNav);
-            });
+            SaveEditingWorkflowAsync(
+                onSavedUi: isSameIdReplace
+                    ? (capturedNav.SwitchToWorkflowsSection ? () => _selectedSection = NavSection.Workflows : null)
+                    : () => ExecuteEditorNavigation(capturedNav),
+                preserveOriginalFile: isReplacingOriginalId);
             ImGui.CloseCurrentPopup();
         }
         ImGui.EndDisabled();
@@ -3107,7 +3108,7 @@ public sealed partial class RunnerHudWindow
         return _cachedDepIndex;
     }
 
-    private void SaveEditingWorkflowAsync(Action? onSavedUi = null)
+    private void SaveEditingWorkflowAsync(Action? onSavedUi = null, bool preserveOriginalFile = false)
     {
         if (_editingWorkflow is null) return;
         var draft = WorkflowGraphEditor.Clone(_editingWorkflow);
@@ -3116,33 +3117,47 @@ public sealed partial class RunnerHudWindow
         var saveSeq = ++_nextSaveSequence;
         var savingVersion = _editingVersion;
         var updateCallerRefs = _updateCallerRefsOnRename;
+        var savedJson = string.Empty;
 
         RunBackgroundIo(() =>
         {
+            string message;
             if (!string.IsNullOrEmpty(origId) && !string.Equals(origId, draft.Id, StringComparison.Ordinal))
             {
-                var res = _repository.SaveAndRenameWithReferences(origId, draft, updateCallerRefs);
-                return res.UpdatedCallerIds.Count > 0
-                    ? $"Saved workflow '{draft.Name}' ({draft.Id}) and updated {res.UpdatedCallerIds.Count} caller(s)."
-                    : $"Saved workflow '{draft.Name}' ({draft.Id}).";
+                if (preserveOriginalFile)
+                {
+                    _repository.CreateNew(draft);
+                    message = $"Saved '{draft.Name}' as new workflow ({draft.Id}).";
+                }
+                else
+                {
+                    var res = _repository.SaveAndRenameWithReferences(origId, draft, updateCallerRefs);
+                    message = res.UpdatedCallerIds.Count > 0
+                        ? $"Saved workflow '{draft.Name}' ({draft.Id}) and updated {res.UpdatedCallerIds.Count} caller(s)."
+                        : $"Saved workflow '{draft.Name}' ({draft.Id}).";
+                }
+            }
+            else
+            {
+                _repository.Save(draft);
+                message = $"Saved workflow '{draft.Name}' ({draft.Id}).";
             }
 
-            _repository.Save(draft);
-            return $"Saved workflow '{draft.Name}' ({draft.Id}).";
+            savedJson = WorkflowJson.Serialize(draft);
+            return message;
         }, onSuccessUi: () =>
         {
             if (saveSessionId == _editorSessionId &&
                 saveSeq > _lastAppliedSaveSequence &&
-                _editingWorkflow is not null &&
-                string.Equals(_editingWorkflow.Id, draft.Id, StringComparison.Ordinal))
+                _editingWorkflow is not null)
             {
                 _lastAppliedSaveSequence = saveSeq;
                 _editingOriginalId = draft.Id;
                 _editingSavedVersion = savingVersion;
+                _editingOriginalJson = savedJson;
                 if (_editingVersion == savingVersion)
                 {
-                    _editingOriginalJson = WorkflowJson.Serialize(_editingWorkflow);
-                    _overviewJsonBuffer = _editingOriginalJson;
+                    _overviewJsonBuffer = savedJson;
                     _overviewJsonDirty = false;
                     onSavedUi?.Invoke();
                 }

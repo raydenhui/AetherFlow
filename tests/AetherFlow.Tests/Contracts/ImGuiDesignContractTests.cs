@@ -652,13 +652,25 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("private long _editorSessionId;", workflowsSrc, StringComparison.Ordinal);
         var openMatch = Regex.Match(workflowsSrc, @"private\s+void\s+OpenWorkflowInEditor\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
         var closeMatch = Regex.Match(workflowsSrc, @"private\s+void\s+CloseEditingWorkflow\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
-        var saveMatch = Regex.Match(workflowsSrc, @"private\s+void\s+SaveEditingWorkflowAsync\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
+        var saveMatch = Regex.Match(workflowsSrc, @"private\s+void\s+SaveEditingWorkflowAsync\s*\((?<params>[^\)]*)\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
         Assert.True(openMatch.Success && closeMatch.Success && saveMatch.Success);
         Assert.Contains("_editorSessionId++;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.DoesNotContain("_nextEditVersion = 1;", openMatch.Groups["body"].Value, StringComparison.Ordinal);
         Assert.Contains("_editorSessionId++;", closeMatch.Groups["body"].Value, StringComparison.Ordinal);
-        Assert.Contains("var saveSessionId = _editorSessionId;", saveMatch.Groups["body"].Value, StringComparison.Ordinal);
-        Assert.Contains("saveSessionId == _editorSessionId", saveMatch.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Contains("bool preserveOriginalFile = false", saveMatch.Groups["params"].Value, StringComparison.Ordinal);
+        var saveBody = saveMatch.Groups["body"].Value;
+        Assert.Contains("var saveSessionId = _editorSessionId;", saveBody, StringComparison.Ordinal);
+        Assert.Contains("saveSessionId == _editorSessionId", saveBody, StringComparison.Ordinal);
+        Assert.Contains("saveSeq > _lastAppliedSaveSequence", saveBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("string.Equals(_editingWorkflow.Id, draft.Id", saveBody, StringComparison.Ordinal);
+        Assert.Contains("if (preserveOriginalFile)", saveBody, StringComparison.Ordinal);
+        Assert.Contains("_repository.CreateNew(draft);", saveBody, StringComparison.Ordinal);
+        Assert.Contains("savedJson = WorkflowJson.Serialize(draft);", saveBody, StringComparison.Ordinal);
+        var savedVersionIdx = saveBody.IndexOf("_editingSavedVersion = savingVersion;", StringComparison.Ordinal);
+        var origJsonIdx = saveBody.IndexOf("_editingOriginalJson = savedJson;", StringComparison.Ordinal);
+        var sameVersionGuardIdx = saveBody.IndexOf("if (_editingVersion == savingVersion)", StringComparison.Ordinal);
+        Assert.True(savedVersionIdx >= 0 && origJsonIdx > savedVersionIdx && sameVersionGuardIdx > origJsonIdx,
+            "SaveEditingWorkflowAsync must update _editingOriginalJson alongside _editingSavedVersion before the _editingVersion == savingVersion guard.");
 
         // Unsaved popup uses cached health, displays Save-blocking issue (not Run-only error), and saves off-thread via SaveEditingWorkflowAsync.
         var unsavedMatch = Regex.Match(workflowsSrc, @"private\s+void\s+DrawUnsavedChangesPopup\s*\(\s*\)\s*\{(?<body>[\s\S]*?)\n    \}", RegexOptions.Singleline);
@@ -667,7 +679,13 @@ public sealed class ImGuiDesignContractTests
         Assert.Contains("GetCachedEditorHealth(wf)", unsavedBody, StringComparison.Ordinal);
         Assert.DoesNotContain("WorkflowGraphEditor.EvaluateHealth(", unsavedBody, StringComparison.Ordinal);
         Assert.Contains("health.SaveIssues.FirstOrDefault(static i => i.Severity == ValidationSeverity.Error)?.Message", unsavedBody, StringComparison.Ordinal);
-        Assert.Contains("SaveEditingWorkflowAsync(onSavedUi:", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("var isSameIdReplace =", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(capturedNav.TargetWorkflow.Id, wf.Id, StringComparison.OrdinalIgnoreCase)", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("var isReplacingOriginalId = !isSameIdReplace", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(capturedNav.TargetWorkflow.Id, _editingOriginalId, StringComparison.OrdinalIgnoreCase)", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("SaveEditingWorkflowAsync(", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("onSavedUi:", unsavedBody, StringComparison.Ordinal);
+        Assert.Contains("preserveOriginalFile: isReplacingOriginalId", unsavedBody, StringComparison.Ordinal);
 
         // Dismissible feedback banner with 6s monotonic auto-clear for non-error messages.
         Assert.Contains("TimeSpan.FromSeconds(6)", hudSrc, StringComparison.Ordinal);
