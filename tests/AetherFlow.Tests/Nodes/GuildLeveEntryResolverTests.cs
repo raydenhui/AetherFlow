@@ -1,3 +1,4 @@
+using AetherFlow.Core.Abstractions;
 using AetherFlow.Core.Nodes;
 
 namespace AetherFlow.Tests;
@@ -395,6 +396,22 @@ public sealed class GuildLeveEntryResolverTests
 
         Assert.Throws<OperationCanceledException>(() =>
             GuildLeveEntryResolver.ResolveEntries(
+                null,
+                null,
+                LookupById,
+                LookupByTitle,
+                cts.Token));
+
+        Assert.Throws<OperationCanceledException>(() =>
+            GuildLeveEntryResolver.ResolveEntries(
+                [],
+                [],
+                LookupById,
+                LookupByTitle,
+                cts.Token));
+
+        Assert.Throws<OperationCanceledException>(() =>
+            GuildLeveEntryResolver.ResolveEntries(
                 [new RawOpenLeveEntry(1658, "The Mountain Steeped")],
                 null,
                 LookupById,
@@ -408,5 +425,82 @@ public sealed class GuildLeveEntryResolverTests
                 LookupById,
                 LookupByTitle,
                 cts.Token));
+    }
+
+    [Fact]
+    public void TrySelectAcceptLeveId_BlankTitleSelectsFirstVerifiedOpenEntrySkippingRejectedAndAccepted()
+    {
+        CapturedLeveEntry[] entries =
+        [
+            new(0, "Unknown Decorated Row", IsAccepted: false, ClassJobLevel: 0),
+            new(1658, "The Mountain Steeped", IsAccepted: true, ClassJobLevel: 88),
+            new(1659, "Practical Command", IsAccepted: false, ClassJobLevel: 88),
+            new(88, "Out to Sea", IsAccepted: false, ClassJobLevel: 20)
+        ];
+
+        Assert.True(GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, null, out var idNull));
+        Assert.Equal(1659u, idNull);
+
+        Assert.True(GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, "   ", out var idWhitespace));
+        Assert.Equal(1659u, idWhitespace);
+    }
+
+    [Fact]
+    public void TrySelectAcceptLeveId_WithTitleFilterMatchesCaseInsensitiveAndCjkSkippingRejectedAndAccepted()
+    {
+        CapturedLeveEntry[] entries =
+        [
+            new(0, "Practical Command (Unresolved)", IsAccepted: false, ClassJobLevel: 0),
+            new(1658, "Practical Command", IsAccepted: true, ClassJobLevel: 88),
+            new(1661, null!, IsAccepted: false, ClassJobLevel: 88),
+            new(1659, "Practical Command", IsAccepted: false, ClassJobLevel: 88),
+            new(1660, "製作稼業：高山茶", IsAccepted: false, ClassJobLevel: 88)
+        ];
+
+        Assert.True(GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, "  PRACTICAL  ", out var enId));
+        Assert.Equal(1659u, enId);
+
+        Assert.True(GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, "高山茶", out var cjkId));
+        Assert.Equal(1660u, cjkId);
+
+        Assert.False(GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, "Missing Title", out var missId));
+        Assert.Equal(0u, missId);
+    }
+
+    [Fact]
+    public void TrySelectAcceptLeveId_ReturnsFalseWhenNullEmptyOrAllUnresolvedOrAccepted()
+    {
+        Assert.False(GuildLeveEntryResolver.TrySelectAcceptLeveId(null, null, out var id1));
+        Assert.Equal(0u, id1);
+
+        Assert.False(GuildLeveEntryResolver.TrySelectAcceptLeveId([], null, out var id2));
+        Assert.Equal(0u, id2);
+
+        CapturedLeveEntry[] unselectable =
+        [
+            new(0, "Unresolved Row", IsAccepted: false, ClassJobLevel: 0),
+            new(1658, "The Mountain Steeped", IsAccepted: true, ClassJobLevel: 88)
+        ];
+        Assert.False(GuildLeveEntryResolver.TrySelectAcceptLeveId(unselectable, null, out var id3));
+        Assert.Equal(0u, id3);
+
+        Assert.False(GuildLeveEntryResolver.TrySelectAcceptLeveId(unselectable, "Mountain", out var id4));
+        Assert.Equal(0u, id4);
+    }
+
+    [Fact]
+    public void ResolveEntries_ThenTrySelectAcceptLeveId_RejectsBogusFirstRowAndPicksVerifiedSecondRow()
+    {
+        // End-to-end #101 regression: row 0 carries bogus UIntValues slot 88 ("Out to Sea") with an unresolvable label,
+        // while row 1 carries bogus slot 88 with visible text "The Mountain Steeped" (real ID 1658).
+        RawOpenLeveEntry[] openRaw =
+        [
+            new(88, "Unknown Decorated Row"),
+            new(88, "The Mountain Steeped")
+        ];
+
+        var resolved = GuildLeveEntryResolver.ResolveEntries(openRaw, [], LookupById, LookupByTitle);
+        Assert.True(GuildLeveEntryResolver.TrySelectAcceptLeveId(resolved, null, out var selectedId));
+        Assert.Equal(1658u, selectedId);
     }
 }

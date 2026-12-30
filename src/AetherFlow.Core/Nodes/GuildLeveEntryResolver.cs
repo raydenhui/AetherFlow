@@ -114,6 +114,8 @@ public static class GuildLeveEntryResolver
         TryFindLeveByTitleDelegate? tryFindByTitle,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+
         var acceptedSet = new HashSet<uint>();
         if (acceptedIds is not null)
         {
@@ -171,6 +173,40 @@ public static class GuildLeveEntryResolver
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Selects a verified GuildLeve ID to accept from resolved entries.
+    /// When <paramref name="titleContains"/> is provided, matches the first non-accepted entry with a
+    /// non-zero ID whose title contains the trimmed substring (case-insensitive).
+    /// When <paramref name="titleContains"/> is blank, selects the first non-accepted entry with a non-zero ID.
+    /// </summary>
+    public static bool TrySelectAcceptLeveId(
+        IReadOnlyList<CapturedLeveEntry>? entries,
+        string? titleContains,
+        out uint leveId)
+    {
+        leveId = 0;
+        if (entries is null || entries.Count == 0)
+            return false;
+
+        var filterByTitle = !string.IsNullOrWhiteSpace(titleContains);
+        var needle = filterByTitle ? titleContains!.Trim() : string.Empty;
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.IsAccepted || entry.LeveId == 0)
+                continue;
+
+            if (!filterByTitle || (!string.IsNullOrEmpty(entry.Title) && entry.Title.Contains(needle, StringComparison.OrdinalIgnoreCase)))
+            {
+                leveId = entry.LeveId;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryFindValidByTitle(

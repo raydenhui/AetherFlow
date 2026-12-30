@@ -481,8 +481,8 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
     public Task<bool> LeveActionAsync(string mode, uint leveId, string? titleContains, CancellationToken ct)
     {
         var normalizedMode = mode.ToLowerInvariant();
-        if (normalizedMode == "accept" && leveId == 0 && !string.IsNullOrWhiteSpace(titleContains))
-            return GatewayAsyncHelper.AcceptLeveByTitleAsync(this, titleContains, ct);
+        if (normalizedMode == "accept" && leveId == 0)
+            return GatewayAsyncHelper.AcceptLeveAsync(this, titleContains, ct);
 
         return DispatchAsync(() => ExecuteLeveActionOnMainThread(normalizedMode, leveId), ct);
     }
@@ -507,12 +507,6 @@ public sealed unsafe class ECommonsGameGateway : IGameGateway, IDisposable
             case "accept":
                 if (!TryGetReadyAddon("GuildLeve", out var gl)) return false;
                 var targetId = leveId;
-                if (targetId == 0)
-                {
-                    var openRaw = GuildLeveReader.ReadOpenEntries((AddonGuildLeve*)gl);
-                    if (openRaw.Count > 0 && openRaw[0].RawLeveId > 0)
-                        targetId = openRaw[0].RawLeveId;
-                }
                 if (targetId == 0)
                     return false;
                 ECommons.Automation.Callback.Fire(gl, true, 3, (int)targetId);
@@ -823,13 +817,13 @@ file static class GatewayAsyncHelper
         return await gateway.TrySubmitReadyHandOverAsync(ct).ConfigureAwait(false);
     }
 
-    public static async Task<bool> AcceptLeveByTitleAsync(
+    public static async Task<bool> AcceptLeveAsync(
         ECommonsGameGateway gateway,
-        string titleContains,
+        string? titleContains,
         CancellationToken ct)
     {
         var openLeves = await gateway.CaptureOpenLevesAsync(ct).ConfigureAwait(false);
-        if (!LeveActionNodeHandler.TryMatchOpenLeveId(openLeves, titleContains, out var matchedLeveId))
+        if (!GuildLeveEntryResolver.TrySelectAcceptLeveId(openLeves, titleContains, out var matchedLeveId))
             return false;
 
         return await gateway.FireAcceptLeveOnMainThreadAsync(matchedLeveId, ct).ConfigureAwait(false);

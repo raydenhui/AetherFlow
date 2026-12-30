@@ -628,25 +628,13 @@ public sealed class LeveActionNodeHandler : INodeHandler
         string? titleContains,
         out uint matchedLeveId)
     {
-        matchedLeveId = 0;
-        if (entries is null || entries.Count == 0 || string.IsNullOrWhiteSpace(titleContains))
-            return false;
-
-        var needle = titleContains.Trim();
-        for (var i = 0; i < entries.Count; i++)
+        if (string.IsNullOrWhiteSpace(titleContains))
         {
-            var entry = entries[i];
-            if (entry.IsAccepted || entry.LeveId == 0)
-                continue;
-
-            if (entry.Title.Contains(needle, StringComparison.OrdinalIgnoreCase))
-            {
-                matchedLeveId = entry.LeveId;
-                return true;
-            }
+            matchedLeveId = 0;
+            return false;
         }
 
-        return false;
+        return GuildLeveEntryResolver.TrySelectAcceptLeveId(entries, titleContains, out matchedLeveId);
     }
 }
 

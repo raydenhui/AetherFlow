@@ -234,6 +234,25 @@ public sealed class ConfigurationParityContractTests
             RegexOptions.Singleline);
         Assert.True(guardMatch.Success, "ExecuteLeveActionOnMainThread must return false when targetId == 0 before Callback.Fire(gl, true, 3, targetId).");
 
+        // All leveId == 0 accepts (both title-filtered and first-open-entry) must route off-thread via GuildLeveEntryResolver.
+        var leveActionMatch = Regex.Match(
+            gatewaySrc,
+            @"public\s+Task<bool>\s+LeveActionAsync\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(leveActionMatch.Success, "Expected LeveActionAsync in ECommonsGameGateway.cs");
+        var leveActionBody = leveActionMatch.Groups["body"].Value;
+        Assert.Contains("if (normalizedMode == \"accept\" && leveId == 0)", leveActionBody, StringComparison.Ordinal);
+        Assert.Contains("GatewayAsyncHelper.AcceptLeveAsync(this, titleContains, ct)", leveActionBody, StringComparison.Ordinal);
+
+        var executeLeveMatch = Regex.Match(
+            gatewaySrc,
+            @"private\s+bool\s+ExecuteLeveActionOnMainThread\s*\([^\)]*\)\s*\{(?<body>[\s\S]*?)\n    \}",
+            RegexOptions.Singleline);
+        Assert.True(executeLeveMatch.Success, "Expected ExecuteLeveActionOnMainThread in ECommonsGameGateway.cs");
+        Assert.DoesNotContain("GuildLeveReader.ReadOpenEntries(", executeLeveMatch.Groups["body"].Value, StringComparison.Ordinal);
+
+        Assert.Contains("GuildLeveEntryResolver.TrySelectAcceptLeveId(", gatewaySrc, StringComparison.Ordinal);
+
         // Unsafe GuildLeve tree-list and AgentNpcTrade adapters live in dedicated focused files.
         Assert.Contains("GuildLeveReader.ReadOpenEntries(", gatewaySrc, StringComparison.Ordinal);
         Assert.Contains("GuildLeveReader.ReadAcceptedLeveIds(", gatewaySrc, StringComparison.Ordinal);
