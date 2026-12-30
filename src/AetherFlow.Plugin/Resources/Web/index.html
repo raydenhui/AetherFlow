@@ -257,6 +257,7 @@
             <button id="act-export" class="dropdown-item" type="button"><span data-i18n="wf.export">Export JSON</span></button>
             <button id="act-copy-json" class="dropdown-item" type="button"><span data-i18n="wf.copyJson">Copy JSON</span></button>
             <button id="act-copy-share-code" class="dropdown-item" type="button"><span data-i18n="share.copyShareCode">Copy Share Code (AF1)</span></button>
+            <button id="act-copy-bundle-code" class="dropdown-item" type="button"><span data-i18n="share.copyBundleCode">Copy Bundle (AF1B)</span></button>
             <button id="act-backups" class="dropdown-item" type="button"><span data-i18n="wf.backups">Version Backups…</span></button>
             <div class="dropdown-sep"></div>
             <button id="act-delete" class="dropdown-item danger" type="button" title="Hold Ctrl + Click to delete workflow"><span data-i18n="wf.delete">Delete Workflow</span><span class="kbd-hint">Ctrl+Click</span></button>
@@ -724,7 +725,8 @@
 
         <div id="imp-step-review" class="preflight-step hidden">
           <div id="imp-pf-summary"></div>
-          <div class="preflight-id-row">
+          <div id="imp-pf-bundle-resolutions" class="hidden"></div>
+          <div id="imp-pf-target-row" class="preflight-id-row">
             <label class="field-label" for="imp-pf-target-id" data-i18n="preflight.targetWorkflowId">Target Workflow ID</label>
             <input id="imp-pf-target-id" class="input mono" type="text" />
           </div>

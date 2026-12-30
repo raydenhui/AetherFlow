@@ -101,14 +101,15 @@ public sealed class WorkflowRepository : IWorkflowResolver
                     }
 
                     var json = File.ReadAllText(fullPath);
-                    var wf = WorkflowJson.Deserialize<WorkflowGraph>(json);
-                    if (wf is null || string.IsNullOrWhiteSpace(wf.Id))
+                    var migrated = WorkflowSchemaMigration.DeserializeAndMigrate(json);
+                    if (!migrated.Success || migrated.Workflow is null || string.IsNullOrWhiteSpace(migrated.Workflow.Id))
                     {
                         _cache.Remove(fullPath);
-                        errors.Add(new WorkflowLoadError(file, "Deserialized workflow was null or missing Id."));
+                        errors.Add(new WorkflowLoadError(file, migrated.Error ?? "Deserialized workflow was null or missing Id."));
                         continue;
                     }
 
+                    var wf = migrated.Workflow;
                     _cache[fullPath] = (lastWriteUtc, length, wf);
 
                     if (wf.UpdatedAtUtc is null)
@@ -167,7 +168,14 @@ public sealed class WorkflowRepository : IWorkflowResolver
                 return cached.Graph;
             }
 
-            var wf = WorkflowJson.Deserialize<WorkflowGraph>(File.ReadAllText(path));
+            var migrated = WorkflowSchemaMigration.DeserializeAndMigrate(File.ReadAllText(path));
+            if (!migrated.Success)
+            {
+                _cache.Remove(path);
+                throw new InvalidDataException(migrated.Error ?? $"Failed to load workflow '{id}'.");
+            }
+
+            var wf = migrated.Workflow;
             if (wf is not null)
                 _cache[path] = (lastWriteUtc, length, wf);
             else
@@ -416,6 +424,217 @@ public sealed class WorkflowRepository : IWorkflowResolver
     {
         var wf = Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
         return WorkflowShareCodec.Encode(wf, sanitize);
+    }
+
+    public string ExportBundleShareCode(string rootId, bool sanitize = false)
+        => WorkflowShareCodec.EncodeBundle(rootId, this, sanitize);
+
+    public sealed record BundleWorkflowResolution(
+        string OriginalId,
+        string TargetId,
+        bool Overwrite = false,
+        bool Skip = false);
+
+    public sealed record WorkflowBundleImportResult(
+        WorkflowGraph RootWorkflow,
+        IReadOnlyList<WorkflowGraph> ImportedWorkflows,
+        IReadOnlyList<string> SkippedIds,
+        IReadOnlyDictionary<string, string> IdRemap);
+
+    public WorkflowBundleImportResult ImportBundle(
+        string bundleCode,
+        IReadOnlyList<BundleWorkflowResolution>? resolutions = null,
+        bool defaultOverwrite = false)
+    {
+        if (!WorkflowShareCodec.TryDecodeBundle(bundleCode, out var bundle, out var decodeError) || bundle is null)
+            throw new InvalidOperationException(decodeError ?? "Failed to decode AF1B bundle share code.");
+
+        var resMap = new Dictionary<string, BundleWorkflowResolution>(StringComparer.OrdinalIgnoreCase);
+        if (resolutions is not null)
+        {
+            foreach (var r in resolutions)
+            {
+                if (r is not null && !string.IsNullOrWhiteSpace(r.OriginalId))
+                    resMap[r.OriginalId.Trim()] = r;
+            }
+        }
+
+        var idRemap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var skippedIds = new List<string>();
+        var planned = new List<(WorkflowGraph Original, string TargetId, bool Overwrite, bool IsRoot)>();
+        var seenTargetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var wf in bundle.Workflows)
+        {
+            var isRoot = string.Equals(wf.Id, bundle.RootWorkflowId, StringComparison.OrdinalIgnoreCase);
+            resMap.TryGetValue(wf.Id, out var res);
+
+            var skip = res?.Skip == true;
+            if (skip)
+            {
+                if (isRoot)
+                    throw new InvalidOperationException($"Cannot skip the root workflow '{wf.Id}' of a bundle.");
+                skippedIds.Add(wf.Id);
+                continue;
+            }
+
+            var targetId = !string.IsNullOrWhiteSpace(res?.TargetId) ? res.TargetId.Trim() : wf.Id.Trim();
+            if (!WorkflowGraph.IsValidId(targetId))
+                throw new InvalidOperationException($"Invalid target workflow id '{targetId}' for bundle entry '{wf.Id}'.");
+            if (!seenTargetIds.Add(targetId))
+                throw new InvalidOperationException($"Duplicate target workflow id '{targetId}' in bundle import.");
+
+            var overwrite = res?.Overwrite ?? defaultOverwrite;
+            if (!string.Equals(wf.Id, targetId, StringComparison.OrdinalIgnoreCase))
+                idRemap[wf.Id] = targetId;
+
+            planned.Add((wf, targetId, overwrite, isRoot));
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var prepared = new List<(WorkflowGraph Graph, string Path, bool Overwrite, bool IsRoot)>(planned.Count);
+        foreach (var (orig, targetId, overwrite, isRoot) in planned)
+        {
+            var rewritten = RewriteSubWorkflowIds(orig, idRemap);
+            var stamped = rewritten with
+            {
+                Id = targetId,
+                TriggersEnabled = false,
+                UpdatedAtUtc = now,
+                RequiredPacks = WorkflowDependencyIndex.MergeRequiredPacks(rewritten)
+            };
+
+            var errors = WorkflowValidator.ValidateForSave(stamped)
+                .Where(static i => i.Severity == ValidationSeverity.Error)
+                .Select(static i => i.Message)
+                .ToList();
+            if (errors.Count > 0)
+                throw new InvalidOperationException($"Cannot import invalid bundle workflow '{stamped.Id}': {string.Join("; ", errors)}");
+
+            prepared.Add((stamped, Path.GetFullPath(GetSafePath(stamped.Id)), overwrite, isRoot));
+        }
+
+        var backups = new List<(string Path, byte[] Content, (DateTime LastWriteUtc, long Length, WorkflowGraph Graph)? Cached)>();
+        var createdPaths = new List<string>();
+        var imported = new List<WorkflowGraph>(prepared.Count);
+        WorkflowGraph? importedRoot = null;
+
+        lock (_lock)
+        {
+            Directory.CreateDirectory(_directory);
+
+            // Phase 1: check every conflict up front so partial writes never occur.
+            foreach (var (graph, path, overwrite, _) in prepared)
+            {
+                if (!overwrite && File.Exists(path))
+                    throw new InvalidOperationException($"Workflow '{graph.Id}' already exists. Choose a different ID, skip it, or enable Overwrite.");
+            }
+
+            // Phase 2: write every workflow atomically, rolling back cleanly on any I/O error.
+            try
+            {
+                foreach (var (graph, path, overwrite, isRoot) in prepared)
+                {
+                    var existed = File.Exists(path);
+                    if (existed)
+                    {
+                        _cache.TryGetValue(path, out var prevCache);
+                        var hasCache = _cache.ContainsKey(path);
+                        backups.Add((path, File.ReadAllBytes(path), hasCache ? prevCache : null));
+                        TryBackupExistingFileLocked(graph.Id, path);
+                    }
+                    else
+                    {
+                        createdPaths.Add(path);
+                    }
+
+                    var json = WorkflowJson.Serialize(graph);
+                    WriteAtomicLocked(path, json);
+                    UpdateCacheAfterWriteLocked(path, graph);
+
+                    imported.Add(graph);
+                    if (isRoot)
+                        importedRoot = graph;
+                }
+            }
+            catch
+            {
+                foreach (var created in createdPaths)
+                {
+                    try
+                    {
+                        if (File.Exists(created))
+                            File.Delete(created);
+                    }
+                    catch { }
+                    _cache.Remove(created);
+                }
+
+                for (var i = backups.Count - 1; i >= 0; i--)
+                {
+                    var (path, content, prevCache) = backups[i];
+                    try
+                    {
+                        var tmp = Path.Combine(Path.GetDirectoryName(path)!, $".rollback-{Guid.NewGuid():N}.tmp");
+                        File.WriteAllBytes(tmp, content);
+                        File.Move(tmp, path, overwrite: true);
+                        if (prevCache is { } cached)
+                            _cache[path] = cached;
+                        else
+                            _cache.Remove(path);
+                    }
+                    catch { }
+                }
+
+                throw;
+            }
+        }
+
+        foreach (var wf in imported)
+            RaiseChanged(new WorkflowRepositoryChangedEventArgs(WorkflowRepositoryChangeKind.Saved, wf.Id));
+
+        return new WorkflowBundleImportResult(
+            importedRoot ?? imported[0],
+            imported,
+            skippedIds,
+            idRemap);
+    }
+
+    private static WorkflowGraph RewriteSubWorkflowIds(WorkflowGraph graph, IReadOnlyDictionary<string, string> idRemap)
+    {
+        if (idRemap.Count == 0 || graph.Nodes.Count == 0)
+            return graph;
+
+        List<WorkflowNode>? updatedNodes = null;
+        for (var i = 0; i < graph.Nodes.Count; i++)
+        {
+            var node = graph.Nodes[i];
+            if (!string.Equals(node.Type, "core.subWorkflow", StringComparison.Ordinal))
+                continue;
+
+            if (!node.Config.TryGetValue("workflowId", out var subVal) ||
+                subVal.Kind != WorkflowValueKind.String ||
+                string.IsNullOrWhiteSpace(subVal.StringValue))
+            {
+                continue;
+            }
+
+            var currentTarget = subVal.StringValue.Trim();
+            if (currentTarget.Contains("{{", StringComparison.Ordinal) ||
+                !idRemap.TryGetValue(currentTarget, out var nextTarget))
+            {
+                continue;
+            }
+
+            updatedNodes ??= new List<WorkflowNode>(graph.Nodes);
+            var nextConfig = new Dictionary<string, WorkflowValue>(node.Config, StringComparer.Ordinal)
+            {
+                ["workflowId"] = WorkflowValue.FromString(nextTarget)
+            };
+            updatedNodes[i] = node with { Config = nextConfig };
+        }
+
+        return updatedNodes is null ? graph : graph with { Nodes = updatedNodes };
     }
 
     public WorkflowGraph Rename(string oldId, string newId, string? newName = null)

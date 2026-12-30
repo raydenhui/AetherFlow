@@ -38,6 +38,7 @@ import {
   hitTestMarquee,
   indexValidationIssuesByNode,
   inferGhostPorts,
+  isBundleShareCode,
   isEdgePinnedAbove,
   isParameterVisible,
   isShareCode,
@@ -47,6 +48,7 @@ import {
   normalizeExtensionListPayload,
   normalizeItemId,
   normalizeLanguageSetting,
+  normalizeSamplePacksPayload,
   normalizeSettings,
   normalizeTrigger,
   normalizeVarDirection,
@@ -170,6 +172,8 @@ const state = {
   extensions: [],
   extensionsPacksDirectory: '',
   extensionsReloading: false,
+  samplePacks: [],
+  sampleInstallingId: null,
   i18n: { lang: 'auto', resolvedLang: 'en', strings: {} },
   i18nSeq: 0,
   lastClientLanguage: '',
@@ -541,6 +545,8 @@ const els = {
   impPfCancel: $('imp-pf-cancel'),
   impPfInspect: $('imp-pf-inspect'),
   impPfSummary: $('imp-pf-summary'),
+  impPfBundleResolutions: $('imp-pf-bundle-resolutions'),
+  impPfTargetRow: $('imp-pf-target-row'),
   impPfTargetId: $('imp-pf-target-id'),
   impPfOverwriteRow: $('imp-pf-overwrite-row'),
   impPfOverwrite: $('imp-pf-overwrite'),
@@ -864,6 +870,9 @@ function applyExtensionsPayload(payload) {
   const normalized = normalizeExtensionListPayload(payload);
   if (normalized.packsDirectory) state.extensionsPacksDirectory = normalized.packsDirectory;
   state.extensions = normalized.extensions;
+  if (payload && Array.isArray(payload.samples)) {
+    state.samplePacks = normalizeSamplePacksPayload(payload);
+  }
   if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
     renderSettingsModal();
   }
@@ -872,7 +881,11 @@ function applyExtensionsPayload(payload) {
 async function refreshExtensions() {
   if (!state.connected) return;
   try {
-    const res = await rpc('extensions.list');
+    const [res, samplesRes] = await Promise.all([
+      rpc('extensions.list'),
+      rpc('extensions.listSamplePacks').catch(() => null)
+    ]);
+    if (samplesRes) state.samplePacks = normalizeSamplePacksPayload(samplesRes);
     applyExtensionsPayload(res);
   } catch {
     // Keep cached extension list if offline
@@ -905,15 +918,79 @@ async function reloadExtensionPacks() {
   }
 }
 
+async function installSamplePack(packId, overwrite = false) {
+  if (!state.connected) {
+    showToast('Connect to the FFXIV plugin to install sample packs.');
+    return;
+  }
+  if (state.sampleInstallingId) return;
+  state.sampleInstallingId = packId;
+  if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
+    renderSettingsModal();
+  }
+  try {
+    const res = await rpc('extensions.installSamplePack', { packId, overwrite });
+    applyExtensionsPayload(res);
+    showToast(`Installed sample pack "${res.name}" (${res.fileName}).`);
+  } catch (err) {
+    showToast(`Sample pack install failed: ${err.message}`);
+  } finally {
+    state.sampleInstallingId = null;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'extensions') {
+      renderSettingsModal();
+    }
+  }
+}
+
+function openImportPackDialog() {
+  if (!state.connected) {
+    showToast('Connect to the FFXIV plugin to import a .pack.json manifest.');
+    return;
+  }
+  openDialog({
+    title: t('ext.importPackTitle', null, 'Import Declarative Pack (.pack.json)'),
+    confirmLabel: t('ext.importPackButton', null, 'Import .pack.json'),
+    bodyHtml: `
+      <div class="field-help" style="margin-bottom:8px;">${escapeHtml(t('ext.importPackHint', null, 'Paste a Tier 1 *.pack.json manifest or select a local file. The manifest is validated before writing to your packs folder.'))}</div>
+      <div style="margin-bottom:8px;"><input id="d-pack-file" class="input" type="file" accept=".json,application/json" /></div>
+      <div><textarea id="d-pack-json" class="input mono" rows="9" placeholder="{&quot;packSchemaVersion&quot;:1,&quot;packId&quot;:&quot;my-pack&quot;,...}"></textarea></div>
+      <label class="switch-row" style="margin-top:8px;"><span>${escapeHtml(t('ext.overwriteExistingPack', null, 'Overwrite existing pack file'))}</span><span class="switch"><input id="d-pack-overwrite" type="checkbox" /><span class="switch-track"></span></span></label>
+    `,
+    onSubmit: async (root) => {
+      const rawJson = root.querySelector('#d-pack-json').value.trim();
+      const overwrite = root.querySelector('#d-pack-overwrite').checked;
+      if (!rawJson) throw new Error('Pack JSON cannot be empty.');
+      const res = await rpc('extensions.importPack', { json: rawJson, overwrite });
+      applyExtensionsPayload(res);
+      showToast(`Imported pack "${res.name}" (${res.fileName}).`);
+    }
+  });
+  const fileEl = document.getElementById('d-pack-file');
+  const textEl = document.getElementById('d-pack-json');
+  if (fileEl && textEl) {
+    fileEl.addEventListener('change', async () => {
+      const f = fileEl.files && fileEl.files[0];
+      if (!f) return;
+      if (f.size > 1024 * 1024) {
+        fileEl.value = '';
+        showToast('Pack file exceeds the 1 MiB safety limit.');
+        return;
+      }
+      textEl.value = await f.text();
+    });
+  }
+}
+
 async function handleBridgeOpen() {
   try {
-    const [schemas, exprCatalog, settings, logs, trigStatus, extPayload, i18nBundle] = await Promise.all([
+    const [schemas, exprCatalog, settings, logs, trigStatus, extPayload, samplePayload, i18nBundle] = await Promise.all([
       rpc('registry.getNodeSchemas'),
       rpc('expression.getCatalog').catch(() => EXPRESSION_CATALOG_DEFAULTS),
       rpc('settings.get').catch(() => DEFAULT_STUDIO_SETTINGS),
       rpc('run.logs').catch(() => []),
       rpc('triggers.status').catch(() => null),
       rpc('extensions.list').catch(() => null),
+      rpc('extensions.listSamplePacks').catch(() => null),
       rpc('i18n.getBundle').catch(() => null)
     ]);
     applyNodeSchemas(schemas);
@@ -921,6 +998,7 @@ async function handleBridgeOpen() {
     applyServerSettings(settings, { skipI18nRefresh: Boolean(i18nBundle) });
     if (i18nBundle) applyI18nBundle(i18nBundle);
     applyTriggersStatus(trigStatus);
+    if (samplePayload) state.samplePacks = normalizeSamplePacksPayload(samplePayload);
     if (extPayload) applyExtensionsPayload(extPayload);
 
     const nextLogs = [];
@@ -1942,6 +2020,18 @@ async function copyWorkflowShareCode(id) {
     await copyText(res.code, `Copied AF1 Share Code (${res.byteLength || res.code.length} B)`);
   } catch (err) {
     showToast(`Share code export failed: ${err.message}`);
+  }
+}
+
+async function copyWorkflowBundleCode(id) {
+  try {
+    const sanitize = Boolean($('act-sanitize-share')?.checked);
+    const res = await rpc('workflow.exportShareCode', { id, sanitize, includeSubWorkflows: true });
+    if (!res || !res.code) throw new Error('Empty bundle share code returned.');
+    const countLabel = res.workflowCount ? `${res.workflowCount} wf, ` : '';
+    await copyText(res.code, `Copied AF1B Bundle (${countLabel}${res.byteLength || res.code.length} B)`);
+  } catch (err) {
+    showToast(`Bundle share code export failed: ${err.message}`);
   }
 }
 
@@ -5913,6 +6003,7 @@ function openWorkflowRowContextMenu(clientX, clientY, wf) {
     addCtxItem(menu, 'Run Workflow', () => showView('editor', wf.id, true), { disabled: !wf.canRun });
     addCtxSep(menu);
     addCtxItem(menu, t('share.copyShareCode', null, 'Copy Share Code (AF1)'), () => copyWorkflowShareCode(wf.id));
+    addCtxItem(menu, t('share.copyBundleCode', null, 'Copy Bundle (AF1B)'), () => copyWorkflowBundleCode(wf.id));
     addCtxItem(menu, 'Duplicate', () => duplicateWorkflowById(wf.id));
     addCtxItem(menu, 'Export JSON', () => exportWorkflowById(wf.id));
     addCtxItem(menu, 'Copy JSON', () => copyWorkflowJsonById(wf.id));
@@ -7162,6 +7253,37 @@ function renderSettingsModal() {
           `;
         }).join('');
 
+    const sampleList = Array.isArray(state.samplePacks) ? state.samplePacks : [];
+    const sampleCardsHtml = sampleList.length > 0
+      ? `
+        <div class="section-label" style="margin-top:4px;">${escapeHtml(t('ext.samplePacksTitle', null, 'Curated Sample Packs'))}</div>
+        <div class="ext-sample-grid">
+          ${sampleList.map((s) => {
+            const busy = state.sampleInstallingId === s.packId;
+            const btnLabel = busy
+              ? '…'
+              : (s.installed ? t('ext.reinstallSample', null, 'Reinstall') : t('ext.installSample', null, 'Install'));
+            const badge = s.installed
+              ? `<span class="ext-status-pill is-active">${escapeHtml(t('ext.installedBadge', null, 'Installed'))}</span>`
+              : '';
+            return `
+              <div class="ext-sample-card">
+                <div class="ext-sample-card-head">
+                  <span class="ext-card-name">${escapeHtml(s.name)}</span>
+                  ${badge}
+                </div>
+                <div class="ext-sample-desc">${escapeHtml(s.description || s.fileName)}</div>
+                <div class="ext-meta-row" style="justify-content:space-between;align-items:center;">
+                  <span class="mono" style="font-size:10px;color:var(--muted);">${s.nodeCount} node(s) · ${s.stateFieldCount} state</span>
+                  <button type="button" class="btn btn-xs ${s.installed ? '' : 'btn-primary'} btn-install-sample" data-sample-id="${escapeHtml(s.packId)}" data-sample-overwrite="${s.installed ? '1' : '0'}" ${busy || !state.connected ? 'disabled' : ''}>${escapeHtml(btnLabel)}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `
+      : '';
+
     c.innerHTML = `
       <div class="section-label">${escapeHtml(t('ext.sectionTitle', null, 'Extensions: Declarative Packs (Tier 1) & IPC Addons (Tier 3)'))}</div>
       <div class="field-group">
@@ -7169,12 +7291,14 @@ function renderSettingsModal() {
           <label class="field-label">${escapeHtml(t('ext.packsFolder', null, 'Packs Folder'))}</label>
           <div class="ext-toolbar">
             <button id="btn-copy-packsdir" type="button" class="btn btn-xs">${escapeHtml(t('ext.copyPath', null, 'Copy Path'))}</button>
+            <button id="btn-import-pack" type="button" class="btn btn-xs" ${!state.connected ? 'disabled' : ''}>${escapeHtml(t('ext.importPackButton', null, 'Import .pack.json'))}</button>
             <button id="btn-reload-packs" type="button" class="btn btn-primary btn-xs" ${state.extensionsReloading || !state.connected ? 'disabled' : ''}>${escapeHtml(reloadLabel)}</button>
           </div>
         </div>
         <input class="input mono" readonly value="${escapeHtml(packsDir)}" />
         <div class="field-help">Drop <code>*.pack.json</code> manifests into this folder and click <strong>${escapeHtml(t('ext.reloadPacks', null, 'Reload Packs'))}</strong> to register <code>pack.&lt;id&gt;.*</code> nodes. Standalone Dalamud Tier 3 addons register <code>ext.&lt;addon&gt;.*</code> nodes and <code>ext.&lt;namespace&gt;.*</code> state automatically over <code>AetherFlow.*</code> IPC.</div>
       </div>
+      ${sampleCardsHtml}
       <div class="ext-summary-strip">
         <div class="ext-stat-pill"><span class="ext-stat-val">${summary.total}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.loaded', null, 'Loaded'))}</span></div>
         <div class="ext-stat-pill"><span class="ext-stat-val" style="color:var(--success);">${summary.active}</span><span class="ext-stat-lbl">${escapeHtml(t('ext.active', null, 'Active'))}</span></div>
@@ -7184,7 +7308,15 @@ function renderSettingsModal() {
       <div class="ext-list">${cardsHtml}</div>
     `;
     c.querySelector('#btn-copy-packsdir').addEventListener('click', () => copyText(state.extensionsPacksDirectory || ''));
+    c.querySelector('#btn-import-pack').addEventListener('click', () => openImportPackDialog());
     c.querySelector('#btn-reload-packs').addEventListener('click', () => reloadExtensionPacks());
+    c.querySelectorAll('.btn-install-sample').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const packId = btn.dataset.sampleId;
+        const overwrite = btn.dataset.sampleOverwrite === '1';
+        if (packId) installSamplePack(packId, overwrite);
+      });
+    });
   } else {
     const presetValues = [50, 100, 250, 500, 1000];
     const presetChipsHtml = presetValues
@@ -8514,7 +8646,10 @@ function updateImportFormatBadge() {
     return;
   }
   els.impPfFormatBadge.classList.remove('hidden');
-  if (isShareCode(raw)) {
+  if (isBundleShareCode(raw)) {
+    els.impPfFormatBadge.className = 'preflight-chip is-ok';
+    els.impPfFormatBadge.textContent = t('preflight.formatBundleCode', null, 'AF1B Bundle');
+  } else if (isShareCode(raw)) {
     els.impPfFormatBadge.className = 'preflight-chip is-ok';
     els.impPfFormatBadge.textContent = t('preflight.formatShareCode', null, 'AF1 Share Code');
   } else if (raw.startsWith('{')) {
@@ -8528,6 +8663,11 @@ function updateImportFormatBadge() {
 
 function renderImportPreflightReview(pf) {
   const sections = [];
+  const formatText = pf.format === 'bundle'
+    ? t('preflight.formatBundleCode', null, 'AF1B Bundle')
+    : (pf.format === 'shareCode'
+      ? t('preflight.formatShareCode', null, 'AF1 Share Code')
+      : t('preflight.formatRawJson', null, 'Raw JSON'));
 
   sections.push(`
     <div class="preflight-summary-grid">
@@ -8537,7 +8677,7 @@ function renderImportPreflightReview(pf) {
       </div>
       <div class="preflight-stat">
         <div class="preflight-stat-label">${escapeHtml(t('preflight.format', null, 'Format'))}</div>
-        <div class="preflight-stat-val">${escapeHtml(pf.format === 'shareCode' ? t('preflight.formatShareCode', null, 'AF1 Share Code') : t('preflight.formatRawJson', null, 'Raw JSON'))}</div>
+        <div class="preflight-stat-val">${escapeHtml(formatText)}</div>
       </div>
       <div class="preflight-stat">
         <div class="preflight-stat-label">${escapeHtml(t('preflight.graph', null, 'Graph'))}</div>
@@ -8554,7 +8694,7 @@ function renderImportPreflightReview(pf) {
     sections.push(`<div class="field-help">${escapeHtml(pf.description)}</div>`);
   }
 
-  if (pf.idConflict) {
+  if (pf.idConflict && !pf.isBundle) {
     sections.push(`
       <div class="preflight-section" style="border-color:var(--warning-border);">
         <div class="preflight-section-title" style="color:var(--warning-text);">${escapeHtml(t('preflight.idCollision', null, 'ID Collision Detected'))}</div>
@@ -8670,9 +8810,74 @@ function renderImportPreflightReview(pf) {
   }
 
   els.impPfSummary.innerHTML = `<div style="display:flex;flex-direction:column;gap:9px;">${sections.join('')}</div>`;
-  els.impPfTargetId.value = pf.suggestedId || '';
-  els.impPfOverwrite.checked = false;
-  els.impPfOverwriteRow.classList.toggle('hidden', !pf.idConflict);
+
+  if (pf.isBundle && Array.isArray(pf.bundleWorkflows) && els.impPfBundleResolutions) {
+    els.impPfTargetRow?.classList.add('hidden');
+    els.impPfOverwriteRow.classList.add('hidden');
+    els.impPfBundleResolutions.classList.remove('hidden');
+    const rowsHtml = pf.bundleWorkflows.map((entry, idx) => {
+      const roleLabel = entry.isRoot ? t('preflight.rootBadge', null, 'Root') : t('preflight.childBadge', null, 'Child');
+      const roleCls = entry.isRoot ? 'is-ok' : '';
+      const conflictHtml = entry.idConflict
+        ? `<span class="preflight-chip is-warn">${escapeHtml(t('preflight.idCollision', null, 'ID Collision Detected'))}</span>`
+        : '';
+      const skipHtml = entry.isRoot
+        ? ''
+        : `<label class="checkbox-inline" style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" class="bundle-res-skip" data-idx="${idx}" /><span>${escapeHtml(t('preflight.skipExisting', null, 'Skip'))}</span></label>`;
+      return `
+        <div class="bundle-res-row ${entry.idConflict ? 'is-conflict' : ''}" data-orig-id="${escapeHtml(entry.originalId)}" data-is-root="${entry.isRoot ? '1' : '0'}">
+          <div class="bundle-res-row-head">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="preflight-chip ${roleCls}">${escapeHtml(roleLabel)}</span>
+              <strong>${escapeHtml(entry.name)}</strong>
+              <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(entry.originalId)}</span>
+              ${conflictHtml}
+            </div>
+            <span class="mono" style="font-size:10.5px;color:var(--muted);">${entry.nodeCount}n · ${entry.edgeCount}w</span>
+          </div>
+          <div class="bundle-res-controls">
+            <input type="text" class="input mono bundle-res-target" data-idx="${idx}" value="${escapeHtml(entry.suggestedId || entry.originalId)}" />
+            <label class="checkbox-inline bundle-res-overwrite-wrap ${entry.idConflict ? '' : 'hidden'}" style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;">
+              <input type="checkbox" class="bundle-res-overwrite" data-idx="${idx}" />
+              <span>${escapeHtml(t('preflight.overwriteExisting', null, 'Overwrite'))}</span>
+            </label>
+            ${skipHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+    els.impPfBundleResolutions.innerHTML = `
+      <div class="preflight-section">
+        <div class="preflight-section-title">${escapeHtml(t('preflight.bundleWorkflows', null, 'Bundle Workflows'))} (${pf.bundleWorkflows.length})</div>
+        <div class="bundle-res-list">${rowsHtml}</div>
+      </div>
+    `;
+    els.impPfBundleResolutions.querySelectorAll('.bundle-res-row').forEach((row) => {
+      const targetInput = row.querySelector('.bundle-res-target');
+      const overwriteWrap = row.querySelector('.bundle-res-overwrite-wrap');
+      const overwriteChk = row.querySelector('.bundle-res-overwrite');
+      const skipChk = row.querySelector('.bundle-res-skip');
+      const syncRow = () => {
+        const skipped = Boolean(skipChk && skipChk.checked);
+        targetInput.disabled = skipped;
+        const target = targetInput.value.trim();
+        const conflict = !skipped && Boolean(target && state.workflows.some((w) => w.id.toLowerCase() === target.toLowerCase()));
+        row.classList.toggle('is-conflict', conflict);
+        if (!conflict && overwriteChk) overwriteChk.checked = false;
+        overwriteWrap.classList.toggle('hidden', !conflict);
+      };
+      targetInput.addEventListener('input', syncRow);
+      if (skipChk) skipChk.addEventListener('change', syncRow);
+      syncRow();
+    });
+  } else {
+    els.impPfBundleResolutions?.classList.add('hidden');
+    if (els.impPfBundleResolutions) els.impPfBundleResolutions.innerHTML = '';
+    els.impPfTargetRow?.classList.remove('hidden');
+    els.impPfTargetId.value = pf.suggestedId || '';
+    els.impPfOverwrite.checked = false;
+    els.impPfOverwriteRow.classList.toggle('hidden', !pf.idConflict);
+  }
 }
 
 function openImportDialog() {
@@ -8757,6 +8962,66 @@ els.impPfTargetId.addEventListener('input', () => {
 els.impPfConfirm.addEventListener('click', async () => {
   if (!importPreflightState || !importPreflightState.rawInput) return;
   els.impPfReviewError.classList.add('hidden');
+  const pf = importPreflightState.preflight;
+
+  if (pf && pf.isBundle && els.impPfBundleResolutions) {
+    const resolutions = [];
+    const seenTargets = new Set();
+    const rows = Array.from(els.impPfBundleResolutions.querySelectorAll('.bundle-res-row'));
+    for (const row of rows) {
+      const originalId = row.dataset.origId || '';
+      const isRoot = row.dataset.isRoot === '1';
+      const targetInput = row.querySelector('.bundle-res-target');
+      const overwriteChk = row.querySelector('.bundle-res-overwrite');
+      const skipChk = row.querySelector('.bundle-res-skip');
+      const skip = !isRoot && Boolean(skipChk && skipChk.checked);
+      const targetId = targetInput ? targetInput.value.trim() : originalId;
+      const overwrite = Boolean(overwriteChk && overwriteChk.checked);
+      if (!skip) {
+        if (!SAFE_ID_RE.test(targetId)) {
+          els.impPfReviewError.textContent = `Target Workflow ID "${targetId}" must be 1-64 chars: letters, digits, "-" or "_".`;
+          els.impPfReviewError.classList.remove('hidden');
+          return;
+        }
+        const key = targetId.toLowerCase();
+        if (seenTargets.has(key)) {
+          els.impPfReviewError.textContent = `Duplicate target Workflow ID "${targetId}" in bundle.`;
+          els.impPfReviewError.classList.remove('hidden');
+          return;
+        }
+        seenTargets.add(key);
+        const exists = state.workflows.some((w) => w.id.toLowerCase() === key);
+        if (exists && !overwrite) {
+          els.impPfReviewError.textContent = `Workflow "${targetId}" already exists. Rename it, skip it, or enable Overwrite.`;
+          els.impPfReviewError.classList.remove('hidden');
+          return;
+        }
+      }
+      resolutions.push({ originalId, targetId, overwrite, skip });
+    }
+
+    els.impPfConfirm.disabled = true;
+    els.impPfConfirm.textContent = 'Importing…';
+    try {
+      const res = await rpc('workflow.import', {
+        input: importPreflightState.rawInput,
+        resolutions
+      });
+      closeImportPreflightModal();
+      await refreshWorkflowList();
+      await showView('editor', res.id);
+      const count = Array.isArray(res.importedIds) ? res.importedIds.length : 1;
+      showToast(`Imported bundle "${res.name}" (${count} workflow(s))`);
+    } catch (err) {
+      els.impPfReviewError.textContent = err.message;
+      els.impPfReviewError.classList.remove('hidden');
+    } finally {
+      els.impPfConfirm.disabled = false;
+      els.impPfConfirm.textContent = 'Confirm Import';
+    }
+    return;
+  }
+
   const targetId = els.impPfTargetId.value.trim();
   const overwrite = els.impPfOverwrite.checked;
   if (!SAFE_ID_RE.test(targetId)) {
@@ -9246,6 +9511,7 @@ $('act-copy-json').addEventListener('click', () => {
   copyText(JSON.stringify(sanitizeWorkflowForExport(store.workflow, sanitize), null, 2), 'Copied workflow JSON');
 });
 $('act-copy-share-code').addEventListener('click', () => { if (store.workflow) copyWorkflowShareCode(store.workflow.id); });
+$('act-copy-bundle-code')?.addEventListener('click', () => { if (store.workflow) copyWorkflowBundleCode(store.workflow.id); });
 $('act-backups').addEventListener('click', () => openVersionBackupsModal());
 $('act-delete').addEventListener('click', (e) => { if (store.workflow) requestDeleteWorkflow(store.workflow, e); });
 

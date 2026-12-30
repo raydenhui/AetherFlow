@@ -369,5 +369,19 @@
   "node.game.closeAddons.name": "Close Windows",
   "node.game.leveAction.name": "Accept Leve",
   "node.game.handOverItem.name": "Hand Over Item (Request)",
-  "node.game.completeTurnIn.name": "Complete Turn-In"
+  "node.game.completeTurnIn.name": "Complete Turn-In",
+  "ext.samplePacksTitle": "Curated Sample Packs",
+  "ext.installSample": "Install",
+  "ext.reinstallSample": "Reinstall",
+  "ext.installedBadge": "Installed",
+  "ext.importPackButton": "Import .pack.json",
+  "ext.importPackTitle": "Import Declarative Pack (.pack.json)",
+  "ext.importPackHint": "Paste a Tier 1 *.pack.json manifest or select a local file. The manifest is validated before writing to your packs folder.",
+  "ext.overwriteExistingPack": "Overwrite existing pack file",
+  "share.copyBundleCode": "Copy Bundle (AF1B)",
+  "preflight.formatBundleCode": "AF1B Bundle",
+  "preflight.bundleWorkflows": "Bundle Workflows",
+  "preflight.skipExisting": "Skip",
+  "preflight.rootBadge": "Root",
+  "preflight.childBadge": "Child"
 }

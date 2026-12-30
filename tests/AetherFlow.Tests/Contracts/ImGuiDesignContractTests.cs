@@ -73,7 +73,9 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_repository.Rename(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.InstantiateTemplate(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ExportShareCode(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.ExportBundleShareCode(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.ImportInput(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_repository.ImportBundle(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_repository.RenameWithReferences(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_runner.StartAsync(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_triggerEngine.Disarm(", body, StringComparison.Ordinal);
@@ -82,6 +84,8 @@ public sealed class ImGuiDesignContractTests
                 Assert.DoesNotContain("_webBridge.Stop(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_webBridge.Start(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("_extensionHost.ReloadPacks(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_extensionHost.InstallSamplePack(", body, StringComparison.Ordinal);
+                Assert.DoesNotContain("_extensionHost.ImportPackJson(", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Read", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("File.Write", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("Directory.", body, StringComparison.Ordinal);

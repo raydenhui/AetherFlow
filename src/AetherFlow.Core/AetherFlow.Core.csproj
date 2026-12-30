@@ -16,6 +16,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="AetherFlow.Tests" />
     <EmbeddedResource Include="Localization\*.json" />
+    <EmbeddedResource Include="Extensions\Samples\*.pack.json" />
   </ItemGroup>
 
 </Project>

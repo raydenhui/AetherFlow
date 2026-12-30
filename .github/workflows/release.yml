@@ -150,7 +150,7 @@ jobs:
       - name: Verify minimum .NET test floor
         shell: pwsh
         env:
-          MINIMUM_VALIDATION_TESTS: "1067"
+          MINIMUM_VALIDATION_TESTS: "1081"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -184,7 +184,7 @@ jobs:
       - name: Syntax-check and test embedded web editor JS
         shell: pwsh
         env:
-          MINIMUM_WEB_TESTS: "196"
+          MINIMUM_WEB_TESTS: "198"
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'

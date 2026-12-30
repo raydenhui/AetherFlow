@@ -847,6 +847,29 @@ public sealed class Tier3AddonEngineTests
         Assert.Equal("AttackerPlugin", manager.ListAddons().Single().RequiredPlugin);
     }
 
+    [Fact]
+    public void SampleTier3AddonManifest_PassesValidatorAndRegistersCleanly()
+    {
+        var manifestPath = RepoPaths.PathFromRoot("docs", "examples", "addon", "manifest.json");
+        Assert.True(File.Exists(manifestPath), $"Missing {manifestPath}");
+        var rawJson = File.ReadAllText(manifestPath);
+
+        var manifest = WorkflowJson.Deserialize<Tier3AddonManifest>(rawJson);
+        Assert.NotNull(manifest);
+        Assert.Empty(Tier3AddonManifestValidator.Validate(manifest!));
+
+        var registry = new BuiltInNodeRegistry();
+        var stateStore = new ExternalStateStore(new ExpressionCatalog());
+        var transport = new SimulatedAddonTransport();
+        transport.LoadedPlugins.Add(manifest!.PluginInternalName);
+        using var manager = new Tier3AddonManager(registry, stateStore, transport, new ManualTimeProvider());
+
+        using var regResp = JsonDocument.Parse(manager.RegisterAddon(rawJson));
+        Assert.True(regResp.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(registry.TryGet("ext.sample_companion.echo", out _));
+        Assert.True(stateStore.LatestStates.ContainsKey("sample_companion"));
+    }
+
     private static NodeExecutionContext CreateContext(WorkflowNode node, IGameGateway gw, TimeProvider time)
     {
         return new NodeExecutionContext(

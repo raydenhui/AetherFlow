@@ -1,0 +1,100 @@
+{
+  "packSchemaVersion": 1,
+  "packId": "lifestream",
+  "name": "Lifestream Travel",
+  "version": "1.0.0",
+  "requiredPlugin": "Lifestream",
+  "category": "Travel (Lifestream)",
+  "accentColor": "#3b82f6",
+  "nodes": [
+    {
+      "typeId": "pack.lifestream.executeCommand",
+      "displayName": "Lifestream Command",
+      "description": "Executes a Lifestream travel destination command (for example 'Old Sharlayan' or 'auto').",
+      "execInputs": [
+        { "id": "exec.in", "label": "In" }
+      ],
+      "execOutputs": [
+        { "id": "exec.out", "label": "Arrived" },
+        { "id": "exec.error", "label": "OnError" }
+      ],
+      "parameters": [
+        {
+          "key": "destination",
+          "label": "Destination Command",
+          "fieldType": "String",
+          "defaultValue": "",
+          "description": "Argument passed to Lifestream.ExecuteCommand (aetheryte, aethernet, or world name)."
+        },
+        {
+          "key": "waitUntilDone",
+          "label": "Wait Until Travel Finishes",
+          "fieldType": "Bool",
+          "defaultValue": true
+        },
+        {
+          "key": "pollIntervalMs",
+          "label": "Poll Interval (ms)",
+          "fieldType": "Int",
+          "defaultValue": 250,
+          "visibleWhen": { "paramKey": "waitUntilDone", "values": ["true"] }
+        }
+      ],
+      "ipc": {
+        "mode": "startAndPoll",
+        "gate": "Lifestream.ExecuteCommand",
+        "mainThread": true,
+        "args": [
+          { "clrType": "string", "param": "destination" }
+        ],
+        "returnType": "void",
+        "poll": {
+          "whenParamTrue": "waitUntilDone",
+          "gate": "Lifestream.IsBusy",
+          "mainThread": true,
+          "returnType": "bool",
+          "untilEquals": false,
+          "intervalMs": 250
+        },
+        "cancelGate": "Lifestream.Abort"
+      }
+    },
+    {
+      "typeId": "pack.lifestream.abort",
+      "displayName": "Abort Lifestream",
+      "description": "Aborts any in-progress Lifestream travel task.",
+      "execInputs": [
+        { "id": "exec.in", "label": "In" }
+      ],
+      "execOutputs": [
+        { "id": "exec.out", "label": "Out" },
+        { "id": "exec.error", "label": "OnError" }
+      ],
+      "parameters": [],
+      "ipc": {
+        "mode": "call",
+        "gate": "Lifestream.Abort",
+        "mainThread": true,
+        "args": [],
+        "returnType": "void"
+      }
+    }
+  ],
+  "stateProviders": [
+    {
+      "namespace": "lifestream",
+      "label": "Lifestream",
+      "pollIntervalMs": 500,
+      "fields": [
+        {
+          "key": "isBusy",
+          "label": "Travel Busy",
+          "gate": "Lifestream.IsBusy",
+          "returnType": "bool",
+          "defaultValue": false,
+          "description": "True while Lifestream is executing a teleport, aethernet, or world transfer."
+        }
+      ]
+    }
+  ]
+}

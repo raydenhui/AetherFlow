@@ -855,6 +855,22 @@ public sealed partial class RunnerHudWindow
         }
 
         ImGui.SameLine();
+        if (ImGui.Button($"{T("share.copyBundleCode")}###edCopyBundle"))
+        {
+            try
+            {
+                var resolver = new SnapshotWorkflowResolver(Volatile.Read(ref _cachedWorkflows));
+                var code = WorkflowShareCodec.EncodeBundle(wf, resolver, _sanitizeForSharing);
+                ImGui.SetClipboardText(code);
+                SetFeedback($"Copied AF1B Bundle for '{wf.Name}' ({code.Length} chars).", isError: false);
+            }
+            catch (Exception ex)
+            {
+                SetFeedback($"Bundle export failed: {ex.Message}", isError: true);
+            }
+        }
+
+        ImGui.SameLine();
         var editorCtrlHeld = io.KeyCtrl;
         ImGui.BeginDisabled(!editorCtrlHeld);
         if (UiTheme.DrawDangerButton("Delete###edDel"))
@@ -2821,12 +2837,14 @@ public sealed partial class RunnerHudWindow
         if (!ImGui.BeginPopup(ImportClipboardPopupId))
             return;
 
-        ImGui.TextColored(UiTheme.SectionColor, "Import Workflow (AF1 Share Code / JSON)");
+        ImGui.TextColored(UiTheme.SectionColor, "Import Workflow (AF1 / AF1B / JSON)");
         var trimmedBuf = _importJsonBuffer.Trim();
         if (trimmedBuf.Length > 0)
         {
             ImGui.SameLine();
-            if (WorkflowShareCodec.IsShareCode(trimmedBuf))
+            if (WorkflowShareCodec.IsBundleShareCode(trimmedBuf))
+                UiTheme.DrawStatusPill(UiTheme.ActiveGreenColor, T("preflight.formatBundleCode"));
+            else if (WorkflowShareCodec.IsShareCode(trimmedBuf))
                 UiTheme.DrawStatusPill(UiTheme.ActiveGreenColor, "AF1 Share Code");
             else if (trimmedBuf.StartsWith('{'))
                 UiTheme.DrawStatusPill(UiTheme.InfoAccentColor, "Raw JSON");
@@ -2842,14 +2860,16 @@ public sealed partial class RunnerHudWindow
             _importPreflightError = null;
             _importTargetId = string.Empty;
             _importOverwrite = false;
+            _bundleResolutions.Clear();
         }
         ImGui.SameLine();
-        ImGui.TextDisabled("Paste an AF1:... share code or workflow JSON, then inspect before saving.");
+        ImGui.TextDisabled("Paste an AF1:/AF1B: share code or workflow JSON, then inspect before saving.");
 
         if (ImGui.InputTextMultiline("###impJsonBuf", ref _importJsonBuffer, 400_000, UiTheme.Scale(500f, 145f)))
         {
             _importPreflight = null;
             _importPreflightError = null;
+            _bundleResolutions.Clear();
         }
 
         ImGui.Spacing();
@@ -2867,31 +2887,60 @@ public sealed partial class RunnerHudWindow
         if (_importPreflight is { } pf)
         {
             var hasConflict = DrawImportPreflightSummaryInImGui(pf);
+            bool canConfirm;
             var targetId = _importTargetId.Trim();
-            var validTarget = WorkflowGraph.IsValidId(targetId);
-            if (!validTarget)
-                ImGui.TextColored(UiTheme.ErrorColor, "Target Workflow ID must be 1-64 characters: letters, digits, '-' or '_'.");
+            if (pf.IsBundle)
+            {
+                canConfirm = !hasConflict && _bundleResolutions.Count > 0;
+            }
+            else
+            {
+                var validTarget = WorkflowGraph.IsValidId(targetId);
+                if (!validTarget)
+                    ImGui.TextColored(UiTheme.ErrorColor, "Target Workflow ID must be 1-64 characters: letters, digits, '-' or '_'.");
+                canConfirm = validTarget && (!hasConflict || _importOverwrite);
+            }
 
-            var canConfirm = validTarget && (!hasConflict || _importOverwrite);
             ImGui.Spacing();
             ImGui.BeginDisabled(!canConfirm);
             if (UiTheme.DrawAccentButton($"{T("preflight.confirmImport")}###impDo"))
             {
                 var raw = _importJsonBuffer;
-                var finalId = targetId;
-                var overwrite = _importOverwrite;
-                WorkflowGraph? imported = null;
-                RunBackgroundIo(() =>
+                if (pf.IsBundle)
                 {
-                    imported = _repository.ImportInput(raw, finalId, overwrite);
-                    return $"Imported workflow '{imported.Name}' ({imported.Id}).";
-                }, onSuccessUi: () =>
+                    var resList = _bundleResolutions
+                        .Select(static r => new WorkflowRepository.BundleWorkflowResolution(r.OriginalId, r.TargetId.Trim(), r.Overwrite, r.Skip))
+                        .ToArray();
+                    WorkflowRepository.WorkflowBundleImportResult? bundleRes = null;
+                    RunBackgroundIo(() =>
+                    {
+                        bundleRes = _repository.ImportBundle(raw, resList);
+                        return $"Imported bundle '{bundleRes.RootWorkflow.Name}' ({bundleRes.ImportedWorkflows.Count} workflow(s)).";
+                    }, onSuccessUi: () =>
+                    {
+                        if (bundleRes is not null)
+                            RequestOpenWorkflowInEditor(bundleRes.RootWorkflow, switchToWorkflowsSection: true, allowSameWorkflowReplace: true);
+                    });
+                }
+                else
                 {
-                    if (imported is not null)
-                        RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true, allowSameWorkflowReplace: true);
-                });
+                    var finalId = targetId;
+                    var overwrite = _importOverwrite;
+                    WorkflowGraph? imported = null;
+                    RunBackgroundIo(() =>
+                    {
+                        imported = _repository.ImportInput(raw, finalId, overwrite);
+                        return $"Imported workflow '{imported.Name}' ({imported.Id}).";
+                    }, onSuccessUi: () =>
+                    {
+                        if (imported is not null)
+                            RequestOpenWorkflowInEditor(imported, switchToWorkflowsSection: true, allowSameWorkflowReplace: true);
+                    });
+                }
+
                 _importPreflight = null;
                 _importPreflightError = null;
+                _bundleResolutions.Clear();
                 ImGui.CloseCurrentPopup();
             }
             ImGui.EndDisabled();
@@ -2906,6 +2955,7 @@ public sealed partial class RunnerHudWindow
         {
             _importPreflight = null;
             _importPreflightError = null;
+            _bundleResolutions.Clear();
             ImGui.CloseCurrentPopup();
         }
 

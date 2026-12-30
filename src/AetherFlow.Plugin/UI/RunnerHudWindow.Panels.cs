@@ -1764,6 +1764,49 @@ public sealed partial class RunnerHudWindow
                     ImGui.SetClipboardText(_extensionHost.PacksDirectory);
                     SetFeedback("Copied packs directory path to clipboard.", isError: false);
                 }
+                ImGui.SameLine();
+                if (ImGui.Button($"{T("ext.importPackButton")}###setImportPack"))
+                {
+                    _openImportPackPopup = true;
+                }
+
+                var samplePacks = _extensionHost.ListSamplePacks();
+                if (samplePacks.Count > 0)
+                {
+                    ImGui.Spacing();
+                    ImGui.Separator();
+                    ImGui.TextColored(UiTheme.SectionColor, T("ext.samplePacksTitle"));
+                    for (var i = 0; i < samplePacks.Count; i++)
+                    {
+                        var sample = samplePacks[i];
+                        ImGui.PushID($"sample_{sample.PackId}");
+                        ImGui.TextUnformatted($"{sample.Name} (v{sample.Version})");
+                        ImGui.SameLine();
+                        if (sample.Installed)
+                        {
+                            UiTheme.DrawStatusPill(UiTheme.ActiveGreenColor, T("ext.installedBadge"));
+                            ImGui.SameLine();
+                        }
+
+                        var btnLabel = sample.Installed ? T("ext.reinstallSample") : T("ext.installSample");
+                        if (ImGui.SmallButton($"{btnLabel}###instSample"))
+                        {
+                            var host = _extensionHost;
+                            var packId = sample.PackId;
+                            var overwrite = sample.Installed;
+                            RunBackgroundIo(() =>
+                            {
+                                var res = host.InstallSamplePack(packId, overwrite);
+                                return $"Installed sample pack '{res.Name}' ({res.FileName}).";
+                            });
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(sample.Description))
+                            ImGui.TextDisabled(sample.Description);
+                        ImGui.PopID();
+                    }
+                    ImGui.Separator();
+                }
 
                 ImGui.Spacing();
                 if (extensions.Count == 0)
@@ -1811,6 +1854,8 @@ public sealed partial class RunnerHudWindow
                     ImGui.EndTable();
                 }
             }, FontAwesomeIcon.PuzzlePiece);
+
+            DrawImportPackPopup();
         }
     }
 

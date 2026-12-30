@@ -381,4 +381,89 @@ public sealed class ExtensionsRpcTests : IDisposable
             Assert.Equal("vnavmesh", exts[0].GetProperty("id").GetString());
         }
     }
+
+    [Fact]
+    public async Task SamplePackAndImportRpcs_ListInstallConflictOverwriteAndImportCustomPackOverLoopback()
+    {
+        var workflowsDir = Path.Combine(_tempDir, "workflows-s");
+        var packsDir = Path.Combine(_tempDir, "packs-s");
+        Directory.CreateDirectory(packsDir);
+
+        var repo = new WorkflowRepository(workflowsDir);
+        var registry = new BuiltInNodeRegistry();
+        var exprCatalog = new ExpressionCatalog();
+        var stateStore = new ExternalStateStore(exprCatalog);
+        var ipc = new StubIpcInvoker();
+        ipc.Loaded.Add("vnavmesh");
+        using var packManager = new DeclarativePackManager(packsDir, registry, stateStore, ipc);
+        var gw = new FakeGameGateway();
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, static _ => null, expressionCatalog: exprCatalog, extensionHost: packManager);
+        bridge.Start(0);
+
+        using var ws = await ConnectAndDrainInitialFramesAsync(bridge);
+        var buffered = new List<(string Event, string RawJson)>();
+
+        // 1. listSamplePacks returns vnavmesh and lifestream uninstalled.
+        using (var listSamples = await SendRpcAndBufferEventsAsync(ws, buffered, "sp1", "extensions.listSamplePacks"))
+        {
+            Assert.True(listSamples.RootElement.GetProperty("ok").GetBoolean());
+            var samples = listSamples.RootElement.GetProperty("result").GetProperty("samples");
+            Assert.Equal(2, samples.GetArrayLength());
+            Assert.False(samples[0].GetProperty("installed").GetBoolean());
+        }
+
+        // 2. installSamplePack installs vnavmesh and flips installed=true.
+        using (var inst = await SendRpcAndBufferEventsAsync(ws, buffered, "sp2", "extensions.installSamplePack", new { packId = "vnavmesh", overwrite = false }))
+        {
+            Assert.True(inst.RootElement.GetProperty("ok").GetBoolean());
+            var res = inst.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("installed").GetBoolean());
+            Assert.Equal("vnavmesh.pack.json", res.GetProperty("fileName").GetString());
+            Assert.True(res.GetProperty("samples").EnumerateArray().Single(s => s.GetProperty("packId").GetString() == "vnavmesh").GetProperty("installed").GetBoolean());
+        }
+
+        // 3. Re-install without overwrite fails cleanly.
+        using (var dup = await SendRpcAndBufferEventsAsync(ws, buffered, "sp3", "extensions.installSamplePack", new { packId = "vnavmesh", overwrite = false }))
+        {
+            Assert.False(dup.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        // 4. Re-install with overwrite succeeds.
+        using (var ov = await SendRpcAndBufferEventsAsync(ws, buffered, "sp4", "extensions.installSamplePack", new { packId = "vnavmesh", overwrite = true }))
+        {
+            Assert.True(ov.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        // 5. importPack rejects invalid manifest cleanly and installs valid custom manifest.
+        using (var bad = await SendRpcAndBufferEventsAsync(ws, buffered, "sp5", "extensions.importPack", new { json = """{"packSchemaVersion":1,"packId":"bad"}""" }))
+        {
+            Assert.False(bad.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        const string customPack = """
+            {
+              "packSchemaVersion": 1,
+              "packId": "rpc_custom",
+              "name": "RPC Custom",
+              "version": "1.0.0",
+              "nodes": [
+                {
+                  "typeId": "pack.rpc_custom.echo",
+                  "displayName": "Echo",
+                  "parameters": [],
+                  "ipc": { "mode": "call", "gate": "RpcCustom.Echo", "returnType": "void" }
+                }
+              ]
+            }
+            """;
+
+        using (var good = await SendRpcAndBufferEventsAsync(ws, buffered, "sp6", "extensions.importPack", new { json = customPack, overwrite = false }))
+        {
+            Assert.True(good.RootElement.GetProperty("ok").GetBoolean());
+            var exts = good.RootElement.GetProperty("result").GetProperty("extensions");
+            Assert.Equal(2, exts.GetArrayLength());
+            Assert.Contains(exts.EnumerateArray(), e => e.GetProperty("id").GetString() == "rpc_custom");
+        }
+    }
 }

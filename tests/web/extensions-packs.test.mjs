@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   getExpressionCompletions,
   normalizeExtensionListPayload,
+  normalizeSamplePacksPayload,
   summarizeExtensions
 } from '../../src/AetherFlow.Plugin/Resources/Web/graph-store.js';
 import {
@@ -189,4 +190,42 @@ test('groupNodeCatalog surfaces Tier 3 ext.<addon>.* schemas cleanly alongside T
   assert.equal(grouped.groups[0].name, 'Crafting (Artisan)');
   assert.equal(grouped.groups[0].items[0].packPrefix, 'ext');
   assert.equal(grouped.groups[0].items[0].typeId, 'ext.artisan.craft');
+});
+
+test('normalizeSamplePacksPayload normalizes sample entries, defaults fields, and handles malformed inputs', () => {
+  assert.deepEqual(normalizeSamplePacksPayload(null), []);
+  assert.deepEqual(normalizeSamplePacksPayload({}), []);
+
+  const fromWrapper = normalizeSamplePacksPayload({
+    samples: [
+      {
+        packId: ' vnavmesh ',
+        name: 'vnavmesh Navigation',
+        version: '1.0.0',
+        description: 'Navmesh wrap',
+        requiredPlugin: 'vnavmesh',
+        nodeCount: 2,
+        stateFieldCount: 2,
+        fileName: 'vnavmesh.pack.json',
+        installed: true
+      },
+      { packId: '' },
+      null,
+      { packId: 'minimal', nodeCount: -5, stateFieldCount: 'oops' }
+    ]
+  });
+
+  assert.equal(fromWrapper.length, 2);
+  assert.equal(fromWrapper[0].packId, 'vnavmesh');
+  assert.equal(fromWrapper[0].installed, true);
+  assert.equal(fromWrapper[1].packId, 'minimal');
+  assert.equal(fromWrapper[1].name, 'minimal');
+  assert.equal(fromWrapper[1].fileName, 'minimal.pack.json');
+  assert.equal(fromWrapper[1].nodeCount, 0);
+  assert.equal(fromWrapper[1].stateFieldCount, 0);
+  assert.equal(fromWrapper[1].installed, false);
+
+  const fromArray = normalizeSamplePacksPayload([{ packId: 'lifestream' }]);
+  assert.equal(fromArray.length, 1);
+  assert.equal(fromArray[0].packId, 'lifestream');
 });

@@ -307,4 +307,115 @@ public sealed class DeclarativePackManagerAndPollerTests : IDisposable
             fakeMain.Join(TimeSpan.FromSeconds(3));
         }
     }
+
+    [Fact]
+    public void SamplePackCatalog_MatchesDocsExamplesAndValidatesCleanly()
+    {
+        var samples = SamplePackCatalog.GetSamples();
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(["vnavmesh", "lifestream"], samples.Select(static s => s.PackId).ToArray());
+
+        foreach (var sample in samples)
+        {
+            Assert.True(SamplePackCatalog.TryGetSampleJson(sample.PackId, out var info, out var embeddedJson));
+            Assert.Equal(sample.PackId, info.PackId);
+
+            var manifest = WorkflowJson.Deserialize<PackManifest>(embeddedJson);
+            Assert.NotNull(manifest);
+            Assert.Empty(PackManifestValidator.Validate(manifest!));
+
+            var docsPath = RepoPaths.PathFromRoot("docs", "examples", "packs", sample.FileName);
+            Assert.True(File.Exists(docsPath), $"Missing {docsPath}");
+            var docsJson = File.ReadAllText(docsPath);
+            Assert.Equal(docsJson, embeddedJson);
+        }
+    }
+
+    [Fact]
+    public void DeclarativePackManager_InstallSamplePack_IsAtomicAndTracksInstalledState()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"af-sample-inst-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var registry = new BuiltInNodeRegistry();
+            var store = new ExternalStateStore(new ExpressionCatalog());
+            var ipc = new DispatchedFakeIpcInvoker(new MainThreadMicroDispatcher());
+            ipc.LoadedPlugins.Add("vnavmesh");
+            using var manager = new DeclarativePackManager(dir, registry, store, ipc);
+
+            Assert.All(manager.ListSamplePacks(), static s => Assert.False(s.Installed));
+
+            var res = manager.InstallSamplePack("vnavmesh", overwrite: false);
+            Assert.True(res.Installed);
+            Assert.Equal("vnavmesh", res.PackId);
+            Assert.Equal("vnavmesh.pack.json", res.FileName);
+            Assert.True(File.Exists(Path.Combine(dir, "vnavmesh.pack.json")));
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            Assert.True(manager.ListSamplePacks().Single(static s => s.PackId == "vnavmesh").Installed);
+            Assert.True(registry.TryGet("pack.vnavmesh.moveTo", out _));
+
+            // Duplicate without overwrite must throw cleanly.
+            Assert.Throws<InvalidOperationException>(() => manager.InstallSamplePack("vnavmesh", overwrite: false));
+
+            // With overwrite it succeeds cleanly.
+            var reinstalled = manager.InstallSamplePack("vnavmesh", overwrite: true);
+            Assert.True(reinstalled.Installed);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DeclarativePackManager_ImportPackJson_RejectsInvalidOrOversizedWithoutWritingAndHotReloadsValid()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"af-import-pack-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var registry = new BuiltInNodeRegistry();
+            var store = new ExternalStateStore(new ExpressionCatalog());
+            var ipc = new DispatchedFakeIpcInvoker(new MainThreadMicroDispatcher());
+            using var manager = new DeclarativePackManager(dir, registry, store, ipc);
+
+            Assert.Throws<InvalidOperationException>(() => manager.ImportPackJson("{bad json"));
+            Assert.Throws<InvalidOperationException>(() => manager.ImportPackJson("""{"packSchemaVersion":1,"packId":"bad"}"""));
+            Assert.Throws<InvalidOperationException>(() => manager.ImportPackJson(new string('a', (1024 * 1024) + 16)));
+            Assert.Empty(Directory.GetFiles(dir));
+
+            var validJson = """
+                {
+                  "packSchemaVersion": 1,
+                  "packId": "custom_demo",
+                  "name": "Custom Demo",
+                  "version": "1.2.3",
+                  "nodes": [
+                    {
+                      "typeId": "pack.custom_demo.ping",
+                      "displayName": "Ping",
+                      "parameters": [],
+                      "ipc": {
+                        "mode": "call",
+                        "gate": "CustomDemo.Ping",
+                        "returnType": "bool"
+                      }
+                    }
+                  ]
+                }
+                """;
+
+            var res = manager.ImportPackJson(validJson, overwrite: false);
+            Assert.True(res.Installed);
+            Assert.Equal("custom_demo.pack.json", res.FileName);
+            Assert.True(registry.TryGet("pack.custom_demo.ping", out _));
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

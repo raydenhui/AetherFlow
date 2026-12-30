@@ -369,5 +369,19 @@
   "node.game.closeAddons.name": "ウィンドウを閉じる",
   "node.game.leveAction.name": "リーヴを受注",
   "node.game.handOverItem.name": "アイテムを渡す (Request)",
-  "node.game.completeTurnIn.name": "納品・コンプリート"
+  "node.game.completeTurnIn.name": "納品・コンプリート",
+  "ext.samplePacksTitle": "おすすめサンプルパック",
+  "ext.installSample": "インストール",
+  "ext.reinstallSample": "再インストール",
+  "ext.installedBadge": "導入済み",
+  "ext.importPackButton": ".pack.json をインポート",
+  "ext.importPackTitle": "宣言的パック (.pack.json) をインポート",
+  "ext.importPackHint": "Tier 1 *.pack.json マニフェストを貼り付けるかファイルを選択してください。packs フォルダへの書き込み前に検証されます。",
+  "ext.overwriteExistingPack": "既存のパックファイルを上書き",
+  "share.copyBundleCode": "バンドルをコピー (AF1B)",
+  "preflight.formatBundleCode": "AF1B バンドル",
+  "preflight.bundleWorkflows": "バンドル内のワークフロー",
+  "preflight.skipExisting": "スキップ",
+  "preflight.rootBadge": "ルート",
+  "preflight.childBadge": "子"
 }
