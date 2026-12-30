@@ -214,6 +214,44 @@ public sealed class ConfigurationParityContractTests
         Assert.Contains("ItemCatalogSearch.SearchArray(", itemCacheSrc, StringComparison.Ordinal);
         Assert.DoesNotContain("private IReadOnlyList<ItemSearchEntry> SearchArray(", itemCacheSrc, StringComparison.Ordinal);
         Assert.DoesNotContain("IsAllAsciiDigits(", itemCacheSrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("record struct LeveMetadata(", itemCacheSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ECommonsGameGateway_GuardsZeroIdLeveAcceptAndIsolatesUnsafeAddonAdapters()
+    {
+        var guildLeveReaderPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "GuildLeveReader.cs");
+        var npcTradeHandoverPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "NpcTradeHandover.cs");
+        Assert.True(File.Exists(guildLeveReaderPath), $"Missing {guildLeveReaderPath}");
+        Assert.True(File.Exists(npcTradeHandoverPath), $"Missing {npcTradeHandoverPath}");
+
+        var gatewaySrc = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Game", "ECommonsGameGateway.cs"));
+
+        // Zero-ID guard must precede Callback.Fire(gl, true, 3, (int)targetId).
+        var guardMatch = Regex.Match(
+            gatewaySrc,
+            @"if\s*\(\s*targetId\s*==\s*0\s*\)\s*return\s+false;\s*ECommons\.Automation\.Callback\.Fire\(gl,\s*true,\s*3,\s*\(int\)targetId\);",
+            RegexOptions.Singleline);
+        Assert.True(guardMatch.Success, "ExecuteLeveActionOnMainThread must return false when targetId == 0 before Callback.Fire(gl, true, 3, targetId).");
+
+        // Unsafe GuildLeve tree-list and AgentNpcTrade adapters live in dedicated focused files.
+        Assert.Contains("GuildLeveReader.ReadOpenEntries(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("GuildLeveReader.ReadAcceptedLeveIds(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("GuildLeveEntryResolver.ResolveEntries(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("NpcTradeHandover.TrySubmitReady(", gatewaySrc, StringComparison.Ordinal);
+        Assert.Contains("NpcTradeHandover.FillAndTryHandOver(", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AtkComponentTreeList228", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentNpcTrade.Instance", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentNpcTrade*", gatewaySrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("UIState.Instance", gatewaySrc, StringComparison.Ordinal);
+
+        var guildLeveReaderSrc = File.ReadAllText(guildLeveReaderPath);
+        Assert.Contains("AtkComponentTreeList228", guildLeveReaderSrc, StringComparison.Ordinal);
+
+        var npcTradeSrc = File.ReadAllText(npcTradeHandoverPath);
+        Assert.Contains("AgentNpcTrade", npcTradeSrc, StringComparison.Ordinal);
+        Assert.Contains("TurnInSlotSelector.PlanSlotSelections(", npcTradeSrc, StringComparison.Ordinal);
+        Assert.Contains("WorkflowItemExtractor.NormalizeItemId(", npcTradeSrc, StringComparison.Ordinal);
     }
 
     private static Dictionary<string, string?> ParseConfigurationProperties(string configSrc)
