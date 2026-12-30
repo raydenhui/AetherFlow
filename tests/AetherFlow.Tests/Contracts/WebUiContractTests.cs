@@ -6,6 +6,15 @@ namespace AetherFlow.Tests;
 
 public sealed class WebUiContractTests
 {
+    private static string ReadWebViewBundle()
+    {
+        var webDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web");
+        return string.Join(
+            "\n",
+            new[] { "app.js", "dashboard-view.js", "inspector-view.js", "modals-view.js", "canvas-view.js" }
+                .Select(f => File.ReadAllText(Path.Combine(webDir, f))));
+    }
+
     [Fact]
     public void IndexHtml_ContainsAllRedesignedStudioViewsAndPanels()
     {
@@ -177,7 +186,7 @@ public sealed class WebUiContractTests
     [Fact]
     public void AppJs_WiresAllCriticalBridgeRpcMethodsAndPushEvents()
     {
-        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var js = ReadWebViewBundle();
 
         string[] requiredRpcs =
         [
@@ -254,7 +263,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsMarqueeSelectionPanModesAndBulkActions()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         foreach (var symbol in new[]
@@ -306,7 +315,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsInlineValidationBadgesAndLiveLoopProgress()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("export function indexValidationIssuesByNode(", storeJs, StringComparison.Ordinal);
@@ -330,7 +339,7 @@ public sealed class WebUiContractTests
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
         var catalogJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "node-catalog.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         foreach (var symbol in new[]
@@ -378,7 +387,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsPortContextMenuAndTargetPicker()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         foreach (var symbol in new[]
@@ -421,7 +430,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsUnsavedGuardrailsShortcutsSheetAndBackups()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("export const KEYBOARD_SHORTCUTS", storeJs, StringComparison.Ordinal);
@@ -458,7 +467,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsWayfindingPaletteAnnotationsAndMinimap()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         foreach (var symbol in new[]
@@ -534,8 +543,8 @@ public sealed class WebUiContractTests
     [Fact]
     public void AppJs_RenderGameStatePanel_PatchesDomInPlaceWithoutWipingOnLiveTicks()
     {
-        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
-        var match = Regex.Match(js, @"function\s+renderGameStatePanel\s*\(\s*\)\s*\{[\s\S]*?\n\}");
+        var js = ReadWebViewBundle();
+        var match = Regex.Match(js, @"function\s+renderGameStatePanel\s*\(\s*\)\s*\{[\s\S]*?\n  \}");
         Assert.True(match.Success, "renderGameStatePanel() not found in app.js");
 
         var body = match.Value;
@@ -548,7 +557,7 @@ public sealed class WebUiContractTests
     [Fact]
     public void AppJs_WorkflowDeleteRequiresHoldingCtrl()
     {
-        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var js = ReadWebViewBundle();
         Assert.Contains("function requestDeleteWorkflow(", js, StringComparison.Ordinal);
         Assert.Contains("!ev.ctrlKey", js, StringComparison.Ordinal);
         Assert.Contains("requireCtrl: true", js, StringComparison.Ordinal);
@@ -558,7 +567,7 @@ public sealed class WebUiContractTests
     [Fact]
     public void AppJs_ExposesCompletionConditionFormAndLowSettleHint()
     {
-        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var js = ReadWebViewBundle();
         Assert.Contains("function buildCompletionForm(", js, StringComparison.Ordinal);
         Assert.Contains("supportsCompletionCondition", js, StringComparison.Ordinal);
         Assert.Contains("getLowSettleHint(", js, StringComparison.Ordinal);
@@ -569,7 +578,7 @@ public sealed class WebUiContractTests
     public void ExecutionsPage_WiresSidebarRetentionControlsAndHistoryRpcs()
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
-        var js = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var js = ReadWebViewBundle();
 
         Assert.Contains("id=\"nav-dash-executions\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"nav-exec-count\"", html, StringComparison.Ordinal);
@@ -598,7 +607,7 @@ public sealed class WebUiContractTests
     public void WebStudio_ExposesExtraSafetyFailsafesWatchdogAndMiniHudSettings()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
 
         foreach (var token in new[]
         {
@@ -633,7 +642,7 @@ public sealed class WebUiContractTests
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("id=\"btn-dry-run\"", html, StringComparison.Ordinal);
@@ -665,7 +674,7 @@ public sealed class WebUiContractTests
     public void TriggersUi_WiresGlobalArmingModalAndRpcs()
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
 
         foreach (var id in new[] { "dash-triggers-armed", "btn-triggers-armed", "btn-open-triggers", "triggers-backdrop", "trig-wf-enabled" })
@@ -682,7 +691,7 @@ public sealed class WebUiContractTests
     public void WebStudio_SupportsTemplatesGalleryShareCodesAndImportPreflight()
     {
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("export function isShareCode(", storeJs, StringComparison.Ordinal);
@@ -730,7 +739,7 @@ public sealed class WebUiContractTests
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("data-settings-tab=\"extensions\"", html, StringComparison.Ordinal);
@@ -771,7 +780,7 @@ public sealed class WebUiContractTests
     public void SubWorkflowContractsUi_WiresPickerContractPanelAndGuardedDelete()
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
 
         Assert.Contains("id=\"subwf-breadcrumb\"", html, StringComparison.Ordinal);
@@ -814,7 +823,7 @@ public sealed class WebUiContractTests
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
 
         Assert.Contains("data-i18n=", html, StringComparison.Ordinal);
         Assert.Contains("data-i18n-placeholder=", html, StringComparison.Ordinal);
@@ -831,7 +840,7 @@ public sealed class WebUiContractTests
     public void SubWorkflowNestedDebuggingUi_WiresStepModesCallStackBarAndScopedBreakpoints()
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
@@ -871,7 +880,7 @@ public sealed class WebUiContractTests
     public void SubWorkflowExtractionUi_WiresSelectionBarModalAndSingleStepUndo()
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
         var storeJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "graph-store.js"));
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
         var md = File.ReadAllText(RepoPaths.PathFromRoot("docs", "web-editor.md"));
@@ -915,7 +924,7 @@ public sealed class WebUiContractTests
     {
         var html = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "index.html"));
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
-        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+        var appJs = ReadWebViewBundle();
 
         // Every aria-modal="true" dialog must have aria-labelledby or aria-label.
         var modalMatches = Regex.Matches(html, @"<div\b[^>]*aria-modal=""true""[^>]*>", RegexOptions.Singleline);
@@ -962,5 +971,17 @@ public sealed class WebUiContractTests
         var overlayMatch = Regex.Match(appJs, @"const STAGE_OVERLAY_SELECTOR = '([^']+)';");
         Assert.True(overlayMatch.Success, "STAGE_OVERLAY_SELECTOR not found in app.js.");
         Assert.Contains(".debug-callstack-bar", overlayMatch.Groups[1].Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WebStudio_Includes1040pxTopbarBreakpointAndPreservesBridgeStatusMeta()
+    {
+        var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
+        var appJs = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js"));
+
+        Assert.Contains("@media (max-width: 1040px)", css, StringComparison.Ordinal);
+        Assert.Contains("bridgeStatusMeta: null", appJs, StringComparison.Ordinal);
+        Assert.Contains("state.bridgeStatusMeta = meta || null;", appJs, StringComparison.Ordinal);
+        Assert.Contains("state.bridgeStatusDetail || '', state.bridgeStatusMeta", appJs, StringComparison.Ordinal);
     }
 }

@@ -14,6 +14,10 @@ public sealed class WebAssetsContractTests
         "node-catalog.js",
         "ws-client.js",
         "studio-helpers.js",
+        "dashboard-view.js",
+        "inspector-view.js",
+        "modals-view.js",
+        "canvas-view.js",
         "icon.png"
     ];
 
@@ -97,15 +101,24 @@ public sealed class WebAssetsContractTests
     [Fact]
     public void AppJsImportsGraphStoreAndUsesNoBrowserPromptOrConfirm()
     {
-        var appJsPath = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "app.js");
-        var src = File.ReadAllText(appJsPath);
+        var webDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web");
+        var src = File.ReadAllText(Path.Combine(webDir, "app.js"));
 
         Assert.Contains("./graph-store.js", src, StringComparison.Ordinal);
         Assert.Contains("./node-catalog.js", src, StringComparison.Ordinal);
         Assert.Contains("./ws-client.js", src, StringComparison.Ordinal);
         Assert.Contains("./studio-helpers.js", src, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?prompt\s*\(", src);
-        Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?confirm\s*\(", src);
+        Assert.Contains("./dashboard-view.js", src, StringComparison.Ordinal);
+        Assert.Contains("./inspector-view.js", src, StringComparison.Ordinal);
+        Assert.Contains("./modals-view.js", src, StringComparison.Ordinal);
+        Assert.Contains("./canvas-view.js", src, StringComparison.Ordinal);
+
+        foreach (var jsPath in Directory.EnumerateFiles(webDir, "*.js", SearchOption.AllDirectories))
+        {
+            var js = File.ReadAllText(jsPath);
+            Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?prompt\s*\(", js);
+            Assert.DoesNotMatch(@"(?<![.\w])(?:window\.)?confirm\s*\(", js);
+        }
     }
 
     [Fact]

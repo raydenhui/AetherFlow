@@ -6,11 +6,11 @@ namespace AetherFlow.Core.Nodes;
 /// <summary>
 /// Pure off-thread regex compilation and null-safe menu entry matching helper.
 /// Uses <see cref="RegexOptions.NonBacktracking"/> for linear-time immunity against ReDoS
-/// and falls back to a strict 15 ms timeout only for patterns requiring backtracking features.
+/// and falls back to a strict 100 ms timeout only for patterns requiring backtracking features.
 /// </summary>
 public static class MenuOptionMatcher
 {
-    public static readonly TimeSpan FallbackRegexTimeout = TimeSpan.FromMilliseconds(15);
+    public static readonly TimeSpan FallbackRegexTimeout = TimeSpan.FromMilliseconds(100);
 
     public static bool TryCompilePattern(string? pattern, out Regex? regex, out string? error)
     {

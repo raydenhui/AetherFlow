@@ -313,6 +313,187 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
     }
 
     [Fact]
+    public async Task GetRequests_WithTransferEncodingOrNonZeroContentLength_Return400_AndZeroContentLengthReturns200()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var port = h.Bridge.BoundPort;
+
+        var teReq =
+            "GET / HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            "Transfer-Encoding: chunked\r\n\r\n";
+        Assert.StartsWith("HTTP/1.1 400 Bad Request", await SendRawHttpAsync(port, teReq));
+
+        var clNonZeroReq =
+            "GET / HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            "Content-Length: 5\r\n\r\n";
+        Assert.StartsWith("HTTP/1.1 400 Bad Request", await SendRawHttpAsync(port, clNonZeroReq));
+
+        var clZeroReq =
+            "GET / HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            "Content-Length: 0\r\n\r\n";
+        Assert.StartsWith("HTTP/1.1 200 OK", await SendRawHttpAsync(port, clZeroReq));
+    }
+
+    [Theory]
+    [InlineData("X-Test: bad\nvalue\r\n")]
+    [InlineData("X-Test: bad\x01value\r\n")]
+    [InlineData("X-Test: bad\x7fvalue\r\n")]
+    public async Task HttpHeaderValues_WithBareLfOrControlCharacters_Return400(string badHeaderLine)
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var port = h.Bridge.BoundPort;
+        var req =
+            "GET / HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            badHeaderLine +
+            "\r\n";
+
+        var resp = await SendRawHttpAsync(port, req);
+        Assert.StartsWith("HTTP/1.1 400 Bad Request", resp);
+    }
+
+    [Theory]
+    [InlineData("Sec-WebSocket-Version: 8\r\n")]
+    [InlineData("")]
+    public async Task WebSocketUpgrade_InvalidOrMissingVersion_Returns426AfterAuth(string versionLine)
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var port = h.Bridge.BoundPort;
+
+        var authReq =
+            $"GET /ws?token={h.Bridge.SessionToken} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            $"Origin: http://127.0.0.1:{port}\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            versionLine + "\r\n";
+        var resp = await SendRawHttpAsync(port, authReq);
+        Assert.StartsWith("HTTP/1.1 426 Upgrade Required", resp);
+        Assert.Contains("Sec-WebSocket-Version: 13", resp, StringComparison.OrdinalIgnoreCase);
+
+        // Unauthorized request must still return 401 before version check.
+        var unauthReq =
+            "GET /ws?token=wrong HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            $"Origin: http://127.0.0.1:{port}\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Version: 8\r\n\r\n";
+        Assert.StartsWith("HTTP/1.1 401 Unauthorized", await SendRawHttpAsync(port, unauthReq));
+    }
+
+    [Fact]
+    public async Task WebSocketUpgrade_PipelinedClientFrameAfterHeaders_IsPreservedAndHandled()
+    {
+        using var h = new BridgeHarness(_tempDir);
+        var port = h.Bridge.BoundPort;
+
+        var handshake = Encoding.ASCII.GetBytes(
+            $"GET /ws?token={h.Bridge.SessionToken} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{port}\r\n" +
+            $"Origin: http://127.0.0.1:{port}\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Version: 13\r\n\r\n");
+
+        var payload = Encoding.UTF8.GetBytes("{\"id\":\"p1\",\"method\":\"game.status\"}");
+        var frame = new byte[6 + payload.Length];
+        frame[0] = 0x81; // FIN + Text
+        frame[1] = (byte)(0x80 | payload.Length); // Masked + len (<126)
+        byte[] mask = [0x12, 0x34, 0x56, 0x78];
+        Array.Copy(mask, 0, frame, 2, 4);
+        for (var i = 0; i < payload.Length; i++)
+            frame[6 + i] = (byte)(payload[i] ^ mask[i % 4]);
+
+        var combined = new byte[handshake.Length + frame.Length];
+        Buffer.BlockCopy(handshake, 0, combined, 0, handshake.Length);
+        Buffer.BlockCopy(frame, 0, combined, handshake.Length, frame.Length);
+
+        using var tcp = new TcpClient("127.0.0.1", port);
+        using var stream = tcp.GetStream();
+        await stream.WriteAsync(combined);
+        await stream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var readBuf = new byte[16 * 1024];
+        var filled = 0;
+        var headerEnd = -1;
+        while (headerEnd < 0)
+        {
+            var n = await stream.ReadAsync(readBuf.AsMemory(filled), cts.Token);
+            Assert.True(n > 0);
+            filled += n;
+            var marker = Encoding.ASCII.GetString(readBuf, 0, filled).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (marker >= 0) headerEnd = marker + 4;
+        }
+
+        var responseHead = Encoding.ASCII.GetString(readBuf, 0, headerEnd);
+        Assert.StartsWith("HTTP/1.1 101 Switching Protocols", responseHead);
+
+        // Read WS frames until we see our RPC reply for id "p1".
+        var wsBytes = new MemoryStream();
+        wsBytes.Write(readBuf, headerEnd, filled - headerEnd);
+        var sawReply = false;
+        while (!sawReply)
+        {
+            var arr = wsBytes.ToArray();
+            var pos = 0;
+            while (pos + 2 <= arr.Length)
+            {
+                var opcode = arr[pos] & 0x0F;
+                var masked = (arr[pos + 1] & 0x80) != 0;
+                long len = arr[pos + 1] & 0x7F;
+                var hdrLen = 2;
+                if (len == 126)
+                {
+                    if (pos + 4 > arr.Length) break;
+                    len = (arr[pos + 2] << 8) | arr[pos + 3];
+                    hdrLen = 4;
+                }
+                else if (len == 127)
+                {
+                    if (pos + 10 > arr.Length) break;
+                    len = 0;
+                    for (var b = 0; b < 8; b++) len = (len << 8) | arr[pos + 2 + b];
+                    hdrLen = 10;
+                }
+                var totalFrame = hdrLen + (masked ? 4 : 0) + (int)len;
+                if (pos + totalFrame > arr.Length) break;
+                if (opcode == 1)
+                {
+                    var text = Encoding.UTF8.GetString(arr, pos + hdrLen + (masked ? 4 : 0), (int)len);
+                    using var doc = JsonDocument.Parse(text);
+                    if (doc.RootElement.TryGetProperty("id", out var idProp) &&
+                        string.Equals(idProp.GetString(), "p1", StringComparison.Ordinal))
+                    {
+                        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+                        sawReply = true;
+                        break;
+                    }
+                }
+                pos += totalFrame;
+            }
+            if (sawReply) break;
+            if (pos > 0)
+            {
+                var rem = arr.AsSpan(pos).ToArray();
+                wsBytes.SetLength(0);
+                wsBytes.Write(rem, 0, rem.Length);
+            }
+            var n = await stream.ReadAsync(readBuf, cts.Token);
+            Assert.True(n > 0);
+            wsBytes.Write(readBuf, 0, n);
+        }
+        Assert.True(sawReply);
+    }
+
+    [Fact]
     public async Task WebSocketMessageOver2MiB_ClosesWithRfc6455Status1009MessageTooBig()
     {
         using var h = new BridgeHarness(_tempDir);

@@ -629,3 +629,22 @@ test('GraphStore validates variable identifiers against spaces, punctuation, and
   assert.equal(store.workflow.variables.totalRuns, undefined);
   assert.equal(store.workflow.variables.count.default, 1);
 });
+
+test('commitSnapshot notifies listeners when pending drag or text edit reverts to clean saved state (B2)', () => {
+  const store = new GraphStore(makeBaseWorkflow());
+  const events = [];
+  store.subscribe((_wf, kind) => events.push({ kind, isDirty: store.isDirty }));
+
+  // Start batched move (dirty becomes true)
+  store.moveNode('n_start', 100, 120, false);
+  assert.equal(store.isDirty, true);
+  // Revert to exact saved coordinates before commit
+  store.moveNode('n_start', 40, 120, false);
+  events.length = 0;
+
+  const pushed = store.commitSnapshot();
+  assert.equal(pushed, false);
+  assert.equal(store.isDirty, false);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].isDirty, false);
+});
