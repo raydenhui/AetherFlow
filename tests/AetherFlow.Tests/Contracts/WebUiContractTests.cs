@@ -686,6 +686,7 @@ public sealed class WebUiContractTests
         var css = File.ReadAllText(RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web", "styles.css"));
 
         Assert.Contains("export function isShareCode(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function isBundleShareCode(", storeJs, StringComparison.Ordinal);
         Assert.Contains("export function filterTemplates(", storeJs, StringComparison.Ordinal);
 
         foreach (var token in new[]
@@ -693,13 +694,16 @@ public sealed class WebUiContractTests
             "openTemplatesModal",
             "renderTemplatesGallery",
             "copyWorkflowShareCode",
+            "copyWorkflowBundleCode",
             "renderImportPreflightReview",
             "Copy Share Code (AF1)",
+            "Copy Bundle (AF1B)",
             "workflow.exportShareCode",
             "workflow.preflightImport",
             "template.list",
             "template.instantiate",
-            "act-share"
+            "act-share",
+            "act-copy-bundle-code"
         })
         {
             Assert.Contains(token, appJs, StringComparison.Ordinal);
@@ -713,7 +717,8 @@ public sealed class WebUiContractTests
             ".tpl-grid",
             ".tpl-card",
             ".preflight-dialog",
-            ".preflight-chip"
+            ".preflight-chip",
+            ".bundle-res-row"
         })
         {
             Assert.Contains(selector, css, StringComparison.Ordinal);
@@ -731,24 +736,32 @@ public sealed class WebUiContractTests
         Assert.Contains("data-settings-tab=\"extensions\"", html, StringComparison.Ordinal);
 
         Assert.Contains("export function normalizeExtensionListPayload(", storeJs, StringComparison.Ordinal);
+        Assert.Contains("export function normalizeSamplePacksPayload(", storeJs, StringComparison.Ordinal);
         Assert.Contains("export function summarizeExtensions(", storeJs, StringComparison.Ordinal);
 
         foreach (var token in new[]
         {
             "extensions.list",
             "extensions.reloadPacks",
+            "extensions.listSamplePacks",
+            "extensions.installSamplePack",
+            "extensions.importPack",
             "extensions.changed",
             "reloadExtensionPacks",
+            "installSamplePack",
+            "openImportPackDialog",
             "btn-reload-packs",
             "btn-copy-packsdir",
+            "btn-import-pack",
             "normalizeExtensionListPayload",
+            "normalizeSamplePacksPayload",
             "summarizeExtensions"
         })
         {
             Assert.Contains(token, appJs, StringComparison.Ordinal);
         }
 
-        foreach (var selector in new[] { ".ext-summary-strip", ".ext-card", ".ext-status-pill.is-active", ".ext-status-pill.is-missing", ".ext-status-pill.is-faulted" })
+        foreach (var selector in new[] { ".ext-summary-strip", ".ext-card", ".ext-sample-grid", ".ext-sample-card", ".ext-status-pill.is-active", ".ext-status-pill.is-missing", ".ext-status-pill.is-faulted" })
         {
             Assert.Contains(selector, css, StringComparison.Ordinal);
         }

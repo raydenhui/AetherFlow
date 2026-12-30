@@ -784,6 +784,9 @@ public sealed class LocalWebBridge : IDisposable
                 "triggers.setWorkflowEnabled" => SetWorkflowTriggersEnabled(req.Params),
                 "extensions.list" => ListExtensions(),
                 "extensions.reloadPacks" => await ReloadExtensionPacksAsync(ct).ConfigureAwait(false),
+                "extensions.listSamplePacks" => ListSamplePacks(),
+                "extensions.installSamplePack" => await InstallSamplePackAsync(req.Params, ct).ConfigureAwait(false),
+                "extensions.importPack" => await ImportPackAsync(req.Params, ct).ConfigureAwait(false),
                 "i18n.getBundle" => GetI18nBundle(req.Params),
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
@@ -989,8 +992,44 @@ public sealed class LocalWebBridge : IDisposable
     private object ImportWorkflow(JsonElement? p)
     {
         var input = GetOptionalString(p, "input") ?? GetRequiredString(p, "json");
-        var targetId = GetOptionalString(p, "targetId");
         var overwrite = GetOptionalBool(p, "overwrite") ?? false;
+
+        if (input.TrimStart().StartsWith(WorkflowShareCodec.BundlePrefix, StringComparison.Ordinal))
+        {
+            List<WorkflowRepository.BundleWorkflowResolution>? resolutions = null;
+            if (p is { ValueKind: JsonValueKind.Object } obj &&
+                obj.TryGetProperty("resolutions", out var resEl) &&
+                resEl.ValueKind == JsonValueKind.Array)
+            {
+                resolutions = [];
+                foreach (var item in resEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                        continue;
+                    var origId = item.TryGetProperty("originalId", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() ?? "" : "";
+                    var tgtId = item.TryGetProperty("targetId", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : origId;
+                    var itemOverwrite = item.TryGetProperty("overwrite", out var ov) && ov.ValueKind is JsonValueKind.True or JsonValueKind.False && ov.GetBoolean();
+                    var itemSkip = item.TryGetProperty("skip", out var sk) && sk.ValueKind is JsonValueKind.True or JsonValueKind.False && sk.GetBoolean();
+                    if (!string.IsNullOrWhiteSpace(origId))
+                        resolutions.Add(new WorkflowRepository.BundleWorkflowResolution(origId, tgtId, itemOverwrite, itemSkip));
+                }
+            }
+
+            var bundleResult = _repository.ImportBundle(input, resolutions, defaultOverwrite: overwrite);
+            return new
+            {
+                imported = true,
+                isBundle = true,
+                id = bundleResult.RootWorkflow.Id,
+                name = bundleResult.RootWorkflow.Name,
+                workflow = bundleResult.RootWorkflow,
+                importedIds = bundleResult.ImportedWorkflows.Select(static w => w.Id).ToArray(),
+                skippedIds = bundleResult.SkippedIds,
+                workflows = bundleResult.ImportedWorkflows
+            };
+        }
+
+        var targetId = GetOptionalString(p, "targetId");
         var imported = _repository.ImportInput(input, targetId, overwrite);
         return new { imported = true, id = imported.Id, name = imported.Name, workflow = imported };
     }
@@ -1007,15 +1046,27 @@ public sealed class LocalWebBridge : IDisposable
     {
         var id = GetRequiredString(p, "id");
         var sanitize = GetOptionalBool(p, "sanitize") ?? false;
-        var code = _repository.ExportShareCode(id, sanitize);
-        return new { id, code, byteLength = Encoding.UTF8.GetByteCount(code) };
+        var includeSubWorkflows = GetOptionalBool(p, "includeSubWorkflows") ?? false;
+        if (includeSubWorkflows)
+        {
+            var root = _repository.Get(id) ?? throw new InvalidOperationException($"Workflow '{id}' not found.");
+            var closure = WorkflowShareCodec.CollectStaticClosure(root, _repository);
+            var code = WorkflowShareCodec.EncodeBundle(root, _repository, sanitize);
+            return new { id, code, byteLength = Encoding.UTF8.GetByteCount(code), isBundle = true, workflowCount = closure.Count };
+        }
+
+        var singleCode = _repository.ExportShareCode(id, sanitize);
+        return new { id, code = singleCode, byteLength = Encoding.UTF8.GetByteCount(singleCode) };
     }
 
     private async Task<object> PreflightImportWorkflowAsync(JsonElement? p, CancellationToken ct)
     {
         var input = GetOptionalString(p, "input") ?? GetOptionalString(p, "json") ?? string.Empty;
-        if (!WorkflowShareCodec.TryDecodeInput(input, out var decoded, out var format, out var error) || decoded is null)
+        if (!WorkflowShareCodec.TryDecodeAnyInput(input, out var decoded, out var bundle, out var format, out var error) ||
+            (decoded is null && bundle is null))
+        {
             return new { ok = false, error = error ?? "Failed to decode import input." };
+        }
 
         var existingIds = _repository.ListAll()
             .Select(static w => w.Id)
@@ -1023,7 +1074,22 @@ public sealed class LocalWebBridge : IDisposable
 
         // Best-effort off-thread item name lookup for referenced items (never blocks or fails preflight).
         Dictionary<uint, string>? itemNames = null;
-        var itemIds = WorkflowItemExtractor.ExtractItemIds(decoded, _registry);
+        var itemIdSet = new HashSet<uint>();
+        if (bundle is not null)
+        {
+            foreach (var wf in bundle.Workflows)
+            {
+                foreach (var itemId in WorkflowItemExtractor.ExtractItemIds(wf, _registry))
+                    itemIdSet.Add(itemId);
+            }
+        }
+        else if (decoded is not null)
+        {
+            foreach (var itemId in WorkflowItemExtractor.ExtractItemIds(decoded, _registry))
+                itemIdSet.Add(itemId);
+        }
+
+        var itemIds = itemIdSet.OrderBy(static id => id).ToList();
         if (itemIds.Count > 0)
         {
             var resolvedNames = new ConcurrentDictionary<uint, string>();
@@ -1096,14 +1162,22 @@ public sealed class LocalWebBridge : IDisposable
             }
         }
 
-        var preflight = WorkflowShareCodec.AnalyzePreflight(
-            decoded,
-            format,
-            _registry,
-            _repository,
-            existingIds,
-            itemNames,
-            loadedNamespaces);
+        var preflight = bundle is not null
+            ? WorkflowShareCodec.AnalyzeBundlePreflight(
+                bundle,
+                _registry,
+                _repository,
+                existingIds,
+                itemNames,
+                loadedNamespaces)
+            : WorkflowShareCodec.AnalyzePreflight(
+                decoded!,
+                format,
+                _registry,
+                _repository,
+                existingIds,
+                itemNames,
+                loadedNamespaces);
 
         return new { ok = true, preflight };
     }
@@ -1635,7 +1709,53 @@ public sealed class LocalWebBridge : IDisposable
         return new
         {
             packsDirectory = _extensionHost.PacksDirectory,
-            extensions = updated
+            extensions = updated,
+            samples = _extensionHost.ListSamplePacks()
+        };
+    }
+
+    private object ListSamplePacks() => new
+    {
+        samples = _extensionHost?.ListSamplePacks() ?? SamplePackCatalog.GetSamples()
+    };
+
+    private async Task<object> InstallSamplePackAsync(JsonElement? p, CancellationToken ct)
+    {
+        if (_extensionHost is null)
+            throw new InvalidOperationException("Extension host is not configured.");
+
+        var packId = GetRequiredString(p, "packId");
+        var overwrite = GetOptionalBool(p, "overwrite") ?? false;
+        var res = await Task.Run(() => _extensionHost.InstallSamplePack(packId, overwrite), ct).ConfigureAwait(false);
+        return new
+        {
+            installed = res.Installed,
+            packId = res.PackId,
+            name = res.Name,
+            fileName = res.FileName,
+            packsDirectory = _extensionHost.PacksDirectory,
+            extensions = res.Extensions,
+            samples = _extensionHost.ListSamplePacks()
+        };
+    }
+
+    private async Task<object> ImportPackAsync(JsonElement? p, CancellationToken ct)
+    {
+        if (_extensionHost is null)
+            throw new InvalidOperationException("Extension host is not configured.");
+
+        var rawJson = GetOptionalString(p, "json") ?? GetRequiredString(p, "rawJson");
+        var overwrite = GetOptionalBool(p, "overwrite") ?? false;
+        var res = await Task.Run(() => _extensionHost.ImportPackJson(rawJson, overwrite), ct).ConfigureAwait(false);
+        return new
+        {
+            installed = res.Installed,
+            packId = res.PackId,
+            name = res.Name,
+            fileName = res.FileName,
+            packsDirectory = _extensionHost.PacksDirectory,
+            extensions = res.Extensions,
+            samples = _extensionHost.ListSamplePacks()
         };
     }
 

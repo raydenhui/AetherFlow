@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isShareCode,
+  isBundleShareCode,
   filterTemplates
 } from '../../src/AetherFlow.Plugin/Resources/Web/graph-store.js';
 
@@ -73,6 +74,7 @@ test('isShareCode accepts valid AF1 Base64URL codes and rejects malformed or non
   assert.equal(isShareCode(undefined), false);
   assert.equal(isShareCode(12345), false);
   assert.equal(isShareCode('AF1:1234567'), false); // < 8 payload chars
+  assert.equal(isShareCode('AF1B:abcdefghij'), false); // bundle prefix rejected by AF1 check
   assert.equal(isShareCode('AF2:abcdefghij'), false); // wrong version prefix
   assert.equal(isShareCode('af1:abcdefghij'), false); // lowercase prefix
   assert.equal(isShareCode('AF1:abcd+efgh'), false); // non-URL base64 +
@@ -80,6 +82,20 @@ test('isShareCode accepts valid AF1 Base64URL codes and rejects malformed or non
   assert.equal(isShareCode('AF1:abcdefgh='), false); // padding =
   assert.equal(isShareCode('AF1:abcd efgh'), false); // internal whitespace
   assert.equal(isShareCode('{"schemaVersion":1,"id":"test"}'), false);
+});
+
+test('isBundleShareCode accepts valid AF1B Base64URL codes and rejects AF1 or malformed inputs', () => {
+  assert.equal(isBundleShareCode('AF1B:abcd1234'), true);
+  assert.equal(isBundleShareCode('  AF1B:AbCd_1234-XyZ90  \n'), true);
+
+  assert.equal(isBundleShareCode('AF1:abcd1234'), false);
+  assert.equal(isBundleShareCode('af1b:abcd1234'), false);
+  assert.equal(isBundleShareCode('AF1B:1234567'), false);
+  assert.equal(isBundleShareCode('AF1B:abcd+efgh'), false);
+  assert.equal(isBundleShareCode('AF1B:abcd/efgh'), false);
+  assert.equal(isBundleShareCode('AF1B:abcdefgh='), false);
+  assert.equal(isBundleShareCode(null), false);
+  assert.equal(isBundleShareCode(42), false);
 });
 
 test('filterTemplates filters accurately by category, name, id, description, and tags', () => {
@@ -106,7 +122,7 @@ test('filterTemplates filters accurately by category, name, id, description, and
   assert.equal(filterTemplates([null, ...SAMPLE_TEMPLATES]).length, 5);
 });
 
-test('seeded property: isShareCode matches Base64URL AF1 grammar across 100 generated inputs', () => {
+test('seeded property: isShareCode and isBundleShareCode match Base64URL grammar across 100 generated inputs', () => {
   const rand = mulberry32(40402026);
   const b64url = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   const illegal = '+/= !?@#{}[]';
@@ -120,12 +136,19 @@ test('seeded property: isShareCode matches Base64URL AF1 grammar across 100 gene
     const valid = `AF1:${payload}`;
     assert.equal(isShareCode(valid), true, `Expected valid share code: ${valid}`);
     assert.equal(isShareCode(` ${valid}\t`), true);
+    assert.equal(isBundleShareCode(valid), false);
 
-    // Mutating one char to an illegal symbol must make isShareCode return false
+    const validBundle = `AF1B:${payload}`;
+    assert.equal(isBundleShareCode(validBundle), true, `Expected valid bundle code: ${validBundle}`);
+    assert.equal(isShareCode(validBundle), false);
+
+    // Mutating one char to an illegal symbol must make both return false
     const pos = Math.floor(rand() * payload.length);
     const badChar = illegal[Math.floor(rand() * illegal.length)];
     const invalid = `AF1:${payload.slice(0, pos)}${badChar}${payload.slice(pos + 1)}`;
     assert.equal(isShareCode(invalid), false, `Expected invalid share code: ${invalid}`);
+    const invalidBundle = `AF1B:${payload.slice(0, pos)}${badChar}${payload.slice(pos + 1)}`;
+    assert.equal(isBundleShareCode(invalidBundle), false, `Expected invalid bundle code: ${invalidBundle}`);
   }
 });
 

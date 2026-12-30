@@ -808,18 +808,11 @@ public static partial class WorkflowGraphEditor
         if (string.IsNullOrWhiteSpace(json))
             return new WorkflowTransferResult(false, Error: "Workflow JSON cannot be empty.");
 
-        WorkflowGraph? parsed;
-        try
-        {
-            parsed = WorkflowJson.Deserialize<WorkflowGraph>(json);
-        }
-        catch (Exception ex)
-        {
-            return new WorkflowTransferResult(false, Error: $"Invalid JSON: {ex.Message}");
-        }
+        var migrated = Storage.WorkflowSchemaMigration.DeserializeAndMigrate(json);
+        if (!migrated.Success || migrated.Workflow is null)
+            return new WorkflowTransferResult(false, Error: migrated.Error ?? "Deserialized workflow was null.");
 
-        if (parsed is null)
-            return new WorkflowTransferResult(false, Error: "Deserialized workflow was null.");
+        var parsed = migrated.Workflow;
 
         parsed = parsed with { TriggersEnabled = false };
 

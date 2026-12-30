@@ -140,6 +140,80 @@ public sealed class TemplatesAndSharingRpcTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task BundleShareCodeRpcs_ExportPreflightAndImportWithResolutionsOverLoopbackWebSocket()
+    {
+        var gw = new FakeGameGateway();
+        var repo = new WorkflowRepository(_tempDir);
+        var registry = new BuiltInNodeRegistry();
+
+        repo.Save(new WorkflowGraph
+        {
+            Id = "rpc-child",
+            Name = "RPC Child",
+            Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+        });
+        repo.Save(new WorkflowGraph
+        {
+            Id = "rpc-parent",
+            Name = "RPC Parent",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "c", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("rpc-child") } }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "c", ToPort = "exec.in" }]
+        });
+
+        using var runner = new WorkflowRunner(registry, gw, workflowResolver: repo);
+        using var bridge = new LocalWebBridge(runner, repo, registry, gw, _ => null);
+        bridge.Start(0);
+        using var ws = await ConnectAsync(bridge);
+
+        string bundleCode;
+        using (var exp = await RpcAsync(ws, "b1", "workflow.exportShareCode", new { id = "rpc-parent", includeSubWorkflows = true, sanitize = true }))
+        {
+            Assert.True(exp.RootElement.GetProperty("ok").GetBoolean());
+            var res = exp.RootElement.GetProperty("result");
+            bundleCode = res.GetProperty("code").GetString()!;
+            Assert.StartsWith("AF1B:", bundleCode, StringComparison.Ordinal);
+            Assert.True(res.GetProperty("isBundle").GetBoolean());
+            Assert.Equal(2, res.GetProperty("workflowCount").GetInt32());
+        }
+
+        using (var pf = await RpcAsync(ws, "b2", "workflow.preflightImport", new { input = bundleCode }))
+        {
+            Assert.True(pf.RootElement.GetProperty("ok").GetBoolean());
+            var res = pf.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("ok").GetBoolean());
+            var preflight = res.GetProperty("preflight");
+            Assert.True(preflight.GetProperty("isBundle").GetBoolean());
+            Assert.Equal("bundle", preflight.GetProperty("format").GetString());
+            Assert.Equal(2, preflight.GetProperty("bundleWorkflows").GetArrayLength());
+            Assert.Equal(0, preflight.GetProperty("missingSubWorkflowIds").GetArrayLength());
+        }
+
+        using (var imp = await RpcAsync(ws, "b3", "workflow.import", new
+        {
+            input = bundleCode,
+            resolutions = new[]
+            {
+                new { originalId = "rpc-parent", targetId = "rpc-parent-copy", overwrite = false, skip = false },
+                new { originalId = "rpc-child", targetId = "rpc-child-copy", overwrite = false, skip = false }
+            }
+        }))
+        {
+            Assert.True(imp.RootElement.GetProperty("ok").GetBoolean());
+            var res = imp.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("isBundle").GetBoolean());
+            Assert.Equal("rpc-parent-copy", res.GetProperty("id").GetString());
+            Assert.Equal(2, res.GetProperty("importedIds").GetArrayLength());
+        }
+
+        Assert.Equal("rpc-child-copy", repo.Get("rpc-parent-copy")!.Nodes.Single(static n => n.Id == "c").Config["workflowId"].AsString());
+        Assert.NotNull(repo.Get("rpc-child-copy"));
+    }
+
     public void Dispose()
     {
         try

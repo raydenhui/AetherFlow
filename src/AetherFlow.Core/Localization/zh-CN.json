@@ -369,5 +369,19 @@
   "node.game.closeAddons.name": "关闭游戏窗口",
   "node.game.leveAction.name": "接取理符任务",
   "node.game.handOverItem.name": "交付物品 (Request)",
-  "node.game.completeTurnIn.name": "完成任务提交"
+  "node.game.completeTurnIn.name": "完成任务提交",
+  "ext.samplePacksTitle": "精选示例扩展包",
+  "ext.installSample": "安装",
+  "ext.reinstallSample": "重新安装",
+  "ext.installedBadge": "已安装",
+  "ext.importPackButton": "导入 .pack.json",
+  "ext.importPackTitle": "导入声明式扩展包 (.pack.json)",
+  "ext.importPackHint": "粘贴 Tier 1 *.pack.json 清单或选择本地文件。写入 packs 目录前会先进行校验。",
+  "ext.overwriteExistingPack": "覆盖现有扩展包文件",
+  "share.copyBundleCode": "复制组合包 (AF1B)",
+  "preflight.formatBundleCode": "AF1B 组合包",
+  "preflight.bundleWorkflows": "组合包中的工作流",
+  "preflight.skipExisting": "跳过",
+  "preflight.rootBadge": "主流程",
+  "preflight.childBadge": "子流程"
 }

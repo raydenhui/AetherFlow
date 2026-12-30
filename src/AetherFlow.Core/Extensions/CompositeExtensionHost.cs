@@ -46,6 +46,20 @@ public sealed class CompositeExtensionHost : IExtensionHost, IDisposable
         return ListExtensions();
     }
 
+    public IReadOnlyList<SamplePackInfo> ListSamplePacks() => _packs.ListSamplePacks();
+
+    public PackInstallResult InstallSamplePack(string packId, bool overwrite = false)
+    {
+        var result = _packs.InstallSamplePack(packId, overwrite);
+        return result with { Extensions = ListExtensions() };
+    }
+
+    public PackInstallResult ImportPackJson(string rawJson, bool overwrite = false)
+    {
+        var result = _packs.ImportPackJson(rawJson, overwrite);
+        return result with { Extensions = ListExtensions() };
+    }
+
     private void OnChildChanged()
     {
         var handlers = ExtensionsChanged;

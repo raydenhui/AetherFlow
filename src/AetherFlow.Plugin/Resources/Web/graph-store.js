@@ -3413,6 +3413,7 @@ export function formatEvalPreview(result) {
 }
 
 const SHARE_CODE_RE = /^AF1:[A-Za-z0-9_-]{8,}$/;
+const BUNDLE_SHARE_CODE_RE = /^AF1B:[A-Za-z0-9_-]{8,}$/;
 
 /**
  * Detect whether raw pasted text is an AetherFlow AF1 share code.
@@ -3420,6 +3421,14 @@ const SHARE_CODE_RE = /^AF1:[A-Za-z0-9_-]{8,}$/;
 export function isShareCode(text) {
   if (typeof text !== 'string') return false;
   return SHARE_CODE_RE.test(text.trim());
+}
+
+/**
+ * Detect whether raw pasted text is an AetherFlow AF1B sub-workflow bundle share code.
+ */
+export function isBundleShareCode(text) {
+  if (typeof text !== 'string') return false;
+  return BUNDLE_SHARE_CODE_RE.test(text.trim());
 }
 
 /**
@@ -5197,5 +5206,28 @@ export function summarizeExtensions(extensions) {
     totalNodes,
     totalStateFields
   };
+}
+
+/**
+ * Pure normalizer for `extensions.listSamplePacks` and bundled sample pack lists.
+ */
+export function normalizeSamplePacksPayload(raw) {
+  const items = Array.isArray(raw && raw.samples)
+    ? raw.samples
+    : (Array.isArray(raw) ? raw : []);
+
+  return items
+    .filter((s) => s && typeof s === 'object' && typeof s.packId === 'string' && s.packId.trim() !== '')
+    .map((s) => ({
+      packId: String(s.packId).trim(),
+      name: String(s.name || s.packId).trim(),
+      version: String(s.version || '1.0.0').trim(),
+      description: String(s.description || '').trim(),
+      requiredPlugin: s.requiredPlugin ? String(s.requiredPlugin).trim() : null,
+      nodeCount: Math.max(0, Number.isFinite(Number(s.nodeCount)) ? Math.trunc(Number(s.nodeCount)) : 0),
+      stateFieldCount: Math.max(0, Number.isFinite(Number(s.stateFieldCount)) ? Math.trunc(Number(s.stateFieldCount)) : 0),
+      fileName: String(s.fileName || `${String(s.packId).trim()}.pack.json`).trim(),
+      installed: Boolean(s.installed)
+    }));
 }
 

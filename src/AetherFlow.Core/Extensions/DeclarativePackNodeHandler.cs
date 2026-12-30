@@ -189,10 +189,12 @@ public sealed class DeclarativePackNodeHandler : INodeHandler
     private static WorkflowValue DefaultDryRunReturnValue(string? returnType) => (returnType ?? "void").Trim().ToLowerInvariant() switch
     {
         "bool" => WorkflowValue.FromBool(true),
-        "int" or "uint" or "long" => WorkflowValue.FromInt(0),
+        "byte" or "ushort" or "int" or "uint" or "long" => WorkflowValue.FromInt(0),
         "float" or "double" => WorkflowValue.FromDouble(0.0),
         "string" => WorkflowValue.FromString(string.Empty),
         "vec3" => WorkflowValue.FromJson("{\"x\":0,\"y\":0,\"z\":0}"),
+        "vec3?" => WorkflowValue.Null,
+        "vec3[]" => WorkflowValue.FromJson("[]"),
         "json" => WorkflowValue.FromJson("{}"),
         _ => WorkflowValue.Null
     };
@@ -210,19 +212,25 @@ public sealed class DeclarativePackNodeHandler : INodeHandler
         {
             var spec = argSpecs[i];
             var clrType = spec.ClrType.Trim().ToLowerInvariant();
-            if (clrType == "vec3")
+            if (clrType is "vec3" or "vec3?")
             {
-                if (spec.X is null && spec.Y is null && spec.Z is null && !string.IsNullOrWhiteSpace(spec.Param))
-                {
-                    var rawVal = await ctx.GetParamAsync(spec.Param, spec.Const ?? WorkflowValue.Null, ct).ConfigureAwait(false);
-                    result[i] = new IpcTypedArg("vec3", PackManifestValidator.CoerceToClrValue("vec3", rawVal));
-                }
-                else
+                if (spec.X is not null || spec.Y is not null || spec.Z is not null)
                 {
                     var x = (float)await ResolveComponentDoubleAsync(spec.X, ctx, ct).ConfigureAwait(false);
                     var y = (float)await ResolveComponentDoubleAsync(spec.Y, ctx, ct).ConfigureAwait(false);
                     var z = (float)await ResolveComponentDoubleAsync(spec.Z, ctx, ct).ConfigureAwait(false);
-                    result[i] = new IpcTypedArg("vec3", new Vector3(x, y, z));
+                    var vec = new Vector3(x, y, z);
+                    result[i] = new IpcTypedArg(clrType, clrType == "vec3?" ? (Vector3?)vec : vec);
+                }
+                else if (!string.IsNullOrWhiteSpace(spec.Param))
+                {
+                    var rawVal = await ctx.GetParamAsync(spec.Param, spec.Const ?? WorkflowValue.Null, ct).ConfigureAwait(false);
+                    result[i] = new IpcTypedArg(clrType, PackManifestValidator.CoerceToClrValue(clrType, rawVal));
+                }
+                else
+                {
+                    var constVal = spec.Const ?? WorkflowValue.Null;
+                    result[i] = new IpcTypedArg(clrType, PackManifestValidator.CoerceToClrValue(clrType, constVal));
                 }
             }
             else if (!string.IsNullOrWhiteSpace(spec.Param))

@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Numerics;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AetherFlow.Core.Model;
 
@@ -123,7 +125,7 @@ public static partial class PackManifestValidator
 {
     public static readonly IReadOnlySet<string> SupportedClrTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "void", "bool", "int", "uint", "long", "float", "double", "string", "vec3", "json"
+        "void", "bool", "byte", "ushort", "int", "uint", "long", "float", "double", "string", "vec3", "vec3?", "vec3[]", "json"
     };
 
     public static IReadOnlyList<string> Validate(PackManifest manifest)
@@ -254,7 +256,7 @@ public static partial class PackManifestValidator
             if (ipcArgs.Count > 8)
                 errors.Add($"Pack node '{typeId}' has {ipcArgs.Count} IPC arguments (maximum is 8).");
 
-            ValidateArgs(ipcArgs, $"node '{typeId}' ipc.args", errors);
+            ValidateArgs(ipcArgs, seenParams, $"node '{typeId}' ipc.args", errors);
 
             if (string.Equals(mode, "startAndPoll", StringComparison.OrdinalIgnoreCase))
             {
@@ -264,6 +266,12 @@ public static partial class PackManifestValidator
                 }
                 else
                 {
+                    if (!string.IsNullOrWhiteSpace(node.Ipc.Poll.WhenParamTrue))
+                    {
+                        var whenParam = node.Ipc.Poll.WhenParamTrue.Trim();
+                        if (!seenParams.Contains(whenParam))
+                            errors.Add($"Pack node '{typeId}' ipc.poll.whenParamTrue references unknown parameter '{whenParam}'.");
+                    }
                     if (string.IsNullOrWhiteSpace(node.Ipc.Poll.Gate))
                         errors.Add($"Pack node '{typeId}' ipc.poll must specify a non-empty gate.");
                     if (!SupportedClrTypes.Contains(node.Ipc.Poll.ReturnType ?? string.Empty) ||
@@ -274,7 +282,7 @@ public static partial class PackManifestValidator
                     var pollArgs = node.Ipc.Poll.Args ?? [];
                     if (pollArgs.Count > 8)
                         errors.Add($"Pack node '{typeId}' ipc.poll has {pollArgs.Count} IPC arguments (maximum is 8).");
-                    ValidateArgs(pollArgs, $"node '{typeId}' ipc.poll.args", errors);
+                    ValidateArgs(pollArgs, seenParams, $"node '{typeId}' ipc.poll.args", errors);
                 }
             }
         }
@@ -348,7 +356,11 @@ public static partial class PackManifestValidator
         }
     }
 
-    private static void ValidateArgs(List<PackIpcArgManifest> args, string scope, List<string> errors)
+    private static void ValidateArgs(
+        List<PackIpcArgManifest> args,
+        HashSet<string> declaredParams,
+        string scope,
+        List<string> errors)
     {
         for (var i = 0; i < args.Count; i++)
         {
@@ -359,12 +371,61 @@ public static partial class PackManifestValidator
                 continue;
             }
 
-            if (!SupportedClrTypes.Contains(arg.ClrType ?? string.Empty) ||
-                string.Equals(arg.ClrType, "void", StringComparison.OrdinalIgnoreCase))
+            var clrType = (arg.ClrType ?? string.Empty).Trim().ToLowerInvariant();
+            if (!SupportedClrTypes.Contains(clrType) || clrType == "void")
             {
                 errors.Add($"{scope}[{i}] has unsupported clrType '{arg.ClrType}'.");
+                continue;
+            }
+
+            var hasParam = !string.IsNullOrWhiteSpace(arg.Param);
+            var hasConst = arg.Const.HasValue;
+            var hasVec3Axes = arg.X.HasValue || arg.Y.HasValue || arg.Z.HasValue;
+
+            if (clrType is "vec3" or "vec3?")
+            {
+                if (!hasParam && !hasConst && !hasVec3Axes)
+                    errors.Add($"{scope}[{i}] must specify 'param', 'const', or vec3 components ('x', 'y', 'z').");
+            }
+            else if (!hasParam && !hasConst)
+            {
+                errors.Add($"{scope}[{i}] must specify at least one of 'param' or 'const'.");
+            }
+
+            if (hasParam)
+            {
+                var paramKey = arg.Param!.Trim();
+                if (!declaredParams.Contains(paramKey))
+                    errors.Add($"{scope}[{i}] references unknown parameter '{paramKey}'.");
+            }
+
+            if (clrType is "vec3" or "vec3?")
+            {
+                ValidateVec3Axis(arg.X, "x", declaredParams, scope, i, errors);
+                ValidateVec3Axis(arg.Y, "y", declaredParams, scope, i, errors);
+                ValidateVec3Axis(arg.Z, "z", declaredParams, scope, i, errors);
             }
         }
+    }
+
+    private static void ValidateVec3Axis(
+        WorkflowValue? axis,
+        string axisName,
+        HashSet<string> declaredParams,
+        string scope,
+        int index,
+        List<string> errors)
+    {
+        if (axis is not { Kind: WorkflowValueKind.String } strVal)
+            return;
+
+        var trimmed = (strVal.StringValue ?? string.Empty).Trim();
+        if (!trimmed.StartsWith('$'))
+            return;
+
+        var refParam = trimmed[1..].Trim();
+        if (refParam.Length == 0 || !declaredParams.Contains(refParam))
+            errors.Add($"{scope}[{index}].{axisName} references unknown parameter '{refParam}'.");
     }
 
     public static bool TryParseFieldType(string? raw, out ParameterFieldType fieldType)
@@ -408,6 +469,8 @@ public static partial class PackManifestValidator
     public static object? CoerceToClrValue(string clrType, WorkflowValue value) => clrType.Trim().ToLowerInvariant() switch
     {
         "bool" => value.AsBool(),
+        "byte" => (byte)Math.Clamp(value.AsInt(), byte.MinValue, byte.MaxValue),
+        "ushort" => (ushort)Math.Clamp(value.AsInt(), ushort.MinValue, ushort.MaxValue),
         "int" => (int)Math.Clamp(value.AsInt(), int.MinValue, int.MaxValue),
         "uint" => (uint)Math.Clamp(value.AsInt(), 0L, uint.MaxValue),
         "long" => value.AsInt(),
@@ -416,32 +479,64 @@ public static partial class PackManifestValidator
         "string" => value.AsString(),
         "json" => value.Kind == WorkflowValueKind.Json ? value.AsString() : WorkflowJson.Serialize(value),
         "vec3" => TryCoerceVector3(value),
+        "vec3?" => TryCoerceNullableVector3(value),
+        "vec3[]" => TryCoerceVector3List(value),
         _ => value.AsString()
     };
 
+    private static Vector3? TryCoerceNullableVector3(WorkflowValue value)
+    {
+        if (value.Kind == WorkflowValueKind.Null)
+            return null;
+        if (value.Kind == WorkflowValueKind.String && string.IsNullOrWhiteSpace(value.StringValue))
+            return null;
+        if (value.TryGetJsonRoot(out var root) && root.ValueKind == JsonValueKind.Null)
+            return null;
+        return TryCoerceVector3(value);
+    }
+
+    private static List<Vector3> TryCoerceVector3List(WorkflowValue value)
+    {
+        var list = new List<Vector3>();
+        if (!value.TryGetJsonRoot(out var root) || root.ValueKind != JsonValueKind.Array)
+            return list;
+
+        foreach (var elem in root.EnumerateArray())
+        {
+            if (elem.ValueKind == JsonValueKind.Object)
+                list.Add(ReadVector3Object(elem));
+        }
+        return list;
+    }
+
     private static Vector3 TryCoerceVector3(WorkflowValue value)
     {
-        if (value.TryGetJsonRoot(out var root) && root.ValueKind == System.Text.Json.JsonValueKind.Object)
-        {
-            float ReadAxis(string axis)
-            {
-                foreach (var prop in root.EnumerateObject())
-                {
-                    if (string.Equals(prop.Name, axis, StringComparison.OrdinalIgnoreCase) &&
-                        prop.Value.ValueKind == System.Text.Json.JsonValueKind.Number &&
-                        prop.Value.TryGetDouble(out var d))
-                    {
-                        return (float)d;
-                    }
-                }
-                return 0f;
-            }
-
-            return new Vector3(ReadAxis("x"), ReadAxis("y"), ReadAxis("z"));
-        }
+        if (value.TryGetJsonRoot(out var root) && root.ValueKind == JsonValueKind.Object)
+            return ReadVector3Object(root);
 
         return Vector3.Zero;
     }
+
+    private static Vector3 ReadVector3Object(JsonElement root)
+    {
+        float ReadAxis(string axis)
+        {
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, axis, StringComparison.OrdinalIgnoreCase) &&
+                    prop.Value.ValueKind == JsonValueKind.Number &&
+                    prop.Value.TryGetDouble(out var d))
+                {
+                    return float.IsFinite((float)d) ? (float)d : 0f;
+                }
+            }
+            return 0f;
+        }
+
+        return new Vector3(ReadAxis("x"), ReadAxis("y"), ReadAxis("z"));
+    }
+
+    private static float SanitizeFloat(float value) => float.IsFinite(value) ? value : 0f;
 
     public static WorkflowValue CoerceFromClrValue(string returnType, object? raw)
     {
@@ -452,18 +547,40 @@ public static partial class PackManifestValidator
         return rt switch
         {
             "bool" => WorkflowValue.FromBool(Convert.ToBoolean(raw, CultureInfo.InvariantCulture)),
+            "byte" => WorkflowValue.FromInt(Convert.ToByte(raw, CultureInfo.InvariantCulture)),
+            "ushort" => WorkflowValue.FromInt(Convert.ToUInt16(raw, CultureInfo.InvariantCulture)),
             "int" => WorkflowValue.FromInt(Convert.ToInt64(raw, CultureInfo.InvariantCulture)),
             "uint" => WorkflowValue.FromInt(Convert.ToInt64(raw, CultureInfo.InvariantCulture)),
             "long" => WorkflowValue.FromInt(Convert.ToInt64(raw, CultureInfo.InvariantCulture)),
             "float" => WorkflowValue.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture)),
             "double" => WorkflowValue.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture)),
-            "vec3" when raw is Vector3 v => WorkflowValue.FromJson(
-                string.Create(CultureInfo.InvariantCulture, $"{{\"x\":{v.X},\"y\":{v.Y},\"z\":{v.Z}}}")),
+            "vec3" or "vec3?" when raw is Vector3 v => WorkflowValue.FromJson(
+                string.Create(CultureInfo.InvariantCulture, $"{{\"x\":{SanitizeFloat(v.X)},\"y\":{SanitizeFloat(v.Y)},\"z\":{SanitizeFloat(v.Z)}}}")),
+            "vec3[]" when raw is IEnumerable<Vector3> vecs => SerializeVector3List(vecs),
             "json" => raw is string js && WorkflowValue.TryParseJsonStrict(js, out var parsed, out _)
                 ? parsed
                 : WorkflowValue.FromString(Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty),
             _ => WorkflowValue.FromString(Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty)
         };
+    }
+
+    private static WorkflowValue SerializeVector3List(IEnumerable<Vector3> vecs)
+    {
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            writer.WriteStartArray();
+            foreach (var v in vecs)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("x", SanitizeFloat(v.X));
+                writer.WriteNumber("y", SanitizeFloat(v.Y));
+                writer.WriteNumber("z", SanitizeFloat(v.Z));
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
+        return WorkflowValue.FromJson(Encoding.UTF8.GetString(ms.ToArray()));
     }
 
     [GeneratedRegex("^[a-z0-9][a-z0-9_-]{0,47}$")]

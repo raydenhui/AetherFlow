@@ -33,8 +33,13 @@ public sealed class DalamudDynamicIpcInvoker : IBatchIpcInvoker
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
     }
 
+    internal int DelegateCacheCount => _delegateCache.Count;
+
     public void InvalidatePluginCache()
         => Volatile.Write(ref _pluginCacheExpiresAt, 0);
+
+    public void ClearDelegateCache()
+        => _delegateCache.Clear();
 
     public bool IsPluginLoaded(string pluginInternalName)
     {
@@ -282,6 +287,8 @@ public sealed class DalamudDynamicIpcInvoker : IBatchIpcInvoker
     private static Type ResolveClrType(string clrType) => (clrType ?? string.Empty).Trim().ToLowerInvariant() switch
     {
         "bool" => typeof(bool),
+        "byte" => typeof(byte),
+        "ushort" => typeof(ushort),
         "int" => typeof(int),
         "uint" => typeof(uint),
         "long" => typeof(long),
@@ -290,6 +297,8 @@ public sealed class DalamudDynamicIpcInvoker : IBatchIpcInvoker
         "string" => typeof(string),
         "json" => typeof(string),
         "vec3" => typeof(Vector3),
+        "vec3?" => typeof(Vector3?),
+        "vec3[]" => typeof(List<Vector3>),
         _ => throw new IpcInvocationException("IPC_TYPE_ERROR", $"Unsupported IPC wire type '{clrType}'.")
     };
 }

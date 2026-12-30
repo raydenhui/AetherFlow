@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Nodes;
@@ -95,10 +96,120 @@ public sealed class DeclarativePackManager : IExtensionHost, IDisposable
         return list;
     }
 
+    public IReadOnlyList<SamplePackInfo> ListSamplePacks()
+    {
+        var samples = SamplePackCatalog.GetSamples();
+        var records = Volatile.Read(ref _loadedRecords);
+        if (records.Count == 0)
+            return samples;
+
+        var result = new SamplePackInfo[samples.Count];
+        for (var i = 0; i < samples.Count; i++)
+        {
+            var sample = samples[i];
+            var installed = false;
+            for (var j = 0; j < records.Count; j++)
+            {
+                var rec = records[j];
+                if (string.Equals(rec.Id, sample.PackId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rec.SourceFile, sample.FileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    installed = true;
+                    break;
+                }
+            }
+
+            result[i] = installed ? sample with { Installed = true } : sample;
+        }
+
+        return result;
+    }
+
+    public PackInstallResult InstallSamplePack(string packId, bool overwrite = false)
+    {
+        if (!SamplePackCatalog.TryGetSampleJson(packId, out _, out var rawJson))
+            throw new InvalidOperationException($"Unknown sample pack '{packId}'.");
+
+        return ImportPackJson(rawJson, overwrite);
+    }
+
+    public PackInstallResult ImportPackJson(string rawJson, bool overwrite = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            throw new InvalidOperationException("Pack JSON cannot be empty.");
+
+        var byteCount = Encoding.UTF8.GetByteCount(rawJson);
+        if (byteCount > 1024 * 1024)
+            throw new InvalidOperationException($"Pack JSON exceeds the 1 MiB limit ({byteCount} bytes).");
+
+        PackManifest? manifest;
+        try
+        {
+            manifest = WorkflowJson.Deserialize<PackManifest>(rawJson);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Malformed pack JSON: {ex.Message}", ex);
+        }
+
+        if (manifest is null)
+            throw new InvalidOperationException("Empty or null JSON pack manifest.");
+
+        var validationErrors = PackManifestValidator.Validate(manifest);
+        if (validationErrors.Count > 0)
+            throw new InvalidOperationException("Invalid pack manifest: " + string.Join(" ", validationErrors));
+
+        var packId = manifest.PackId.Trim();
+        var fileName = $"{packId}.pack.json";
+        var baseDir = Path.GetFullPath(PacksDirectory);
+        var baseWithSep = baseDir.EndsWith(Path.DirectorySeparatorChar)
+            ? baseDir
+            : baseDir + Path.DirectorySeparatorChar;
+        var destPath = Path.GetFullPath(Path.Combine(baseDir, fileName));
+        if (!destPath.StartsWith(baseWithSep, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new InvalidOperationException($"Invalid pack destination path for '{packId}'.");
+
+        lock (_gate)
+        {
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(DeclarativePackManager));
+
+            Directory.CreateDirectory(baseDir);
+            if (!overwrite && File.Exists(destPath))
+                throw new InvalidOperationException($"Pack '{fileName}' already exists. Enable Overwrite to replace it.");
+
+            var tmpPath = Path.Combine(baseDir, $".{fileName}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.WriteAllText(tmpPath, rawJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tmpPath, destPath, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                        File.Delete(tmpPath);
+                }
+                catch
+                {
+                    // Best-effort cleanup of temp file.
+                }
+                throw;
+            }
+        }
+
+        var updated = ReloadPacks();
+        return new PackInstallResult(true, packId, manifest.Name.Trim(), fileName, updated);
+    }
+
     public IReadOnlyList<ExtensionSummary> ReloadPacks()
     {
         if (_ipc is IBatchIpcInvoker batchIpc)
+        {
             batchIpc.InvalidatePluginCache();
+            batchIpc.ClearDelegateCache();
+        }
 
         List<LoadedPackRecord> nextRecords = [];
         List<PackStatePollSpec> nextPollSpecs = [];

@@ -41,6 +41,7 @@ pwsh -File scripts/Build.ps1 -Configuration Release
 - [docs/workflow-schema.md](docs/workflow-schema.md) — Workflow JSON v1 schema, expression language, and 21 built-in nodes.
 - [docs/web-editor.md](docs/web-editor.md) — Web Studio layout, wire routing, and pure ES module design.
 - [docs/examples/packs/README.md](docs/examples/packs/README.md) — Tier 1 Declarative JSON/IPC packs (`vnavmesh` and `Lifestream` samples).
+- [docs/extensions-guide.md](docs/extensions-guide.md) — Complete Tier 1 pack and Tier 3 standalone IPC addon developer guide ([addon sample](docs/examples/addon/README.md)).
 - [docs/testing.md](docs/testing.md) — Offline xUnit and Node.js suites plus manual in-game checklist.
 - [docs/logging-and-performance.md](docs/logging-and-performance.md) — `< 0.5 ms` main-thread budget and Wine/Linux rules.
 

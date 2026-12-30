@@ -1021,6 +1021,271 @@ public sealed class WorkflowTemplatesAndShareCodecTests : IDisposable
         Assert.True(pf.HasChatSenderFilter);
     }
 
+    [Fact]
+    public void ShareCodec_BundleRoundTrip_NestedChildrenCyclesSanitizeAndMaxLimit()
+    {
+        var childB = new WorkflowGraph
+        {
+            Id = "child-b",
+            Name = "Child B",
+            TriggersEnabled = true,
+            Triggers = [new WorkflowTrigger { Id = "tb", Kind = WorkflowTriggerKind.Chat, ChatPattern = "b", SenderFilter = "Bob" }],
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "c_back", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("parent-a") } }
+            ],
+            Edges = [new WorkflowEdge { Id = "eb", FromNode = "s", FromPort = "exec.out", ToNode = "c_back", ToPort = "exec.in" }]
+        };
+        var childA = new WorkflowGraph
+        {
+            Id = "child-a",
+            Name = "Child A",
+            TriggersEnabled = true,
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "cb", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("child-b") } }
+            ],
+            Edges = [new WorkflowEdge { Id = "ea", FromNode = "s", FromPort = "exec.out", ToNode = "cb", ToPort = "exec.in" }]
+        };
+        var parent = new WorkflowGraph
+        {
+            Id = "parent-a",
+            Name = "Parent A",
+            TriggersEnabled = true,
+            Triggers = [new WorkflowTrigger { Id = "tp", Kind = WorkflowTriggerKind.Chat, ChatPattern = "p", SenderFilter = "Alice" }],
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "ca", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("child-a") } },
+                new WorkflowNode { Id = "dyn", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("{{ vars.target }}") } }
+            ],
+            Edges = [new WorkflowEdge { Id = "ep", FromNode = "s", FromPort = "exec.out", ToNode = "ca", ToPort = "exec.in" }]
+        };
+
+        var map = new Dictionary<string, WorkflowGraph>(StringComparer.OrdinalIgnoreCase)
+        {
+            [parent.Id] = parent,
+            [childA.Id] = childA,
+            [childB.Id] = childB
+        };
+        var resolver = new StubWorkflowResolver(map);
+
+        var bundleCode = WorkflowShareCodec.EncodeBundle("parent-a", resolver, sanitize: true);
+        Assert.True(WorkflowShareCodec.IsBundleShareCode(bundleCode));
+        Assert.False(WorkflowShareCodec.IsShareCode(bundleCode));
+
+        Assert.True(WorkflowShareCodec.TryDecodeAnyInput(bundleCode, out var single, out var bundle, out var fmt, out var err), err);
+        Assert.Null(single);
+        Assert.Equal("bundle", fmt);
+        Assert.NotNull(bundle);
+        Assert.Equal("parent-a", bundle!.RootWorkflowId);
+        Assert.Equal(3, bundle.Workflows.Count);
+        Assert.All(bundle.Workflows, static wf => Assert.False(wf.TriggersEnabled));
+        Assert.All(bundle.Workflows.SelectMany(static wf => wf.Triggers ?? []), static t => Assert.Null(t.SenderFilter));
+
+        // TryDecodeInput (single-workflow API) must reject AF1B cleanly.
+        Assert.False(WorkflowShareCodec.TryDecodeInput(bundleCode, out _, out _, out var singleErr));
+        Assert.Contains("AF1B:", singleErr, StringComparison.Ordinal);
+
+        // > 16 workflows rejected on encode.
+        var bigMap = new Dictionary<string, WorkflowGraph>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i <= WorkflowShareCodec.MaxBundleWorkflows; i++)
+        {
+            var id = $"wf-{i}";
+            var nodes = new List<WorkflowNode> { new() { Id = "s", Type = "core.start" } };
+            if (i < WorkflowShareCodec.MaxBundleWorkflows)
+                nodes.Add(new WorkflowNode { Id = "next", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString($"wf-{i + 1}") } });
+            bigMap[id] = new WorkflowGraph { Id = id, Name = id, Nodes = nodes };
+        }
+        Assert.Throws<InvalidOperationException>(() => WorkflowShareCodec.EncodeBundle("wf-0", new StubWorkflowResolver(bigMap)));
+    }
+
+    [Fact]
+    public void ShareCodec_BundleBombGuardsAndMalformedPayloads_FailCleanly()
+    {
+        var bombRaw = new byte[2 * 1024 * 1024];
+        Array.Fill(bombRaw, (byte)'B');
+        using var ms = new MemoryStream();
+        using (var deflate = new DeflateStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+            deflate.Write(bombRaw, 0, bombRaw.Length);
+        var bombCode = WorkflowShareCodec.BundlePrefix + ToBase64Url(ms.ToArray());
+        Assert.False(WorkflowShareCodec.TryDecodeBundle(bombCode, out _, out var bombErr));
+        Assert.Contains("1024 KiB", bombErr, StringComparison.OrdinalIgnoreCase);
+
+        var oversizedCompressed = WorkflowShareCodec.BundlePrefix + new string('A', (WorkflowShareCodec.MaxCompressedBytes * 4 / 3) + 64);
+        Assert.False(WorkflowShareCodec.TryDecodeBundle(oversizedCompressed, out _, out var compErr));
+        Assert.Contains("256 KiB", compErr, StringComparison.OrdinalIgnoreCase);
+
+        string EncodeRawJson(string json)
+        {
+            using var rawMs = new MemoryStream();
+            using (var df = new DeflateStream(rawMs, CompressionLevel.SmallestSize, leaveOpen: true))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                df.Write(bytes, 0, bytes.Length);
+            }
+            return WorkflowShareCodec.BundlePrefix + ToBase64Url(rawMs.ToArray());
+        }
+
+        Assert.False(WorkflowShareCodec.TryDecodeBundle(EncodeRawJson("""{"bundleVersion":2,"rootWorkflowId":"a","workflows":[]}"""), out _, out _));
+        Assert.False(WorkflowShareCodec.TryDecodeBundle(EncodeRawJson("""{"bundleVersion":1,"rootWorkflowId":"missing","workflows":[{"schemaVersion":1,"id":"a","name":"A","variables":{},"nodes":[],"edges":[]}]}"""), out _, out _));
+        Assert.False(WorkflowShareCodec.TryDecodeBundle(EncodeRawJson("""{"bundleVersion":1,"rootWorkflowId":"a","workflows":[{"schemaVersion":1,"id":"a","name":"A","variables":{},"nodes":[],"edges":[]},{"schemaVersion":1,"id":"A","name":"Dup","variables":{},"nodes":[],"edges":[]}]}"""), out _, out _));
+    }
+
+    [Fact]
+    public void AnalyzeBundlePreflight_OverlaysBundledChildrenAndFlagsExternalMissingAndConflicts()
+    {
+        var child = new WorkflowGraph
+        {
+            Id = "bundled-child",
+            Name = "Bundled Child",
+            Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+        };
+        var parent = new WorkflowGraph
+        {
+            Id = "bundle-root",
+            Name = "Bundle Root",
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "ok_sub", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("bundled-child") } },
+                new WorkflowNode { Id = "ext_sub", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("external-missing") } }
+            ],
+            Edges =
+            [
+                new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "ok_sub", ToPort = "exec.in" },
+                new WorkflowEdge { Id = "e2", FromNode = "ok_sub", FromPort = "exec.out", ToNode = "ext_sub", ToPort = "exec.in" }
+            ]
+        };
+        var bundle = new WorkflowShareBundle { RootWorkflowId = "bundle-root", Workflows = [parent, child] };
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "bundled-child" };
+
+        var pf = WorkflowShareCodec.AnalyzeBundlePreflight(bundle, new BuiltInNodeRegistry(), null, existing);
+        Assert.True(pf.IsBundle);
+        Assert.Equal("bundle", pf.Format);
+        Assert.True(pf.IdConflict);
+        Assert.Equal(["external-missing"], pf.MissingSubWorkflowIds);
+        Assert.DoesNotContain("bundled-child", pf.MissingSubWorkflowIds);
+        Assert.Equal(2, pf.BundleWorkflows!.Count);
+        Assert.True(pf.BundleWorkflows[0].IsRoot);
+        Assert.False(pf.BundleWorkflows[0].IdConflict);
+        Assert.False(pf.BundleWorkflows[1].IsRoot);
+        Assert.True(pf.BundleWorkflows[1].IdConflict);
+    }
+
+    [Fact]
+    public void WorkflowRepository_ImportBundle_IsAtomicRemapsRefsSupportsSkipAndDisarmsTriggers()
+    {
+        var repo = new WorkflowRepository(_tempDir);
+        var child = new WorkflowGraph
+        {
+            Id = "sub-step",
+            Name = "Sub Step",
+            TriggersEnabled = true,
+            Nodes = [new WorkflowNode { Id = "s", Type = "core.start" }]
+        };
+        var parent = new WorkflowGraph
+        {
+            Id = "main-flow",
+            Name = "Main Flow",
+            TriggersEnabled = true,
+            Nodes =
+            [
+                new WorkflowNode { Id = "s", Type = "core.start" },
+                new WorkflowNode { Id = "call", Type = "core.subWorkflow", Config = new() { ["workflowId"] = WorkflowValue.FromString("sub-step") } }
+            ],
+            Edges = [new WorkflowEdge { Id = "e1", FromNode = "s", FromPort = "exec.out", ToNode = "call", ToPort = "exec.in" }]
+        };
+
+        var bundleCode = WorkflowShareCodec.EncodeBundle(parent, new StubWorkflowResolver(new Dictionary<string, WorkflowGraph>(StringComparer.OrdinalIgnoreCase)
+        {
+            [parent.Id] = parent,
+            [child.Id] = child
+        }));
+
+        // Pre-create conflicting child so atomic check rejects with ZERO partial writes.
+        repo.Save(child with { Name = "Existing Child" });
+        Assert.Throws<InvalidOperationException>(() => repo.ImportBundle(bundleCode));
+        Assert.Null(repo.Get("main-flow"));
+        Assert.Equal("Existing Child", repo.Get("sub-step")!.Name);
+
+        // Rename both -> parent's static subWorkflow reference is rewritten to sub-step-v2 automatically.
+        var renamed = repo.ImportBundle(bundleCode, [
+            new WorkflowRepository.BundleWorkflowResolution("main-flow", "main-flow-v2"),
+            new WorkflowRepository.BundleWorkflowResolution("sub-step", "sub-step-v2")
+        ]);
+        Assert.Equal("main-flow-v2", renamed.RootWorkflow.Id);
+        Assert.Equal(2, renamed.ImportedWorkflows.Count);
+        Assert.Equal("sub-step-v2", repo.Get("main-flow-v2")!.Nodes.Single(static n => n.Id == "call").Config["workflowId"].AsString());
+        Assert.False(repo.Get("main-flow-v2")!.TriggersEnabled);
+        Assert.False(repo.Get("sub-step-v2")!.TriggersEnabled);
+
+        // Skip child -> existing child preserved untouched.
+        var skipped = repo.ImportBundle(bundleCode, [
+            new WorkflowRepository.BundleWorkflowResolution("main-flow", "main-flow-v3"),
+            new WorkflowRepository.BundleWorkflowResolution("sub-step", "sub-step", Skip: true)
+        ]);
+        Assert.Equal(["sub-step"], skipped.SkippedIds);
+        Assert.Equal("Existing Child", repo.Get("sub-step")!.Name);
+        Assert.NotNull(repo.Get("main-flow-v3"));
+    }
+
+    [Fact]
+    public void WorkflowSchemaMigration_AndJsonExtensionData_PreserveUnknownFieldsAcrossRoundTrips()
+    {
+        Assert.False(WorkflowSchemaMigration.DeserializeAndMigrate("[]").Success);
+        Assert.False(WorkflowSchemaMigration.DeserializeAndMigrate("""{"schemaVersion":0,"id":"a","name":"A"}""").Success);
+        Assert.False(WorkflowSchemaMigration.DeserializeAndMigrate("""{"schemaVersion":99,"id":"a","name":"A"}""").Success);
+        Assert.False(WorkflowSchemaMigration.DeserializeAndMigrate("""{"schemaVersion":"1","id":"a","name":"A"}""").Success);
+
+        const string jsonWithExtras = """
+            {
+              "schemaVersion": 1,
+              "id": "ext-data-wf",
+              "name": "Ext Data",
+              "futureGraphField": { "nested": true },
+              "variables": {},
+              "nodes": [
+                {
+                  "id": "s",
+                  "type": "core.start",
+                  "position": { "x": 10, "y": 20 },
+                  "config": {},
+                  "resilience": {},
+                  "futureNodeFlag": 42
+                }
+              ],
+              "edges": []
+            }
+            """;
+
+        var migrated = WorkflowSchemaMigration.DeserializeAndMigrate(jsonWithExtras);
+        Assert.True(migrated.Success, migrated.Error);
+        Assert.False(migrated.Migrated);
+        Assert.Equal(1, migrated.OriginalSchemaVersion);
+
+        var cloned = WorkflowGraphEditor.Clone(migrated.Workflow!);
+        Assert.True(cloned.ExtensionData!.ContainsKey("futureGraphField"));
+        Assert.True(cloned.Nodes[0].ExtensionData!.ContainsKey("futureNodeFlag"));
+
+        var af1 = WorkflowShareCodec.Encode(cloned);
+        Assert.True(WorkflowShareCodec.TryDecodeShareCode(af1, out var decodedAf1, out var err1), err1);
+        Assert.True(decodedAf1!.ExtensionData!.GetValueOrDefault("futureGraphField").GetProperty("nested").GetBoolean());
+        Assert.Equal(42, decodedAf1.Nodes[0].ExtensionData!.GetValueOrDefault("futureNodeFlag").GetInt32());
+
+        var af1b = WorkflowShareCodec.EncodeBundle(cloned, null);
+        Assert.True(WorkflowShareCodec.TryDecodeBundle(af1b, out var decodedBundle, out var err2), err2);
+        Assert.True(decodedBundle!.Workflows[0].ExtensionData!.ContainsKey("futureGraphField"));
+        Assert.Equal(42, decodedBundle.Workflows[0].Nodes[0].ExtensionData!.GetValueOrDefault("futureNodeFlag").GetInt32());
+    }
+
+    private sealed class StubWorkflowResolver(IReadOnlyDictionary<string, WorkflowGraph> map) : AetherFlow.Core.Abstractions.IWorkflowResolver
+    {
+        public WorkflowGraph? Get(string id) => map.TryGetValue(id, out var wf) ? wf : null;
+    }
+
     public void Dispose()
     {
         try

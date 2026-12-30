@@ -50,6 +50,8 @@ public interface IBatchIpcInvoker : IIpcInvoker
         CancellationToken ct);
 
     void InvalidatePluginCache() { }
+
+    void ClearDelegateCache() { }
 }
 
 public sealed record ExternalStateFieldDescriptor(
@@ -129,6 +131,14 @@ public interface IExtensionHost
     IReadOnlyList<ExtensionSummary> ListExtensions();
 
     IReadOnlyList<ExtensionSummary> ReloadPacks();
+
+    IReadOnlyList<SamplePackInfo> ListSamplePacks() => SamplePackCatalog.GetSamples();
+
+    PackInstallResult InstallSamplePack(string packId, bool overwrite = false)
+        => throw new NotSupportedException("Sample pack installation is not supported by this extension host.");
+
+    PackInstallResult ImportPackJson(string rawJson, bool overwrite = false)
+        => throw new NotSupportedException("Pack import is not supported by this extension host.");
 
     event Action? ExtensionsChanged;
 }

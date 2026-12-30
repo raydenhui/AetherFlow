@@ -29,6 +29,9 @@ public sealed record WorkflowNode
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Disabled { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; init; }
 }
 
 public sealed record WorkflowEdge
@@ -80,6 +83,9 @@ public sealed partial record WorkflowGraph
         get => _annotations is { Count: > 0 } ? _annotations : null;
         init => _annotations = value is { Count: > 0 } ? value : null;
     }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; init; }
 
     public static bool IsValidId(string? id)
         => !string.IsNullOrWhiteSpace(id) && SafeIdRegex().IsMatch(id);
