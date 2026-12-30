@@ -441,7 +441,8 @@ public sealed class LocalWebBridgeSecurityTests : IDisposable
         {
             Assert.True(schemas.RootElement.GetProperty("ok").GetBoolean());
             var arr = schemas.RootElement.GetProperty("result");
-            Assert.Equal(21, arr.GetArrayLength());
+            Assert.Equal(22, arr.GetArrayLength());
+            Assert.Contains(arr.EnumerateArray(), s => s.GetProperty("typeId").GetString() == "core.code");
             Assert.Contains(arr.EnumerateArray(), s => s.GetProperty("typeId").GetString() == "game.completeTurnIn");
             var closeSchema = arr.EnumerateArray().Single(s => s.GetProperty("typeId").GetString() == "game.closeAddons");
             var addonNamesParam = closeSchema.GetProperty("parameters").EnumerateArray().Single(p => p.GetProperty("key").GetString() == "addonNames");

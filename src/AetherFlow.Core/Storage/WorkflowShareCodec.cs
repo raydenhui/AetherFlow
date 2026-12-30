@@ -20,6 +20,13 @@ public sealed record WorkflowPreflightItemRef(
     uint ItemId,
     string? Name = null);
 
+public sealed record WorkflowPreflightCodeNode(
+    string NodeId,
+    string? Label,
+    string ScriptPreview,
+    int ScriptLength,
+    string? WorkflowId = null);
+
 public sealed record WorkflowShareBundle
 {
     public const int CurrentBundleVersion = 1;
@@ -45,7 +52,8 @@ public sealed record WorkflowBundleEntryPreflight(
     bool HadTriggersEnabled,
     bool HasChatSenderFilter,
     bool CanRun,
-    IReadOnlyList<ValidationIssue> ValidationIssues);
+    IReadOnlyList<ValidationIssue> ValidationIssues,
+    int CodeNodeCount = 0);
 
 public sealed record WorkflowImportPreflight(
     string Format,
@@ -72,7 +80,9 @@ public sealed record WorkflowImportPreflight(
     bool HadTriggersEnabled = false,
     bool HasChatSenderFilter = false,
     bool IsBundle = false,
-    IReadOnlyList<WorkflowBundleEntryPreflight>? BundleWorkflows = null);
+    IReadOnlyList<WorkflowBundleEntryPreflight>? BundleWorkflows = null,
+    int CodeNodeCount = 0,
+    IReadOnlyList<WorkflowPreflightCodeNode>? CodeNodes = null);
 
 /// <summary>
 /// Compact share-code codec (`AF1:&lt;base64url(deflate(minifiedJson))&gt;` and `AF1B:` sub-workflow bundles)
@@ -681,6 +691,7 @@ public static class WorkflowShareCodec
         var subWfSeen = new HashSet<string>(StringComparer.Ordinal);
         var missingSubWfIds = new List<string>();
         var missingSubWfSeen = new HashSet<string>(StringComparer.Ordinal);
+        var codeNodes = new List<WorkflowPreflightCodeNode>();
 
         var loadedPacks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (registry is not null)
@@ -748,6 +759,17 @@ public static class WorkflowShareCodec
                 subWfIds.Add(target);
                 if (resolver is not null && resolver.Get(target) is null && missingSubWfSeen.Add(target))
                     missingSubWfIds.Add(target);
+            }
+
+            if (string.Equals(node.Type, "core.code", StringComparison.Ordinal))
+            {
+                var rawScript = Nodes.CodeNodeHandler.GetRawScript(node);
+                codeNodes.Add(new WorkflowPreflightCodeNode(
+                    NodeId: node.Id,
+                    Label: string.IsNullOrWhiteSpace(node.Label) ? null : node.Label,
+                    ScriptPreview: FormatScriptPreview(rawScript),
+                    ScriptLength: rawScript.Length,
+                    WorkflowId: null));
             }
         }
 
@@ -828,7 +850,35 @@ public static class WorkflowShareCodec
             TriggerKinds: triggerKinds,
             HotkeyChords: hotkeyChords,
             HadTriggersEnabled: workflow.TriggersEnabled,
-            HasChatSenderFilter: hasChatSenderFilter);
+            HasChatSenderFilter: hasChatSenderFilter,
+            CodeNodeCount: codeNodes.Count,
+            CodeNodes: codeNodes.Count > 0 ? codeNodes : null);
+    }
+
+    private static string FormatScriptPreview(string script)
+    {
+        const int maxChars = 300;
+        const int maxLines = 8;
+
+        if (string.IsNullOrEmpty(script))
+            return string.Empty;
+
+        var normalized = script.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+        var lines = normalized.Split('\n');
+        var truncated = false;
+        if (lines.Length > maxLines)
+        {
+            normalized = string.Join('\n', lines[..maxLines]);
+            truncated = true;
+        }
+
+        if (normalized.Length > maxChars)
+        {
+            normalized = normalized[..maxChars];
+            truncated = true;
+        }
+
+        return truncated ? normalized + "..." : normalized;
     }
 
     /// <summary>
@@ -865,6 +915,7 @@ public static class WorkflowShareCodec
         var triggerKinds = new HashSet<string>(StringComparer.Ordinal);
         var hotkeyChords = new HashSet<string>(StringComparer.Ordinal);
         var allIssues = new List<ValidationIssue>();
+        var allCodeNodes = new List<WorkflowPreflightCodeNode>();
 
         WorkflowImportPreflight? rootPf = null;
         var totalNodes = 0;
@@ -902,7 +953,8 @@ public static class WorkflowShareCodec
                 HadTriggersEnabled: pf.HadTriggersEnabled,
                 HasChatSenderFilter: pf.HasChatSenderFilter,
                 CanRun: pf.CanRun,
-                ValidationIssues: pf.ValidationIssues));
+                ValidationIssues: pf.ValidationIssues,
+                CodeNodeCount: pf.CodeNodeCount));
 
             totalNodes += pf.NodeCount;
             totalEdges += pf.EdgeCount;
@@ -927,6 +979,11 @@ public static class WorkflowShareCodec
             if (pf.HotkeyChords is not null)
             {
                 foreach (var h in pf.HotkeyChords) hotkeyChords.Add(h);
+            }
+            if (pf.CodeNodes is not null)
+            {
+                foreach (var cn in pf.CodeNodes)
+                    allCodeNodes.Add(cn with { WorkflowId = wf.Id });
             }
             foreach (var iss in pf.ValidationIssues)
                 allIssues.Add(iss with { Message = $"[{wf.Id}] {iss.Message}" });
@@ -964,7 +1021,9 @@ public static class WorkflowShareCodec
             HadTriggersEnabled: anyHadTriggersEnabled,
             HasChatSenderFilter: anyChatSenderFilter,
             IsBundle: true,
-            BundleWorkflows: entries);
+            BundleWorkflows: entries,
+            CodeNodeCount: allCodeNodes.Count,
+            CodeNodes: allCodeNodes.Count > 0 ? allCodeNodes : null);
     }
 
     private sealed class BundleOverlayWorkflowResolver : IWorkflowResolver

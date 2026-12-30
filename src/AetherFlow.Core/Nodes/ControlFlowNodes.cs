@@ -714,7 +714,7 @@ public sealed class ReturnNodeHandler : INodeHandler, INodeValidator
             new ParameterDefinition(
                 "returnFields",
                 "Return Fields (JSON)",
-                ParameterFieldType.String,
+                ParameterFieldType.Code,
                 WorkflowValue.FromString("{}"),
                 false,
                 "Optional JSON object mapping output field names to expressions or {{ templates }} (e.g. {\"done\": \"true\", \"count\": \"vars.completed\"}).")

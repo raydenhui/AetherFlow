@@ -361,6 +361,7 @@
   "node.core.return.name": "提前返回 (Return)",
   "node.core.setVariable.name": "设置变量",
   "node.core.transform.name": "字段编辑与数据转换",
+  "node.core.code.name": "运行代码 (JavaScript)",
   "node.core.log.name": "输出日志消息",
   "node.game.interactNpc.name": "与 NPC 交互",
   "node.game.talkAdvance.name": "推进对话 (Talk)",
@@ -383,5 +384,7 @@
   "preflight.bundleWorkflows": "组合包中的工作流",
   "preflight.skipExisting": "跳过",
   "preflight.rootBadge": "主流程",
-  "preflight.childBadge": "子流程"
+  "preflight.childBadge": "子流程",
+  "preflight.codeNodes": "内嵌 JavaScript 节点",
+  "preflight.codeAuditWarning": "导入前请审查下方内嵌代码。脚本在禁用 CLR、只读状态且具备严格时间与内存限制的沙盒中运行。"
 }

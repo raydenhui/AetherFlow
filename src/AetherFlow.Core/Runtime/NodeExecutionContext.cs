@@ -63,6 +63,8 @@ public sealed class NodeExecutionContext
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, WorkflowValue>> NodeOutputs => _nodeOutputs;
     public IReadOnlyDictionary<string, WorkflowValue>? LastNodeOutputs => _lastNodeOutputs;
     public WorkflowValue? TriggerValue => _triggerValue;
+    public WorkflowValue? CurrentItem => _currentItem;
+    public long? CurrentIndex => _currentIndex;
 
     public ExpressionContext CreateExpressionContext(
         WorkflowValue? before = null,

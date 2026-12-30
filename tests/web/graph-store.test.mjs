@@ -439,6 +439,10 @@ test('parseConfigValue preserves {{ }} templates and coerces int, float, and boo
   assert.equal(parseConfigValue('true', 'bool'), true);
   assert.equal(parseConfigValue('FALSE', 'bool'), false);
   assert.equal(parseConfigValue('not-a-number', 'int'), 'not-a-number');
+  assert.equal(parseConfigValue('42', 'code'), '42');
+  assert.equal(parseConfigValue('true', 'code'), 'true');
+  assert.equal(parseConfigValue('return { a: "{{ raw }}" };\n// line 2', 'code'), 'return { a: "{{ raw }}" };\n// line 2');
+  assert.equal(parseConfigValue(null, 'code'), '');
 });
 
 test('computeFitView frames nodes within clamped zoom [0.35, 1.0] and handles empty graphs', () => {

@@ -53,7 +53,7 @@ Web Studio opens in your browser at `http://127.0.0.1:38412/?token=<session-toke
 
 Key areas in Web Studio:
 
-- **Workflows Dashboard:** View all saved workflows, health badges, execution history, and the 21 built-in nodes catalog.
+- **Workflows Dashboard:** View all saved workflows, health badges, execution history, and the 22 built-in nodes catalog.
 - **Starter Templates Gallery:** Click **Templates** to create a workflow from 5 verified starter blueprints.
 - **Canvas Editor:** Drag nodes, draw or style wires, set breakpoints, run **Dry Run** or **Test This Node**, and inspect live pin outputs.
 - **Share Codes & Import Preflight:** Export compact `AF1:` share codes or JSON files. Importing runs a read-only preflight check first so you can review packs, NPC/Item IDs, sub-workflows, and conflicts before saving.
@@ -75,7 +75,7 @@ AetherFlow includes built-in safety guards and an immediate stop path:
 
 ## 5. Optional Extension Packs (`vnavmesh`, `Lifestream`)
 
-AetherFlow works standalone with 21 built-in nodes. To add pathfinding or teleport nodes without installing extra C# addons, use Tier 1 Declarative JSON/IPC Packs:
+AetherFlow works standalone with 22 built-in nodes. To add pathfinding or teleport nodes without installing extra C# addons, use Tier 1 Declarative JSON/IPC Packs:
 
 1. Open **Settings -> Extensions & Packs** in `/af` or Web Studio and copy the `<PluginConfigDir>/packs/` folder path.
 2. Copy `vnavmesh.pack.json` or `lifestream.pack.json` from `docs/examples/packs/` into `<PluginConfigDir>/packs/`.

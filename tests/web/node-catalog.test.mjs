@@ -297,9 +297,10 @@ test('100 seeded multi-pack node catalogs satisfy grouping, count, uniqueness, a
   }
 });
 
-test('NODE_GUIDE_META covers all 21 built-in node IDs with concise shortDesc', () => {
+test('NODE_GUIDE_META covers all 22 built-in node IDs with concise shortDesc', () => {
   const keys = Object.keys(NODE_GUIDE_META);
-  assert.equal(keys.length, 21);
+  assert.equal(keys.length, 22);
+  assert.ok(NODE_GUIDE_META['core.code']);
   assert.ok(NODE_GUIDE_META['game.completeTurnIn']);
   for (const key of keys) {
     const meta = NODE_GUIDE_META[key];
@@ -307,6 +308,25 @@ test('NODE_GUIDE_META covers all 21 built-in node IDs with concise shortDesc', (
     assert.ok(Array.isArray(meta.outputs));
     assert.ok(Array.isArray(meta.errors));
   }
+});
+
+test('buildNodeCatalogItem formats ParameterFieldType.Code as Code with fixed exprMode', () => {
+  const item = buildNodeCatalogItem({
+    typeId: 'core.code',
+    displayName: 'Code (JavaScript)',
+    category: 'State & Data',
+    description: 'Runs sandboxed JS.',
+    accentColor: '#f59e0b',
+    execInputs: [{ id: 'exec.in', label: 'In' }],
+    execOutputs: [{ id: 'exec.out', label: 'Out' }, { id: 'exec.error', label: 'OnError' }],
+    parameters: [
+      { key: 'script', label: 'JavaScript', fieldType: 'code', defaultValue: 'return { ok: true };', allowExpression: false }
+    ]
+  });
+
+  assert.equal(item.parameters[0].fieldType, 'code');
+  assert.equal(item.parameters[0].typeLabel, 'Code');
+  assert.equal(item.parameters[0].exprMode, 'fixed');
 });
 
 test('groupNodeCatalog places Quests & Turn-In right after NPC & UI and preserves visibleWhen metadata', () => {

@@ -858,6 +858,9 @@ public static class WorkflowValidator
             case "core.transform":
                 Nodes.TransformNodeHandler.ValidateParameters(node, context, issues);
                 break;
+            case "core.code":
+                Nodes.CodeNodeHandler.ValidateParameters(node, context, issues);
+                break;
             case "core.return":
                 Nodes.ReturnNodeHandler.ValidateParameters(node, context, issues);
                 break;
@@ -888,7 +891,8 @@ public static class WorkflowValidator
     private static bool IsStructuredJsonConfigParam(string nodeType, string paramKey)
         => (string.Equals(nodeType, "core.subWorkflow", StringComparison.Ordinal) && string.Equals(paramKey, "inputBindings", StringComparison.Ordinal))
         || (string.Equals(nodeType, "core.transform", StringComparison.Ordinal) && string.Equals(paramKey, "fields", StringComparison.Ordinal))
-        || (string.Equals(nodeType, "core.return", StringComparison.Ordinal) && string.Equals(paramKey, "returnFields", StringComparison.Ordinal));
+        || (string.Equals(nodeType, "core.return", StringComparison.Ordinal) && string.Equals(paramKey, "returnFields", StringComparison.Ordinal))
+        || (string.Equals(nodeType, "core.code", StringComparison.Ordinal) && string.Equals(paramKey, "script", StringComparison.Ordinal));
 
     internal static void ValidateJsonObjectFieldExpressions(
         string nodeId,

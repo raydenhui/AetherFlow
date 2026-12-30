@@ -39,6 +39,7 @@ public sealed class BuiltInNodeRegistry : INodeRegistry
             new ReturnNodeHandler(),
             new SetVariableNodeHandler(),
             new TransformNodeHandler(),
+            new CodeNodeHandler(),
             new LogNodeHandler(),
             new InteractNpcNodeHandler(),
             new TalkAdvanceNodeHandler(),

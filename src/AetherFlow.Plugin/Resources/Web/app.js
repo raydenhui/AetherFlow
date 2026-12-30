@@ -4214,9 +4214,12 @@ function buildInlineQuickEditor(node, schema) {
           if (getSingleSelectedNodeId() === node.id) renderInspector();
         });
       } else {
+        const isCode = p.fieldType === 'code';
         const isExpr = String(val ?? '').includes('{{') || p.fieldType === 'expression';
-        field.innerHTML = `<label><span>${escapeHtml(p.label)}</span><span class="mono inline-fx-tag ${isExpr ? '' : 'hidden'}" style="color:var(--accent);font-size:9.5px;">fx</span></label><input class="inline-field-input ${isExpr ? 'is-expr' : ''}" data-inline-param="${escapeHtml(p.key)}" value="${escapeHtml(String(val ?? ''))}" />`;
-        const inlineInp = field.querySelector('input');
+        field.innerHTML = isCode
+          ? `<label><span>${escapeHtml(p.label)}</span><span class="mono inline-fx-tag" style="color:var(--accent);font-size:9.5px;">code</span></label><textarea class="inline-field-input mono code-editor-inline" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" data-inline-param="${escapeHtml(p.key)}">${escapeHtml(String(val ?? ''))}</textarea>`
+          : `<label><span>${escapeHtml(p.label)}</span><span class="mono inline-fx-tag ${isExpr ? '' : 'hidden'}" style="color:var(--accent);font-size:9.5px;">fx</span></label><input class="inline-field-input ${isExpr ? 'is-expr' : ''}" data-inline-param="${escapeHtml(p.key)}" value="${escapeHtml(String(val ?? ''))}" />`;
+        const inlineInp = field.querySelector('input, textarea');
         inlineInp.addEventListener('input', (e) => {
           const prevCfg = (store.getNode(node.id)?.config) || {};
           const prevVis = (schema.parameters || [])
@@ -4227,9 +4230,11 @@ function buildInlineQuickEditor(node, schema) {
           const nextVis = (schema.parameters || [])
             .map((sp) => (isParameterVisible(sp, nextCfg, schema.parameters || []) ? '1' : '0'))
             .join('');
-          const exprNow = String(e.target.value).includes('{{') || p.fieldType === 'expression';
-          e.target.classList.toggle('is-expr', exprNow);
-          field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
+          const exprNow = !isCode && (String(e.target.value).includes('{{') || p.fieldType === 'expression');
+          if (!isCode) {
+            e.target.classList.toggle('is-expr', exprNow);
+            field.querySelector('.inline-fx-tag')?.classList.toggle('hidden', !exprNow);
+          }
           syncInlineVisibility(true);
           if (prevVis !== nextVis) {
             if (getSingleSelectedNodeId() === node.id) renderInspector();
@@ -6415,10 +6420,13 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       group.innerHTML = `<div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label></div><select class="input">${p.options.map((o) => `<option value="${escapeHtml(o.value)}" ${String(val) === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>${p.description ? `<div class="field-help">${escapeHtml(p.description)}</div>` : ''}`;
       group.querySelector('select').addEventListener('change', (e) => { store.updateNode(node.id, { config: { [p.key]: e.target.value } }); syncParamVisibility(); onAnyChange(); });
     } else {
-      const isExprMode = p.fieldType === 'expression' || String(val ?? '').includes('{{');
-      const modeToggle = p.allowExpression && p.fieldType !== 'expression'
+      const isCodeField = p.fieldType === 'code';
+      const isExprMode = !isCodeField && (p.fieldType === 'expression' || String(val ?? '').includes('{{'));
+      const modeToggle = p.allowExpression && p.fieldType !== 'expression' && !isCodeField
         ? `<div class="mode-pill"><button type="button" class="mode-btn ${!isExprMode ? 'active' : ''}" data-mode="fixed">Fixed</button><button type="button" class="mode-btn ${isExprMode ? 'active' : ''}" data-mode="expr">Expr</button></div>`
-        : (p.fieldType === 'expression' ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Expression</span>` : '');
+        : (p.fieldType === 'expression'
+            ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Expression</span>`
+            : (isCodeField ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:600;">Code</span>` : ''));
       const actionBtnHtml = p.fieldType === 'npcPicker'
         ? `<button type="button" class="btn btn-xs picker-btn">${escapeHtml(t('insp.pickTarget', null, 'Pick Target'))}</button>`
         : (p.fieldType === 'addonPicker'
@@ -6437,17 +6445,20 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
         : (p.fieldType === 'workflowPicker'
             ? `<div class="wf-picker-wrap" style="margin-top:6px;"><input type="search" class="input wf-picker-search" placeholder="${escapeHtml(t('subwf.searchPlaceholder', null, 'Search workflows by name or ID...'))}" /><select class="input wf-picker-select"><option value="">${escapeHtml(t('subwf.chooseTarget', null, '-- Choose saved sub-workflow --'))}</option></select><div class="wf-contract-panel hidden"></div></div>`
             : '');
-      const supportsLiveExpr = p.fieldType === 'expression' || Boolean(p.allowExpression);
+      const supportsLiveExpr = !isCodeField && (p.fieldType === 'expression' || Boolean(p.allowExpression));
       const previewRowHtml = supportsLiveExpr
         ? `<div class="expr-preview-row${isExprMode ? '' : ' hidden'}"><button type="button" class="btn btn-xs btn-expr-eval" title="Evaluate against live game state (Ctrl+Enter)">${escapeHtml(t('insp.evaluate', null, 'Evaluate'))}</button><span class="expr-preview-pill">Ctrl+Enter to preview</span></div>`
         : '';
       const varChipsHtml = (showQuickVarChips && p.allowExpression && wfVars.length > 0)
-        ? `<div class="quick-vars${isExprMode ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
+        ? `<div class="quick-vars${isExprMode || isCodeField ? '' : ' hidden'}">${wfVars.map((v) => `<button type="button" class="quick-var-chip" data-var="${escapeHtml(v)}">vars.${escapeHtml(v)}</button>`).join('')}</div>`
         : '';
       const isMultilineField = p.key === 'localePatterns';
-      const inputHtml = isMultilineField
-        ? `<textarea class="input mono ${isExprMode ? 'is-expression' : ''}" rows="3" placeholder="en=Tradecraft Leves&#10;zh-TW=製作理符&#10;ja=製作稼業">${escapeHtml(String(val ?? ''))}</textarea>`
-        : `<input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />`;
+      const codePlaceholder = p.key === 'script' ? 'return { ok: true };' : '{"key": "expression"}';
+      const inputHtml = isCodeField
+        ? `<textarea class="input mono code-editor" rows="6" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="${escapeHtml(codePlaceholder)}">${escapeHtml(String(val ?? ''))}</textarea>`
+        : (isMultilineField
+            ? `<textarea class="input mono ${isExprMode ? 'is-expression' : ''}" rows="3" placeholder="en=Tradecraft Leves&#10;zh-TW=製作理符&#10;ja=製作稼業">${escapeHtml(String(val ?? ''))}</textarea>`
+            : `<input class="input ${isExprMode ? 'is-expression' : ''}" value="${escapeHtml(String(val ?? ''))}" />`);
 
       group.innerHTML = `
         <div class="field-label-row"><label class="field-label">${escapeHtml(p.label)}</label>${modeToggle}</div>
@@ -6608,7 +6619,7 @@ function buildParameterFormControls(container, node, schema, { onAnyChange, show
       }
       group.querySelectorAll('.quick-var-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
-          const tokenText = p.fieldType === 'expression' ? `vars.${chip.dataset.var}` : `{{ vars.${chip.dataset.var} }}`;
+          const tokenText = (p.fieldType === 'expression' || p.fieldType === 'code') ? `vars.${chip.dataset.var}` : `{{ vars.${chip.dataset.var} }}`;
           const s = inp.selectionStart ?? inp.value.length;
           const ePos = inp.selectionEnd ?? inp.value.length;
           inp.value = inp.value.slice(0, s) + tokenText + inp.value.slice(ePos);
@@ -7001,7 +7012,7 @@ function renderStudioOutput(nodeId) {
 function insertIntoActiveInput(rawExpr) {
   if (state.activeInputEl && document.body.contains(state.activeInputEl.input)) {
     const { input, fieldType } = state.activeInputEl;
-    const text = fieldType === 'expression' ? rawExpr : `{{ ${rawExpr} }}`;
+    const text = (fieldType === 'expression' || fieldType === 'code') ? rawExpr : `{{ ${rawExpr} }}`;
     const s = input.selectionStart ?? input.value.length;
     const ePos = input.selectionEnd ?? input.value.length;
     input.value = input.value.slice(0, s) + text + input.value.slice(ePos);
@@ -8791,6 +8802,23 @@ function renderImportPreflightReview(pf) {
         <div class="preflight-section-title" style="color:var(--warning-text);">${escapeHtml(t('preflight.triggers', null, 'Triggers'))} (${triggerCount})</div>
         <div class="preflight-chips">${kindChips}${hotkeyChips}${enabledChip}${senderChip}</div>
         <div style="margin-top:6px;font-size:11.5px;color:var(--text-secondary);">${escapeHtml(t('preflight.triggersDisarmedNote', null, 'Imported workflows always save with triggers disabled until you explicitly enable them.'))}</div>
+      </div>
+    `);
+  }
+
+  const codeNodeCount = Number(pf.codeNodeCount || 0);
+  if (codeNodeCount > 0) {
+    const codeNodes = Array.isArray(pf.codeNodes) ? pf.codeNodes.slice(0, 6) : [];
+    const codeItemsHtml = codeNodes.map((cn) => {
+      const wfPrefix = cn.workflowId ? `[${cn.workflowId}] ` : '';
+      const heading = `${wfPrefix}${cn.label || cn.nodeId} (${cn.nodeId}) · ${cn.scriptLength || 0} chars`;
+      return `<div class="preflight-code-item"><div class="preflight-code-meta">${escapeHtml(heading)}</div><pre class="preflight-code-preview">${escapeHtml(cn.scriptPreview || '')}</pre></div>`;
+    }).join('');
+    sections.push(`
+      <div class="preflight-section" style="border-color:var(--warning-border);">
+        <div class="preflight-section-title" style="color:var(--warning-text);">${escapeHtml(t('preflight.codeNodes', null, 'Embedded JavaScript Nodes'))} (${codeNodeCount})</div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(t('preflight.codeAuditWarning', null, 'Review embedded code below before importing. Scripts run in a zero-CLR sandbox with read-only state and strict time/memory limits.'))}</div>
+        ${codeItemsHtml}
       </div>
     `);
   }
