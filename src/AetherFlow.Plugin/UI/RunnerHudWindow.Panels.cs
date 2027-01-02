@@ -4,6 +4,7 @@ using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
 using AetherFlow.Core.Runtime;
+using AetherFlow.Core.Web;
 
 namespace AetherFlow.Plugin.UI;
 
@@ -16,8 +17,17 @@ public sealed partial class RunnerHudWindow
     private static readonly string[] EdgeStyleSettingOptions = ["bezier", "step", "straight"];
     private static readonly string[] WheelModeOptions = ["zoom", "auto", "pan"];
     private static readonly int[] WatchdogThresholdPresets = [50, 100, 250, 500, 1000];
+    private static readonly TimeSpan LanStatusRefreshInterval = TimeSpan.FromSeconds(3);
 
     private int? _selectedTelemetryFrameDepth;
+    private IReadOnlyList<PrivateNetworkInterface> _cachedLanInterfaces = [];
+    private RemoteStatusSnapshot? _cachedLanStatus;
+    private (RemotePairingCodeResponse Info, QrMatrix Matrix)? _activePairingQr;
+    private readonly Dictionary<string, string> _deviceRenameInputs = new(StringComparer.Ordinal);
+    private string? _editingDeviceId;
+    private int? _lanPortDraft;
+    private int _lanRefreshInFlight;
+    private long _lastLanStatusPollTimestamp;
 
     private static string FormatLogLevelOption(string level) => level.ToUpperInvariant() switch
     {
@@ -1587,6 +1597,10 @@ public sealed partial class RunnerHudWindow
 
         ImGui.Spacing();
 
+        DrawLanRemoteSettingsCard(snap);
+
+        ImGui.Spacing();
+
         UiTheme.DrawCard(IconFont, "settingsStudioCard", T("hud.studioCard"), () =>
         {
             var timeout = snap.DefaultNodeTimeoutMs;
@@ -1863,6 +1877,381 @@ public sealed partial class RunnerHudWindow
 
             DrawImportPackPopup();
         }
+    }
+
+    private void RequestLanRemoteRefresh(bool includeInterfaces)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (Interlocked.CompareExchange(ref _lanRefreshInFlight, 1, 0) != 0)
+            return;
+
+        Volatile.Write(ref _lastLanStatusPollTimestamp, Stopwatch.GetTimestamp());
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+
+                if (includeInterfaces)
+                {
+                    var interfaces = LanNetworkDiscovery.DiscoverPrivateInterfaces();
+                    Volatile.Write(ref _cachedLanInterfaces, interfaces);
+                }
+
+                var status = _webBridge.GetLanRemoteStatus();
+                Volatile.Write(ref _cachedLanStatus, status);
+                if (!status.IsRunning || status.ActivePairing is null)
+                    PostUi(() => _activePairingQr = null);
+            }
+            catch
+            {
+                // Keep last known cached LAN snapshot on transient discovery errors.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _lanRefreshInFlight, 0);
+            }
+        });
+    }
+
+    private void DrawLanRemoteSettingsCard(PluginSettingsSnapshot snap)
+    {
+        var lastPoll = Volatile.Read(ref _lastLanStatusPollTimestamp);
+        if (lastPoll == 0 || Stopwatch.GetElapsedTime(lastPoll) >= LanStatusRefreshInterval)
+            RequestLanRemoteRefresh(includeInterfaces: lastPoll == 0);
+
+        UiTheme.DrawCard(IconFont, "settingsLanRemoteCard", T("hud.lanRemoteCard"), () =>
+        {
+            var lanEnabled = snap.LanRemoteEnabled;
+            if (ImGui.Checkbox($"{T("remote.enableLan")}###setLanEnabled", ref lanEnabled))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemoteEnabled = lanEnabled });
+
+            ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.WarningColor);
+            ImGui.TextWrapped(T("remote.lanWarning"));
+            ImGui.PopStyleColor();
+
+            ImGui.Spacing();
+
+            var interfaces = Volatile.Read(ref _cachedLanInterfaces);
+            var selectedAddr = snap.LanRemoteBindAddress ?? string.Empty;
+            var preview = T("remote.autoAddress");
+            if (!string.IsNullOrEmpty(selectedAddr))
+            {
+                var match = interfaces.FirstOrDefault(i => string.Equals(i.Address, selectedAddr, StringComparison.OrdinalIgnoreCase));
+                preview = match is not null
+                    ? $"{match.Address} ({match.Name} · {match.Kind})"
+                    : $"{selectedAddr} (Configured)";
+            }
+
+            var refreshWidth = UiTheme.Scale(82f);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(T("remote.bindAddress"));
+            ImGui.SetNextItemWidth(Math.Max(UiTheme.Scale(200f), ImGui.GetContentRegionAvail().X - refreshWidth - UiTheme.Scale(8f)));
+            if (ImGui.BeginCombo("###setLanBind", preview))
+            {
+                if (ImGui.Selectable($"{T("remote.autoAddress")}###lanBindAuto", string.IsNullOrEmpty(selectedAddr)))
+                    _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemoteBindAddress = string.Empty });
+
+                foreach (var iface in interfaces)
+                {
+                    var isSel = string.Equals(selectedAddr, iface.Address, StringComparison.OrdinalIgnoreCase);
+                    var suffix = iface.IsPreferred ? " *" : string.Empty;
+                    if (ImGui.Selectable($"{iface.Address} ({iface.Name} · {iface.Kind}){suffix}###lanBind_{iface.Address}", isSel))
+                        _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemoteBindAddress = iface.Address });
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button($"{T("common.refresh")}###lanRefreshIfaces", new Vector2(refreshWidth, 0f)))
+                RequestLanRemoteRefresh(includeInterfaces: true);
+
+            ImGui.Spacing();
+
+            var lanPort = _lanPortDraft ?? snap.LanRemotePort;
+            ImGui.SetNextItemWidth(UiTheme.Scale(160f));
+            if (ImGui.InputInt($"{T("remote.port")} (1024-65535)###setLanPort", ref lanPort))
+                _lanPortDraft = lanPort;
+            if (ImGui.IsItemDeactivatedAfterEdit() && _lanPortDraft is int committedPort)
+            {
+                _lanPortDraft = null;
+                var clamped = Math.Clamp(committedPort, PluginSettingsSnapshot.MinWebServerPort, PluginSettingsSnapshot.MaxWebServerPort);
+                if (clamped != snap.LanRemotePort)
+                    _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemotePort = clamped });
+            }
+            else if (!ImGui.IsItemActive() && _lanPortDraft is not null)
+            {
+                _lanPortDraft = null;
+            }
+            ImGui.TextDisabled(T("remote.firewallHint", snap.LanRemotePort));
+
+            ImGui.Spacing();
+
+            var allowTriggers = snap.LanRemoteAllowTriggerArming;
+            if (ImGui.Checkbox($"{T("remote.allowTriggerArming")}###setLanTriggers", ref allowTriggers))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemoteAllowTriggerArming = allowTriggers });
+
+            var allowStep = snap.LanRemoteAllowDebugStep;
+            if (ImGui.Checkbox($"{T("remote.allowDebugStep")}###setLanStep", ref allowStep))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemoteAllowDebugStep = allowStep });
+
+            var persistDevices = snap.LanRemotePersistPairedDevices;
+            if (ImGui.Checkbox($"{T("remote.persistDevices")}###setLanPersist", ref persistDevices))
+                _settingsBridge.UpdateSettings(new PluginSettingsUpdate { LanRemotePersistPairedDevices = persistDevices });
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+
+            var status = Volatile.Read(ref _cachedLanStatus);
+            var isRunning = _webBridge.IsLanRemoteRunning;
+            var remoteUrl = _webBridge.LanRemoteUrl ?? status?.RemoteUrl;
+            var lastError = _webBridge.LanLastError ?? status?.LastError;
+
+            if (isRunning && !string.IsNullOrEmpty(remoteUrl))
+                UiTheme.DrawStatusPill(UiTheme.ActiveGreenColor, T("remote.listeningOn", remoteUrl));
+            else
+                UiTheme.DrawStatusPill(UiTheme.MutedTextColor, T("remote.stopped"));
+
+            if (!string.IsNullOrWhiteSpace(lastError))
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.ErrorColor);
+                ImGui.TextWrapped(lastError);
+                ImGui.PopStyleColor();
+            }
+
+            ImGui.Spacing();
+
+            ImGui.BeginDisabled(!isRunning);
+            if (UiTheme.DrawAccentButton($"{T("remote.pairPhone")}###lanPairBtn"))
+            {
+                RunBackgroundIo(() =>
+                {
+                    var created = _webBridge.CreateLanPairingCode();
+                    var nextStatus = _webBridge.GetLanRemoteStatus();
+                    Volatile.Write(ref _cachedLanStatus, nextStatus);
+                    PostUi(() => _activePairingQr = created);
+                    return "Generated LAN Phone Remote pairing QR code.";
+                });
+            }
+            ImGui.EndDisabled();
+
+            ImGui.SameLine();
+            var loopbackRemoteUrl = _webBridge.RemoteLoopbackUrl;
+            ImGui.BeginDisabled(string.IsNullOrWhiteSpace(loopbackRemoteUrl));
+            if (ImGui.Button("Copy Remote URL (Loopback)###lanCopyLoopback") && !string.IsNullOrWhiteSpace(loopbackRemoteUrl))
+            {
+                ImGui.SetClipboardText(loopbackRemoteUrl);
+                SetFeedback("Copied loopback Phone Remote URL (for Tailscale/SSH) to clipboard.", isError: false);
+            }
+            ImGui.EndDisabled();
+
+            if (!isRunning)
+                _activePairingQr = null;
+
+            if (_activePairingQr is { } qr)
+                DrawPairingQrCode(qr);
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+
+            DrawPairedDevicesList(status?.Devices ?? []);
+        }, FontAwesomeIcon.MobileAlt);
+    }
+
+    private void DrawPairingQrCode((RemotePairingCodeResponse Info, QrMatrix Matrix) qr)
+    {
+        var remainingSec = (int)Math.Ceiling((qr.Info.ExpiresAtUtc - DateTimeOffset.UtcNow).TotalSeconds);
+        if (remainingSec <= 0)
+        {
+            _activePairingQr = null;
+            return;
+        }
+
+        const int quietZone = 4;
+        var matrix = qr.Matrix;
+        var totalModules = matrix.Size + (quietZone * 2);
+        var modulePx = MathF.Max(3f, MathF.Floor(UiTheme.Scale(200f) / totalModules));
+        var totalPx = totalModules * modulePx;
+
+        ImGui.Spacing();
+        var cursor = ImGui.GetCursorScreenPos();
+        var originX = MathF.Floor(cursor.X);
+        var originY = MathF.Floor(cursor.Y);
+        var drawList = ImGui.GetWindowDrawList();
+        var white = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f));
+        var black = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1f));
+
+        drawList.AddRectFilled(
+            new Vector2(originX, originY),
+            new Vector2(originX + totalPx, originY + totalPx),
+            white);
+
+        for (var y = 0; y < matrix.Size; y++)
+        {
+            var x = 0;
+            while (x < matrix.Size)
+            {
+                if (!matrix.Get(x, y))
+                {
+                    x++;
+                    continue;
+                }
+
+                var runStart = x;
+                while (x < matrix.Size && matrix.Get(x, y))
+                    x++;
+
+                var rx0 = originX + (runStart + quietZone) * modulePx;
+                var ry0 = originY + (y + quietZone) * modulePx;
+                var rx1 = originX + (x + quietZone) * modulePx;
+                drawList.AddRectFilled(new Vector2(rx0, ry0), new Vector2(rx1, ry0 + modulePx), black);
+            }
+        }
+
+        ImGui.Dummy(new Vector2(totalPx, totalPx));
+        ImGui.TextColored(remainingSec <= 20 ? UiTheme.WarningColor : UiTheme.ActiveGreenColor, T("remote.qrExpiresIn", remainingSec));
+
+        if (ImGui.Button($"{T("remote.copyPairUrl")}###lanCopyPairUrl"))
+        {
+            ImGui.SetClipboardText(qr.Info.Url);
+            SetFeedback("Copied pairing URL to clipboard.", isError: false);
+        }
+        ImGui.SameLine();
+        if (ImGui.Button($"{T("hud.dismiss")}###lanDismissQr"))
+            _activePairingQr = null;
+    }
+
+    private void DrawPairedDevicesList(IReadOnlyList<RemoteDeviceSnapshot> devices)
+    {
+        ImGui.TextColored(UiTheme.SectionColor, $"{T("remote.pairedDevices")} ({devices.Count})");
+        if (devices.Count > 0)
+        {
+            ImGui.SameLine();
+            if (UiTheme.DrawDangerButton($"{T("remote.disconnectAll")}###lanDisconnectAll"))
+            {
+                RunBackgroundIo(() =>
+                {
+                    var count = _webBridge.RevokeAllLanDevices();
+                    Volatile.Write(ref _cachedLanStatus, _webBridge.GetLanRemoteStatus());
+                    PostUi(() =>
+                    {
+                        _activePairingQr = null;
+                        _editingDeviceId = null;
+                        _deviceRenameInputs.Clear();
+                    });
+                    return $"Disconnected and revoked {count} paired device(s).";
+                });
+            }
+        }
+
+        if (devices.Count == 0)
+        {
+            ImGui.TextDisabled(T("remote.noPairedDevices"));
+            return;
+        }
+
+        if (!ImGui.BeginTable("###lanDevicesTable", 3,
+                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+        {
+            return;
+        }
+
+        ImGui.TableSetupColumn("Device", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(112f));
+        ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scale(176f));
+        ImGui.TableHeadersRow();
+
+        foreach (var dev in devices)
+        {
+            ImGui.TableNextRow();
+            ImGui.PushID(dev.DeviceId);
+
+            ImGui.TableNextColumn();
+            if (string.Equals(_editingDeviceId, dev.DeviceId, StringComparison.Ordinal))
+            {
+                if (!_deviceRenameInputs.TryGetValue(dev.DeviceId, out var draft))
+                    draft = dev.Label;
+                ImGui.SetNextItemWidth(-1f);
+                if (ImGui.InputText("##devRename", ref draft, 48))
+                    _deviceRenameInputs[dev.DeviceId] = draft;
+            }
+            else
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(dev.Label);
+                ImGui.SameLine();
+                ImGui.TextDisabled($"({dev.RemoteIp})");
+            }
+
+            ImGui.TableNextColumn();
+            UiTheme.DrawStatusPill(
+                dev.IsConnected ? UiTheme.ActiveGreenColor : UiTheme.MutedTextColor,
+                dev.IsConnected ? T("remote.connected") : T("remote.offline"));
+
+            ImGui.TableNextColumn();
+            if (string.Equals(_editingDeviceId, dev.DeviceId, StringComparison.Ordinal))
+            {
+                if (UiTheme.DrawAccentButton($"{T("nav.save")}###devSave"))
+                {
+                    var targetId = dev.DeviceId;
+                    var nextLabel = (_deviceRenameInputs.TryGetValue(targetId, out var d) ? d : dev.Label).Trim();
+                    if (!string.IsNullOrEmpty(nextLabel))
+                    {
+                        RunBackgroundIo(() =>
+                        {
+                            var updated = _webBridge.RenameLanDevice(targetId, nextLabel);
+                            Volatile.Write(ref _cachedLanStatus, _webBridge.GetLanRemoteStatus());
+                            PostUi(() =>
+                            {
+                                _editingDeviceId = null;
+                                _deviceRenameInputs.Remove(targetId);
+                            });
+                            return updated is not null
+                                ? $"Renamed paired device to '{updated.Label}'."
+                                : "Paired device no longer exists.";
+                        });
+                    }
+                }
+                ImGui.SameLine();
+                if (ImGui.Button($"{T("common.cancel")}###devCancel"))
+                {
+                    _editingDeviceId = null;
+                    _deviceRenameInputs.Remove(dev.DeviceId);
+                }
+            }
+            else
+            {
+                if (ImGui.Button($"{T("remote.rename")}###devRenameBtn"))
+                {
+                    _editingDeviceId = dev.DeviceId;
+                    _deviceRenameInputs[dev.DeviceId] = dev.Label;
+                }
+                ImGui.SameLine();
+                if (UiTheme.DrawDangerButton($"{T("remote.revoke")}###devRevokeBtn"))
+                {
+                    var targetId = dev.DeviceId;
+                    var devLabel = dev.Label;
+                    RunBackgroundIo(() =>
+                    {
+                        var revoked = _webBridge.RevokeLanDevice(targetId);
+                        Volatile.Write(ref _cachedLanStatus, _webBridge.GetLanRemoteStatus());
+                        return revoked
+                            ? $"Revoked paired device '{devLabel}'."
+                            : $"Device '{devLabel}' was already revoked.";
+                    });
+                }
+            }
+
+            ImGui.PopID();
+        }
+
+        ImGui.EndTable();
     }
 
     private void TryStartSelectedWorkflow(

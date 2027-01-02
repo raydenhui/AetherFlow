@@ -329,7 +329,11 @@ public sealed partial class RunnerHudWindow : Window, IDisposable
     private void DrawSidebarItem(NavSection section, FontAwesomeIcon icon, string label, string? badge = null)
     {
         if (UiTheme.DrawSidebarNavItem(IconFont, NavIds[(int)section], icon, label, _selectedSection == section, badge: badge))
+        {
             _selectedSection = section;
+            if (section == NavSection.Settings)
+                RequestLanRemoteRefresh(includeInterfaces: true);
+        }
     }
 
     private void DrawContentArea()

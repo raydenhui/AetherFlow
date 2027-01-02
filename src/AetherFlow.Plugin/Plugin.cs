@@ -58,6 +58,10 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Dictionary<string, (byte[] Bytes, string ContentType)> _embeddedWebAssets;
     private readonly ConcurrentQueue<SlashCommandFeedback> _pendingChatFeedback = new();
     private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly SemaphoreSlim _lanRemoteGate = new(1, 1);
+    private readonly object _lanRemoteConfigLock = new();
+    private (bool Enabled, string BindAddress, int Port) _lastObservedLanConfig;
+    private (bool Enabled, string BindAddress, int Port) _lastLanRemoteConfig;
     private int _disposed;
 
     public Plugin()
@@ -150,7 +154,8 @@ public sealed class Plugin : IDalamudPlugin
             historyStore: _historyStore,
             triggerEngine: _triggerEngine,
             extensionHost: _extensionHost,
-            emergencyStop: _emergencyStop);
+            emergencyStop: _emergencyStop,
+            remoteDevicesPath: Path.Combine(configDir, "remote-devices.json"));
 
         // Register Tier 3 AetherFlow.* IPC CallGates first; broadcast OnHostReady only after initial Tier 1 packs load.
         _addonIpcHost.Start(broadcastOnHostReady: false);
@@ -181,6 +186,14 @@ public sealed class Plugin : IDalamudPlugin
             catch (Exception ex)
             {
                 _log.Error(ex, "Failed to start local web bridge.", "WebBridge");
+            }
+
+            if (_config.LanRemoteEnabled)
+            {
+                var initialSnap = _settingsBridge.GetSettings();
+                lock (_lanRemoteConfigLock)
+                    _lastObservedLanConfig = (initialSnap.LanRemoteEnabled, initialSnap.LanRemoteBindAddress, initialSnap.LanRemotePort);
+                _ = ReconcileLanRemoteAsync(initialSnap);
             }
         }
 
@@ -238,6 +251,102 @@ public sealed class Plugin : IDalamudPlugin
         _runner.StuckWatchdogThreshold = snapshot.StuckWatchdogThreshold;
         _runner.SetMaxLogsPerRunRecord(snapshot.MaxLogsPerRunRecord);
         _historyStore.ApplySettings(snapshot.PersistExecutionHistory, snapshot.MaxExecutionHistoryRecords);
+
+        if (_webBridge is null)
+            return;
+
+        var lanConfig = (snapshot.LanRemoteEnabled, snapshot.LanRemoteBindAddress, snapshot.LanRemotePort);
+        bool shouldReconcile;
+        lock (_lanRemoteConfigLock)
+        {
+            shouldReconcile = lanConfig != _lastObservedLanConfig;
+            if (shouldReconcile)
+                _lastObservedLanConfig = lanConfig;
+        }
+
+        if (shouldReconcile)
+            _ = ReconcileLanRemoteAsync(snapshot);
+    }
+
+    private Task ReconcileLanRemoteAsync(AetherFlow.Core.Abstractions.PluginSettingsSnapshot snapshot)
+    {
+        var ct = _shutdownCts.Token;
+        if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
+            return Task.CompletedTask;
+
+        return Task.Run(async () =>
+        {
+            var acquired = false;
+            try
+            {
+                await _lanRemoteGate.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
+
+                if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
+                    return;
+
+                // Read the latest snapshot inside the gate so rapid toggles settle cleanly.
+                var effective = _settingsBridge.GetSettings();
+                var targetConfig = (effective.LanRemoteEnabled, effective.LanRemoteBindAddress, effective.LanRemotePort);
+
+                if (!effective.LanRemoteEnabled)
+                {
+                    if (_webBridge.IsLanRemoteRunning)
+                    {
+                        _webBridge.StopLanRemote();
+                        _log.Information("Stopped LAN Phone Remote listener.", "LanRemote");
+                    }
+
+                    _lastLanRemoteConfig = targetConfig;
+                    return;
+                }
+
+                if (_webBridge.IsLanRemoteRunning && targetConfig == _lastLanRemoteConfig)
+                    return;
+
+                var interfaces = LanNetworkDiscovery.DiscoverPrivateInterfaces();
+                if (!LanNetworkDiscovery.TryResolveBindAddress(effective.LanRemoteBindAddress, interfaces, out var bindIp, out var error) || bindIp is null)
+                {
+                    if (_webBridge.IsLanRemoteRunning)
+                        _webBridge.StopLanRemote();
+
+                    _log.Warning(error ?? "Could not resolve a private IPv4 address for LAN Phone Remote.", "LanRemote");
+                    _lastLanRemoteConfig = targetConfig;
+                    return;
+                }
+
+                var boundChanged = _webBridge.IsLanRemoteRunning &&
+                                   (!string.Equals(_webBridge.LanBoundAddress, bindIp.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                                    _lastLanRemoteConfig.Port != effective.LanRemotePort);
+                if (boundChanged)
+                    _webBridge.StopLanRemote();
+
+                if (!_webBridge.IsLanRemoteRunning)
+                {
+                    if (_webBridge.StartLanRemote(bindIp, effective.LanRemotePort))
+                        _log.Information($"LAN Phone Remote listening at {_webBridge.LanRemoteUrl}", "LanRemote");
+                    else
+                        _log.Warning($"Failed to start LAN Phone Remote on {bindIp}:{effective.LanRemotePort}: {_webBridge.LanLastError ?? "unknown error"}", "LanRemote");
+                }
+
+                _lastLanRemoteConfig = targetConfig;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _log.Warning(ex, "LAN Phone Remote reconciliation failed.", "LanRemote");
+            }
+            finally
+            {
+                if (acquired)
+                    _lanRemoteGate.Release();
+            }
+        });
     }
 
     private void OnFrameworkUpdate(IFramework framework)
