@@ -730,9 +730,7 @@ public sealed class RemotePairingAndScopeTests : IDisposable
         using var stream = tcp.GetStream();
         var req = $"GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(req));
-        var buf = new byte[2048];
-        var n = await stream.ReadAsync(buf);
-        return Encoding.ASCII.GetString(buf, 0, n);
+        return await ReadHttpResponseAsync(stream);
     }
 
     private static async Task<string> SendRawWsUpgradeAsync(int port, string target, string? origin = null)
@@ -749,9 +747,29 @@ public sealed class RemotePairingAndScopeTests : IDisposable
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
             "Sec-WebSocket-Version: 13\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(req));
+        return await ReadHttpResponseAsync(stream);
+    }
+
+    private static async Task<string> ReadHttpResponseAsync(NetworkStream stream)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var ms = new MemoryStream();
         var buf = new byte[2048];
-        var n = await stream.ReadAsync(buf);
-        return Encoding.ASCII.GetString(buf, 0, n);
+        while (true)
+        {
+            var n = await stream.ReadAsync(buf, cts.Token);
+            if (n == 0)
+                break;
+            ms.Write(buf, 0, n);
+            var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            if (text.StartsWith("HTTP/1.1 101", StringComparison.Ordinal) &&
+                text.Contains("\r\n\r\n", StringComparison.Ordinal))
+            {
+                return text;
+            }
+        }
+
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     private static async Task<JsonDocument> SendRpcAsync(ClientWebSocket ws, string id, string method, string paramsJson)
