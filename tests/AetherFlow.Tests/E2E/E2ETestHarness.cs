@@ -555,6 +555,10 @@ internal sealed class E2ETestHarness : IAsyncDisposable, IDisposable
         {
             // Keep-alive or partial response already collected.
         }
+        catch (IOException) when (ms.Length > 0)
+        {
+            // Peer reset after delivering response bytes.
+        }
 
         return Encoding.UTF8.GetString(ms.ToArray());
     }

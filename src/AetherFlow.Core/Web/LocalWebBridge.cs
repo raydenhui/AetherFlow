@@ -579,6 +579,7 @@ public sealed class LocalWebBridge : IDisposable
             {
                 using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 writeCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+                tcp.NoDelay = true;
                 var stream = tcp.GetStream();
                 await WriteHttpResponseAsync(
                     stream,
@@ -588,7 +589,7 @@ public sealed class LocalWebBridge : IDisposable
                     Encoding.UTF8.GetBytes(message),
                     context,
                     writeCts.Token).ConfigureAwait(false);
-                TryShutdownSend(tcp);
+                await GracefulCloseAfterResponseAsync(tcp, stream, writeCts.Token).ConfigureAwait(false);
             }
         }
         catch
@@ -630,7 +631,7 @@ public sealed class LocalWebBridge : IDisposable
                         Encoding.UTF8.GetBytes("Request header exceeds 16 KiB limit."),
                         context,
                         ct).ConfigureAwait(false);
-                    TryShutdownSend(tcp);
+                    await GracefulCloseAfterResponseAsync(tcp, stream, ct).ConfigureAwait(false);
                     return;
 
                 case HttpHeadStatus.BadRequest:
@@ -642,7 +643,7 @@ public sealed class LocalWebBridge : IDisposable
                         Encoding.UTF8.GetBytes(headResult.Error ?? "Malformed HTTP request."),
                         context,
                         ct).ConfigureAwait(false);
-                    TryShutdownSend(tcp);
+                    await GracefulCloseAfterResponseAsync(tcp, stream, ct).ConfigureAwait(false);
                     return;
             }
 
@@ -2851,6 +2852,31 @@ public sealed class LocalWebBridge : IDisposable
         try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
     }
 
+    private static async Task GracefulCloseAfterResponseAsync(TcpClient tcp, NetworkStream stream, CancellationToken ct)
+    {
+        // Half-close send then briefly drain unread client request bytes (RFC 9112 §9.6) so
+        // disposing the socket does not emit a Windows TCP RST before the peer reads the response.
+        TryShutdownSend(tcp);
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        drainCts.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var discard = new byte[1024];
+        var drained = 0;
+        try
+        {
+            while (drained < 16 * 1024)
+            {
+                var n = await stream.ReadAsync(discard, drainCts.Token).ConfigureAwait(false);
+                if (n == 0)
+                    break;
+                drained += n;
+            }
+        }
+        catch
+        {
+            // Peer closed/reset or lingered past the short drain budget.
+        }
+    }
+
     private static async Task WriteHttpResponseAsync(
         NetworkStream stream,
         int code,
@@ -2873,9 +2899,19 @@ public sealed class LocalWebBridge : IDisposable
             (extraHeaders ?? string.Empty) +
             "Connection: close\r\n\r\n";
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct).ConfigureAwait(false);
-        if (body.Length > 0)
-            await stream.WriteAsync(body, ct).ConfigureAwait(false);
+        var headBytes = Encoding.ASCII.GetBytes(head);
+        if (body.Length == 0)
+        {
+            await stream.WriteAsync(headBytes, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var combined = new byte[headBytes.Length + body.Length];
+            Buffer.BlockCopy(headBytes, 0, combined, 0, headBytes.Length);
+            Buffer.BlockCopy(body, 0, combined, headBytes.Length, body.Length);
+            await stream.WriteAsync(combined, ct).ConfigureAwait(false);
+        }
+
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 
