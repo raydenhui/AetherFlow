@@ -31,3 +31,49 @@ public sealed record WorkflowListItem(
     int WarningCount,
     string? FirstIssueMessage,
     string? FirstIssueSeverity);
+
+public sealed record RemoteDeviceSnapshot(
+    string DeviceId,
+    string Label,
+    string RemoteIp,
+    DateTimeOffset PairedAtUtc,
+    DateTimeOffset LastSeenUtc,
+    bool IsConnected,
+    bool Persistent);
+
+public sealed record ActivePairingCodeInfo(
+    string Url,
+    DateTimeOffset ExpiresAtUtc,
+    int RemainingSeconds);
+
+public sealed record RemotePairingCodeResponse(
+    string Code,
+    string Url,
+    DateTimeOffset ExpiresAtUtc,
+    int TtlSeconds,
+    string QrSvg,
+    int QrSize);
+
+public sealed record RemoteStatusSnapshot(
+    bool Enabled,
+    bool IsRunning,
+    string? BindAddress,
+    int BoundPort,
+    string? RemoteUrl,
+    string? LastError,
+    bool AllowTriggerArming,
+    bool AllowDebugStep,
+    bool PersistPairedDevices,
+    ActivePairingCodeInfo? ActivePairing,
+    IReadOnlyList<RemoteDeviceSnapshot> Devices);
+
+public sealed record RemoteSessionInfo(
+    string Scope,
+    string? DeviceId,
+    string? Label,
+    string Language,
+    string Theme,
+    bool AllowTriggerArming,
+    bool AllowDebugStep,
+    int BoundPort);
+

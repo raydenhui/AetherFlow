@@ -1,6 +1,8 @@
+using System.Net;
 using AetherFlow.Core.Diagnostics;
 using AetherFlow.Core.Localization;
 using AetherFlow.Core.Model;
+using AetherFlow.Core.Web;
 
 namespace AetherFlow.Core.Abstractions;
 
@@ -11,6 +13,7 @@ namespace AetherFlow.Core.Abstractions;
 public sealed record PluginSettingsSnapshot
 {
     public const int DefaultWebServerPort = 38412;
+    public const int DefaultLanRemotePort = 38413;
     public const int MinWebServerPort = 1024;
     public const int MaxWebServerPort = 65535;
     public const int MinDefaultTimeoutMs = 0;
@@ -57,6 +60,12 @@ public sealed record PluginSettingsSnapshot
     public int MaxLogsPerRunRecord { get; init; } = DefaultMaxLogsPerRunRecord;
     public bool TriggersArmed { get; init; } = false;
     public bool DisarmTriggersOnEmergencyStop { get; init; } = true;
+    public bool LanRemoteEnabled { get; init; } = false;
+    public string LanRemoteBindAddress { get; init; } = string.Empty;
+    public int LanRemotePort { get; init; } = DefaultLanRemotePort;
+    public bool LanRemoteAllowTriggerArming { get; init; } = true;
+    public bool LanRemoteAllowDebugStep { get; init; } = true;
+    public bool LanRemotePersistPairedDevices { get; init; } = true;
 
     public static PluginSettingsSnapshot Default { get; } = new();
 
@@ -70,6 +79,21 @@ public sealed record PluginSettingsSnapshot
         var port = raw.WebServerPort == 0
             ? DefaultWebServerPort
             : Math.Clamp(raw.WebServerPort, MinWebServerPort, MaxWebServerPort);
+
+        var lanPort = raw.LanRemotePort == 0
+            ? DefaultLanRemotePort
+            : Math.Clamp(raw.LanRemotePort, MinWebServerPort, MaxWebServerPort);
+        if (lanPort == port)
+            lanPort = lanPort < MaxWebServerPort ? lanPort + 1 : lanPort - 1;
+
+        var lanBindAddress = string.Empty;
+        var rawLanBind = raw.LanRemoteBindAddress?.Trim();
+        if (!string.IsNullOrEmpty(rawLanBind) &&
+            IPAddress.TryParse(rawLanBind, out var parsedLanIp) &&
+            LanNetworkDiscovery.IsAllowedPrivateIpv4(parsedLanIp))
+        {
+            lanBindAddress = parsedLanIp.ToString();
+        }
 
         var timeout = Math.Clamp(raw.DefaultNodeTimeoutMs, MinDefaultTimeoutMs, MaxDefaultTimeoutMs);
         var retries = Math.Clamp(raw.DefaultMaxRetries, 0, MaxDefaultRetries);
@@ -123,7 +147,9 @@ public sealed record PluginSettingsSnapshot
             SessionLogPath = raw.SessionLogPath ?? string.Empty,
             WatchedItemIds = watchedItemIds,
             MaxExecutionHistoryRecords = maxHistory,
-            MaxLogsPerRunRecord = maxLogsPerRun
+            MaxLogsPerRunRecord = maxLogsPerRun,
+            LanRemoteBindAddress = lanBindAddress,
+            LanRemotePort = lanPort
         };
     }
 }
@@ -163,6 +189,12 @@ public sealed record PluginSettingsUpdate
     public int? MaxLogsPerRunRecord { get; init; }
     public bool? TriggersArmed { get; init; }
     public bool? DisarmTriggersOnEmergencyStop { get; init; }
+    public bool? LanRemoteEnabled { get; init; }
+    public string? LanRemoteBindAddress { get; init; }
+    public int? LanRemotePort { get; init; }
+    public bool? LanRemoteAllowTriggerArming { get; init; }
+    public bool? LanRemoteAllowDebugStep { get; init; }
+    public bool? LanRemotePersistPairedDevices { get; init; }
 
     public PluginSettingsSnapshot ApplyTo(PluginSettingsSnapshot current)
     {
@@ -198,7 +230,13 @@ public sealed record PluginSettingsUpdate
             MaxExecutionHistoryRecords = MaxExecutionHistoryRecords ?? current.MaxExecutionHistoryRecords,
             MaxLogsPerRunRecord = MaxLogsPerRunRecord ?? current.MaxLogsPerRunRecord,
             TriggersArmed = TriggersArmed ?? current.TriggersArmed,
-            DisarmTriggersOnEmergencyStop = DisarmTriggersOnEmergencyStop ?? current.DisarmTriggersOnEmergencyStop
+            DisarmTriggersOnEmergencyStop = DisarmTriggersOnEmergencyStop ?? current.DisarmTriggersOnEmergencyStop,
+            LanRemoteEnabled = LanRemoteEnabled ?? current.LanRemoteEnabled,
+            LanRemoteBindAddress = LanRemoteBindAddress ?? current.LanRemoteBindAddress,
+            LanRemotePort = LanRemotePort ?? current.LanRemotePort,
+            LanRemoteAllowTriggerArming = LanRemoteAllowTriggerArming ?? current.LanRemoteAllowTriggerArming,
+            LanRemoteAllowDebugStep = LanRemoteAllowDebugStep ?? current.LanRemoteAllowDebugStep,
+            LanRemotePersistPairedDevices = LanRemotePersistPairedDevices ?? current.LanRemotePersistPairedDevices
         });
     }
 }
