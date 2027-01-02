@@ -19,9 +19,9 @@ The project is in early development. Expect the workflow JSON schema, node catal
 The solution splits into three projects plus offline web tests:
 
 - `src/AetherFlow.Core` — Pure `net10.0` library with zero Dalamud or Windows references. Owns `WorkflowGraph`, `WorkflowValidator`, `NodeDefinition`, `ExpressionEvaluator`, `WorkflowRunner`, `MainThreadMicroDispatcher`, `SafetyPolicy`, `FrameGuard`, `SessionLogFile`, `ItemCatalogSearch`, `CoalescedAsyncSaver`, the built-in node handlers, `WorkflowRepository`, and `LocalWebBridge`.
-- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, the thin `FrameGuard` adapter, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `ws-client.js`, `studio-helpers.js`, `icon.png`, `favicon.svg`).
+- `src/AetherFlow.Plugin` — `net10.0-windows7.0` Dalamud API 15 host. Owns `Plugin`, `Configuration`, `ConfigurationMigration`, `AetherFlowLog`, the thin `FrameGuard` adapter, `ECommonsGameGateway`, `GlobalSafetySupervisor`, `RunnerHudWindow`, and embedded static web assets under `Resources/Web/` (`index.html`, `styles.css`, `app.js`, `graph-store.js`, `node-catalog.js`, `ws-client.js`, `studio-helpers.js`, `remote.html`, `remote.css`, `remote.js`, `remote-helpers.js`, `icon.png`, `favicon.svg`).
 - `tests/AetherFlow.Tests` — Pure `net10.0` offline xUnit suite covering unit tests, seeded property tests, contract/docs-sync tests, concurrency stress tests, and real `127.0.0.1` WebSocket security.
-- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES modules `graph-store.js`, `node-catalog.js`, `ws-client.js`, and `studio-helpers.js`.
+- `tests/web` — Zero-npm `node --test` unit and seeded property suite for the pure ES modules `graph-store.js`, `node-catalog.js`, `ws-client.js`, `studio-helpers.js`, and `remote-helpers.js` (including `tests/web/remote-helpers.test.mjs`).
 
 Read these docs before making architectural changes:
 
@@ -37,8 +37,8 @@ Key invariants that every change must preserve:
 - **Never hijack the game thread with async continuations.** Every `TaskCompletionSource<T>` completed inside `MainThreadMicroDispatcher` / `ECommonsGameGateway` must use `TaskCreationOptions.RunContinuationsAsynchronously`.
 - **Never touch Dalamud or `ECommons` off-thread.** Background nodes only talk to FFXIV through `IGameGateway` (`LatestSnapshot` for lock-free reads, `async` methods for micro-dispatched queries and actions).
 - **Never perform synchronous disk I/O inside `RunnerHudWindow.Draw()`.** Refresh workflow lists asynchronously via `Volatile.Write` snapshot swaps.
-- **Never use `System.Net.HttpListener`.** It relies on Windows `http.sys` and breaks under Wine / XIVLauncher.Core. Keep `LocalWebBridge` on `TcpListener(IPAddress.Loopback)` + `WebSocket.CreateFromStream`.
-- **Always validate loopback security.** Every WebSocket connection must present the 256-bit per-session token and pass `Host` and `Origin` checks matching `127.0.0.1:<port>` or `localhost:<port>`.
+- **Never use `System.Net.HttpListener`.** It relies on Windows `http.sys` and breaks under Wine / XIVLauncher.Core. Keep `LocalWebBridge` on `TcpListener` + `WebSocket.CreateFromStream`.
+- **Always validate listener and token security.** Default Web Studio binds strictly to `127.0.0.1` with the 256-bit per-session token and `Host`/`Origin` checks matching `127.0.0.1:<port>` or `localhost:<port>`. The opt-in secondary LAN listener binds only to a validated private IPv4 address (RFC 1918 or RFC 6598) for scoped `/remote` Runner control with single-use QR pairing, salted SHA-256 device tokens, and strict cross-listener token isolation. Never bind `0.0.0.0`, `IPAddress.Any`, or public interfaces.
 - **Keep browser graph logic pure and testable.** Put graph state, undo/redo, copy/paste, variable CRUD, Ghost Node port inference, and fit-view math in `src/AetherFlow.Plugin/Resources/Web/graph-store.js` with zero DOM references.
 
 ## Commands
@@ -181,7 +181,7 @@ Update them in the same pull request whenever a change alters what they describe
 - Run workflow graph logic, loops, or blocking I/O on `IFramework.Update`.
 - Call Dalamud or `FFXIVClientStructs` APIs directly from a background thread.
 - Perform synchronous disk I/O in `RunnerHudWindow.Draw()`.
-- Use `System.Net.HttpListener` or bind the web server to `0.0.0.0` / non-loopback addresses.
+- Use `System.Net.HttpListener` or bind the web server to `0.0.0.0`, `IPAddress.Any`, or public interfaces (the opt-in LAN remote listener may bind only to a validated private IPv4 address).
 - Load third-party C# `.dll` addons via nested `AssemblyLoadContext` inside the plugin.
 - Bundle native C++ `imnodes` / `imgui-node-editor` or CEF/WebView2 binaries.
 - Add a NuGet or npm package without asking.

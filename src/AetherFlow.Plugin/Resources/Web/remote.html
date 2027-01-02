@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-density="comfortable" data-log-size="md">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="AetherFlow mobile companion for monitoring workflows, inspecting steps, managing triggers, and issuing safe emergency stops." />
+  <meta name="theme-color" content="#0B0D11" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>AetherFlow Remote</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="stylesheet" href="/remote.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top sticky header -->
+    <header class="app-header">
+      <div class="brand">
+        <img class="brand-logo" src="/icon.png" alt="AetherFlow" width="28" height="28" />
+        <div class="brand-text">
+          <h1 class="brand-title">AetherFlow</h1>
+          <span class="brand-sub" id="header-device-label">Remote</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="conn-pill" class="conn-pill is-connecting" type="button" aria-live="polite" title="Connection status">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="conn-label">Connecting</span>
+        </button>
+        <button id="btn-customize" class="icon-btn" type="button" aria-label="Customize" title="Customize">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main scrollable content -->
+    <main id="app-main" class="app-main">
+      <!-- Auth Gate: Scan QR to Pair -->
+      <section id="screen-pair" class="gate-screen hidden" aria-labelledby="pair-title">
+        <div class="gate-card">
+          <div class="gate-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <rect x="3" y="3" width="7" height="7" rx="1.2"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.2"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.2"></rect>
+              <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3"></path>
+            </svg>
+          </div>
+          <h2 id="pair-title" class="gate-title">Scan QR Code to Pair</h2>
+          <p id="pair-body" class="gate-body">Open /af -&gt; Settings -&gt; Phone Remote (LAN) in FFXIV and scan the QR code with your phone.</p>
+          <p class="gate-hint">Trusted home Wi-Fi only. Traffic is unencrypted HTTP with Runner-only permissions.</p>
+        </div>
+      </section>
+
+      <!-- Auth Gate: Device Revoked -->
+      <section id="screen-revoked" class="gate-screen hidden" aria-labelledby="revoked-title">
+        <div class="gate-card">
+          <div class="gate-icon is-danger" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M8.5 8.5l7 7M15.5 8.5l-7 7"></path>
+            </svg>
+          </div>
+          <h2 id="revoked-title" class="gate-title">Device Access Revoked</h2>
+          <p id="revoked-body" class="gate-body">This phone was disconnected from AetherFlow. Generate a new QR code in /af to pair again.</p>
+          <button id="btn-revoked-reset" class="btn btn-secondary btn-full" type="button">Return to Pairing Screen</button>
+        </div>
+      </section>
+
+      <!-- TAB 1: LIVE -->
+      <section id="tab-live" class="tab-panel" role="tabpanel" aria-label="Live">
+        <div id="safety-alert-slot"></div>
+
+        <article id="live-hero" class="hero-card status-idle">
+          <div class="hero-top">
+            <span id="live-status-badge" class="status-badge">Idle</span>
+            <span id="live-dryrun-tag" class="mode-tag hidden">DRY RUN</span>
+          </div>
+          <h2 id="live-workflow-name" class="hero-title">Ready to run</h2>
+          <p id="live-workflow-meta" class="hero-meta">Select a workflow or tap a favorite below to launch.</p>
+
+          <dl class="hero-metrics">
+            <div class="metric-item">
+              <dt>Elapsed</dt>
+              <dd id="live-elapsed" class="tabular">0ms</dd>
+            </div>
+            <div class="metric-item">
+              <dt>Steps</dt>
+              <dd id="live-steps" class="tabular">0</dd>
+            </div>
+            <div class="metric-item">
+              <dt id="live-loop-label">Depth</dt>
+              <dd id="live-loop-value" class="tabular">—</dd>
+            </div>
+          </dl>
+        </article>
+
+        <div id="callstack-section" class="section-block hidden">
+          <div class="section-head">
+            <h3 class="section-title">Call Stack</h3>
+          </div>
+          <div id="callstack-crumbs" class="crumb-row"></div>
+        </div>
+
+        <div id="pinned-section" class="section-block hidden">
+          <div class="section-head">
+            <h3 id="pinned-section-title" class="section-title">Favorites</h3>
+          </div>
+          <div id="pinned-chips" class="chip-grid"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h3 id="timeline-section-title" class="section-title">Step Timeline</h3>
+            <span id="timeline-count" class="section-count tabular">0</span>
+          </div>
+          <div id="live-timeline" class="timeline-card"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: WORKFLOWS -->
+      <section id="tab-workflows" class="tab-panel hidden" role="tabpanel" aria-label="Workflows">
+        <div class="search-wrap">
+          <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5"></path>
+          </svg>
+          <input id="wf-search" class="search-input" type="search" placeholder="Search workflows..." autocomplete="off" />
+        </div>
+
+        <div class="pill-row" id="wf-filter-pills" role="tablist" aria-label="Workflow filter">
+          <button class="pill active" data-wf-filter="all" type="button" role="tab" aria-selected="true">All</button>
+          <button class="pill" data-wf-filter="ready" type="button" role="tab" aria-selected="false">Ready</button>
+          <button class="pill" data-wf-filter="issues" type="button" role="tab" aria-selected="false">Issues</button>
+          <button class="pill" data-wf-filter="favorites" type="button" role="tab" aria-selected="false">Favorites</button>
+        </div>
+
+        <div id="wf-list" class="list-stack"></div>
+      </section>
+
+      <!-- TAB 3: TRIGGERS -->
+      <section id="tab-triggers" class="tab-panel hidden" role="tabpanel" aria-label="Triggers">
+        <article id="trigger-master-card" class="master-card is-disarmed">
+          <div class="master-head">
+            <div>
+              <h2 class="master-title" id="trigger-master-title">Triggers Disarmed</h2>
+              <p class="master-sub" id="trigger-master-sub">Automatic chat and hotkey triggers are paused.</p>
+            </div>
+            <span class="status-badge" id="trigger-master-badge">Off</span>
+          </div>
+          <div class="master-stats">
+            <div class="metric-inline">
+              <span class="metric-inline-label">Armed Flows</span>
+              <strong id="trigger-armed-count" class="tabular">0</strong>
+            </div>
+            <div class="metric-inline">
+              <span class="metric-inline-label">Active Rules</span>
+              <strong id="trigger-active-count" class="tabular">0</strong>
+            </div>
+            <div class="metric-inline">
+              <span class="metric-inline-label">Queued</span>
+              <strong id="trigger-queued-count" class="tabular">0</strong>
+            </div>
+          </div>
+          <div class="master-actions">
+            <button id="btn-trigger-master-toggle" class="btn btn-primary btn-full" type="button">Arm Triggers</button>
+          </div>
+          <p id="trigger-permission-note" class="permission-note hidden">Arming from phone is disabled in /af Settings. You can still disarm anytime.</p>
+        </article>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h3 class="section-title">Workflow Triggers</h3>
+            <span id="trigger-wf-count" class="section-count tabular">0</span>
+          </div>
+          <div id="trigger-wf-list" class="list-card"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h3 class="section-title">Recent Fired Events</h3>
+            <span id="trigger-feed-count" class="section-count tabular">0</span>
+          </div>
+          <div id="trigger-feed" class="list-card"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: EXECUTIONS (HISTORY + LOGS) -->
+      <section id="tab-executions" class="tab-panel hidden" role="tabpanel" aria-label="Executions">
+        <div class="segmented" role="tablist" aria-label="Executions view">
+          <button id="seg-history" class="seg-btn active" data-exec-view="history" type="button" role="tab" aria-selected="true">History</button>
+          <button id="seg-logs" class="seg-btn" data-exec-view="logs" type="button" role="tab" aria-selected="false">Logs</button>
+        </div>
+
+        <div id="exec-pane-history">
+          <div class="pill-row" id="hist-filter-pills" role="tablist" aria-label="Execution status filter">
+            <button class="pill active" data-hist-filter="all" type="button" role="tab" aria-selected="true">All</button>
+            <button class="pill" data-hist-filter="completed" type="button" role="tab" aria-selected="false">Completed</button>
+            <button class="pill" data-hist-filter="faulted" type="button" role="tab" aria-selected="false">Faulted</button>
+            <button class="pill" data-hist-filter="aborted" type="button" role="tab" aria-selected="false">Aborted</button>
+          </div>
+          <div id="history-list" class="list-stack"></div>
+        </div>
+
+        <div id="exec-pane-logs" class="hidden">
+          <div class="search-wrap">
+            <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M20 20l-3.5-3.5"></path>
+            </svg>
+            <input id="log-search" class="search-input" type="search" placeholder="Filter logs or node ID..." autocomplete="off" />
+          </div>
+          <div class="log-toolbar">
+            <div class="pill-row compact-pills" id="log-level-pills" role="tablist" aria-label="Log severity">
+              <button class="pill active" data-log-level="all" type="button" role="tab" aria-selected="true">ALL</button>
+              <button class="pill" data-log-level="debug" type="button" role="tab" aria-selected="false">DEBUG</button>
+              <button class="pill" data-log-level="info" type="button" role="tab" aria-selected="false">INFO</button>
+              <button class="pill" data-log-level="warn" type="button" role="tab" aria-selected="false">WARN</button>
+              <button class="pill" data-log-level="error" type="button" role="tab" aria-selected="false">ERROR</button>
+            </div>
+            <div class="log-actions">
+              <button id="btn-log-follow" class="chip-action is-active" type="button" aria-pressed="true">Follow</button>
+              <button id="btn-log-copy" class="chip-action" type="button">Copy</button>
+            </div>
+          </div>
+          <div id="log-stream" class="log-stream" role="log" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: GAME -->
+      <section id="tab-game" class="tab-panel hidden" role="tabpanel" aria-label="Game">
+        <article class="data-card">
+          <div class="data-card-head">
+            <h2 class="section-title">Character &amp; Zone</h2>
+            <span id="game-login-badge" class="status-badge">Offline</span>
+          </div>
+          <dl class="kv-grid">
+            <div class="kv-item">
+              <dt>Territory ID</dt>
+              <dd id="game-territory" class="tabular">—</dd>
+            </div>
+            <div class="kv-item">
+              <dt>Position</dt>
+              <dd id="game-position" class="tabular">—</dd>
+            </div>
+            <div class="kv-item">
+              <dt>Gil</dt>
+              <dd id="game-gil" class="tabular">—</dd>
+            </div>
+            <div class="kv-item">
+              <dt>Leve Allowances</dt>
+              <dd id="game-leves" class="tabular">—</dd>
+            </div>
+          </dl>
+          <div id="game-flags" class="flag-row"></div>
+        </article>
+
+        <div class="section-block">
+          <div class="section-head">
+            <h3 class="section-title">Watched Inventory</h3>
+            <span id="game-inv-count" class="section-count tabular">0</span>
+          </div>
+          <div id="game-inventory" class="inv-grid"></div>
+        </div>
+
+        <div id="game-ext-section" class="section-block hidden">
+          <div class="section-head">
+            <h3 class="section-title">Extension State</h3>
+          </div>
+          <div id="game-ext-list" class="list-card"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Contextual Control Bar -->
+    <div id="control-bar" class="control-bar" role="region" aria-label="Run controls">
+      <button id="btn-estop" class="ctrl-btn ctrl-stop" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"></rect>
+        </svg>
+        <span id="lbl-estop">Emergency Stop</span>
+      </button>
+
+      <div id="ctrl-right" class="ctrl-group">
+        <button id="btn-step" class="ctrl-btn ctrl-secondary hidden" type="button" title="Step Over">Step</button>
+        <button id="btn-step-more" class="ctrl-btn ctrl-icon hidden" type="button" aria-label="More step options" title="Step Into / Out">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="6" r="1.5" fill="currentColor" stroke="none"></circle>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+            <circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </button>
+        <button id="btn-primary-run" class="ctrl-btn ctrl-primary" type="button">
+          <span id="lbl-primary-run">Workflows</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Tab Navigation -->
+    <nav id="tab-bar" class="tab-bar" aria-label="Primary navigation">
+      <button class="tab-item active" data-tab="live" type="button" aria-current="page">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+        <span data-i18n="remote.tabLive">Live</span>
+      </button>
+      <button class="tab-item" data-tab="workflows" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+        </svg>
+        <span data-i18n="remote.tabWorkflows">Workflows</span>
+      </button>
+      <button class="tab-item" data-tab="triggers" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+        <span data-i18n="remote.tabTriggers">Triggers</span>
+      </button>
+      <button class="tab-item" data-tab="executions" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <polyline points="12 7 12 12 15.5 14"></polyline>
+        </svg>
+        <span data-i18n="remote.tabExecutions">Executions</span>
+      </button>
+      <button class="tab-item" data-tab="game" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="8" r="4"></circle>
+          <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5"></path>
+        </svg>
+        <span data-i18n="remote.tabGame">Game</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Reusable Bottom Sheet Backdrop & Host -->
+  <div id="sheet-backdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div id="sheet-panel" class="sheet-panel">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="sheet-title" class="sheet-title">Details</h2>
+          <p id="sheet-subtitle" class="sheet-subtitle hidden"></p>
+        </div>
+        <button id="btn-sheet-close" class="icon-btn" type="button" aria-label="Close">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div id="sheet-body" class="sheet-body"></div>
+      <div id="sheet-footer" class="sheet-footer hidden"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Stack -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="module" src="/remote.js"></script>
+</body>
+</html>

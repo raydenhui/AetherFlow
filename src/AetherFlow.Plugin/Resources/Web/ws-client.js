@@ -135,6 +135,10 @@ export class StudioWsClient {
     return this._reconnectDelayMs;
   }
 
+  setUrl(nextUrl) {
+    this._url = String(nextUrl || '');
+  }
+
   _clearReconnectTimer() {
     if (this._reconnectTimer !== null) {
       this._clearTimeout(this._reconnectTimer);

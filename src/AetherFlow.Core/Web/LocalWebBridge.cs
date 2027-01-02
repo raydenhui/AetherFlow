@@ -30,6 +30,9 @@ public sealed class LocalWebBridge : IDisposable
     public const int ClientOutboundQueueCapacity = 128;
     public const int MaxConcurrentHttpConnections = 32;
     public const int MaxWebSocketClients = 16;
+    public const int MaxLanHttpConnections = 16;
+    public const int MaxLanWebSocketClients = 4;
+    public const WebSocketCloseStatus RevokedCloseStatus = (WebSocketCloseStatus)4001;
     public const int MaxConcurrentRpcsPerClient = 8;
     public const int MaxPendingRpcsPerClient = 32;
     public const int PreflightItemLookupConcurrency = 4;
@@ -52,12 +55,15 @@ public sealed class LocalWebBridge : IDisposable
     private readonly TimeSpan _gameStatusInterval;
     private readonly EmergencyStopCoordinator _emergencyStop;
     private readonly bool _ownsEmergencyStop;
+    private readonly RemotePairingManager _pairing;
 
     private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
     private readonly object _stateLock = new();
     private readonly object _watchLock = new();
     private int _activeHttpConnections;
     private int _activeWsClientCount;
+    private int _activeLanHttpConnections;
+    private int _activeLanWsClientCount;
     private ServerPushEvent? _pendingRunStateBroadcast;
     private ServerPushEvent? _pendingGameStatusBroadcast;
     private IReadOnlyList<uint> _autoDiscoveredItemIds = [];
@@ -65,6 +71,12 @@ public sealed class LocalWebBridge : IDisposable
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private TcpListener? _lanListener;
+    private CancellationTokenSource? _lanCts;
+    private Task? _lanAcceptLoop;
+    private string? _lanBoundAddress;
+    private int _lanBoundPort;
+    private string? _lanLastError;
     private Channel<ServerPushEvent>? _broadcastChannel;
     private Channel<byte>? _broadcastSignal;
     private Task? _acceptLoop;
@@ -85,7 +97,8 @@ public sealed class LocalWebBridge : IDisposable
         IExtensionHost? extensionHost = null,
         TimeProvider? time = null,
         EmergencyStopCoordinator? emergencyStop = null,
-        TimeSpan? gameStatusInterval = null)
+        TimeSpan? gameStatusInterval = null,
+        string? remoteDevicesPath = null)
     {
         if (gameStatusInterval is { } interval && interval <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(gameStatusInterval), "Game status interval must be greater than zero.");
@@ -104,6 +117,7 @@ public sealed class LocalWebBridge : IDisposable
         _gameStatusInterval = gameStatusInterval ?? DefaultGameStatusInterval;
         _ownsEmergencyStop = emergencyStop is null;
         _emergencyStop = emergencyStop ?? new EmergencyStopCoordinator(_runner, _settings, _triggerEngine);
+        _pairing = new RemotePairingManager(remoteDevicesPath, _settings.GetSettings().LanRemotePersistPairedDevices, _time);
         SessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
         _runner.SnapshotChanged += OnSnapshotChanged;
@@ -129,11 +143,46 @@ public sealed class LocalWebBridge : IDisposable
 
     public string SessionToken { get; }
     public int BoundPort { get; private set; }
-    public bool IsRunning => _listener is not null && _cts is { IsCancellationRequested: false };
+    public bool IsRunning => Volatile.Read(ref _listener) is not null && Volatile.Read(ref _cts) is { IsCancellationRequested: false };
     public string EditorUrl => $"http://127.0.0.1:{BoundPort}/?token={SessionToken}";
+    public bool IsLanRemoteRunning => Volatile.Read(ref _lanListener) is not null && Volatile.Read(ref _lanCts) is { IsCancellationRequested: false };
+    public string? LanBoundAddress => Volatile.Read(ref _lanBoundAddress);
+    public int LanBoundPort => Volatile.Read(ref _lanBoundPort);
+    public string? LanRemoteUrl
+    {
+        get
+        {
+            var addr = Volatile.Read(ref _lanBoundAddress);
+            var port = Volatile.Read(ref _lanBoundPort);
+            return IsLanRemoteRunning && !string.IsNullOrEmpty(addr) && port > 0
+                ? $"http://{addr}:{port}/remote"
+                : null;
+        }
+    }
+    public string RemoteLoopbackUrl => $"http://127.0.0.1:{BoundPort}/remote?token={SessionToken}";
+    public string? LanLastError => Volatile.Read(ref _lanLastError);
 
-    private string BuildContentSecurityPolicy()
-        => $"default-src 'self'; connect-src 'self' ws://127.0.0.1:{BoundPort} ws://localhost:{BoundPort}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+    private sealed record ListenerContext(WebClientScope Scope, string? BoundAddress, int Port)
+    {
+        public bool IsLan => Scope == WebClientScope.RemoteRunner;
+
+        public string BuildContentSecurityPolicy()
+            => IsLan
+                ? $"default-src 'self'; connect-src 'self' ws://{BoundAddress}:{Port}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+                : $"default-src 'self'; connect-src 'self' ws://127.0.0.1:{Port} ws://localhost:{Port}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+
+        public bool IsAllowedHost(string host)
+            => IsLan
+                ? string.Equals(host, $"{BoundAddress}:{Port}", StringComparison.OrdinalIgnoreCase)
+                : string.Equals(host, $"127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase)
+                  || string.Equals(host, $"localhost:{Port}", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsAllowedOrigin(string origin)
+            => IsLan
+                ? string.Equals(origin, $"http://{BoundAddress}:{Port}", StringComparison.OrdinalIgnoreCase)
+                : string.Equals(origin, $"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase)
+                  || string.Equals(origin, $"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool TryReserveSlot(ref int counter, int limit)
     {
@@ -168,8 +217,9 @@ public sealed class LocalWebBridge : IDisposable
 
             _listener = listener;
             BoundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            _cts = new CancellationTokenSource();
-            var token = _cts.Token;
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            var token = cts.Token;
             var broadcastChannel = Channel.CreateBounded<ServerPushEvent>(new BoundedChannelOptions(BroadcastQueueCapacity)
             {
                 SingleReader = true,
@@ -186,14 +236,266 @@ public sealed class LocalWebBridge : IDisposable
             Volatile.Write(ref _broadcastSignal, broadcastSignal);
             Volatile.Write(ref _pendingRunStateBroadcast, null);
             Volatile.Write(ref _pendingGameStatusBroadcast, null);
-            _acceptLoop = Task.Run(() => AcceptLoopAsync(listener, token));
+            var loopbackContext = new ListenerContext(WebClientScope.LocalStudio, null, BoundPort);
+            _acceptLoop = Task.Run(() => AcceptLoopAsync(listener, loopbackContext, token));
             _broadcastLoop = Task.Run(() => BroadcastLoopAsync(broadcastSignal.Reader, broadcastChannel.Reader, token));
             _gameStatusLoop = Task.Run(() => GameStatusLoopAsync(token));
         }
     }
 
+    public bool StartLanRemote(IPAddress bindAddress, int preferredPort = PluginSettingsSnapshot.DefaultLanRemotePort)
+    {
+        ArgumentNullException.ThrowIfNull(bindAddress);
+        if (!LanNetworkDiscovery.IsAllowedPrivateIpv4(bindAddress))
+        {
+            var err = $"Bind address '{bindAddress}' is not an allowed private LAN or VPN IPv4 address.";
+            Volatile.Write(ref _lanLastError, err);
+            throw new ArgumentException(err, nameof(bindAddress));
+        }
+
+        return StartLanRemoteCore(bindAddress, preferredPort, allowLoopback: false);
+    }
+
+    internal bool StartLanRemoteForTests(IPAddress bindAddress, int preferredPort = 0)
+    {
+        ArgumentNullException.ThrowIfNull(bindAddress);
+        var isPrivate = LanNetworkDiscovery.IsAllowedPrivateIpv4(bindAddress);
+        var isLoopbackIpv4 = bindAddress.AddressFamily == AddressFamily.InterNetwork && IPAddress.IsLoopback(bindAddress);
+        if (!isPrivate && !isLoopbackIpv4)
+        {
+            var err = $"Bind address '{bindAddress}' is not an allowed private or loopback IPv4 address.";
+            Volatile.Write(ref _lanLastError, err);
+            throw new ArgumentException(err, nameof(bindAddress));
+        }
+
+        return StartLanRemoteCore(bindAddress, preferredPort, allowLoopback: true);
+    }
+
+    private bool StartLanRemoteCore(IPAddress bindAddress, int preferredPort, bool allowLoopback)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (preferredPort != 0 &&
+            (preferredPort < PluginSettingsSnapshot.MinWebServerPort || preferredPort > PluginSettingsSnapshot.MaxWebServerPort))
+        {
+            Volatile.Write(ref _lanLastError, $"LAN remote port must be between {PluginSettingsSnapshot.MinWebServerPort} and {PluginSettingsSnapshot.MaxWebServerPort}.");
+            return false;
+        }
+
+        var canonicalAddress = bindAddress.ToString();
+        bool alreadyMatches;
+        lock (_stateLock)
+        {
+            alreadyMatches = IsLanRemoteRunning
+                && string.Equals(_lanBoundAddress, canonicalAddress, StringComparison.OrdinalIgnoreCase)
+                && (preferredPort == 0 || _lanBoundPort == preferredPort);
+        }
+
+        if (alreadyMatches)
+            return true;
+
+        // Release any prior LAN listener outside _stateLock before binding the replacement endpoint.
+        StopLanRemoteCore(broadcast: false);
+
+        var started = false;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var loopbackCts = _cts;
+            if (_listener is null || loopbackCts is null || loopbackCts.IsCancellationRequested)
+            {
+                Volatile.Write(ref _lanLastError, "Loopback web bridge is not running.");
+                return false;
+            }
+
+            if (!allowLoopback && !LanNetworkDiscovery.IsAllowedPrivateIpv4(bindAddress))
+            {
+                Volatile.Write(ref _lanLastError, $"Bind address '{canonicalAddress}' is not an allowed private LAN or VPN IPv4 address.");
+                return false;
+            }
+
+            TcpListener listener;
+            try
+            {
+                // Always bind to the exact validated IPv4 address; never fall back to a wildcard bind.
+                listener = new TcpListener(bindAddress, preferredPort);
+                listener.Start();
+            }
+            catch (SocketException ex)
+            {
+                Volatile.Write(ref _lanLastError, $"Failed to bind LAN remote listener to {canonicalAddress}:{preferredPort}: {ex.Message}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref _lanLastError, $"Failed to start LAN remote listener: {ex.Message}");
+                return false;
+            }
+
+            var boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var lanCts = CancellationTokenSource.CreateLinkedTokenSource(loopbackCts.Token);
+            _lanListener = listener;
+            _lanCts = lanCts;
+            Volatile.Write(ref _lanBoundAddress, canonicalAddress);
+            Volatile.Write(ref _lanBoundPort, boundPort);
+            Volatile.Write(ref _lanLastError, null);
+            var lanContext = new ListenerContext(WebClientScope.RemoteRunner, canonicalAddress, boundPort);
+            _lanAcceptLoop = Task.Run(() => AcceptLoopAsync(listener, lanContext, lanCts.Token));
+            started = true;
+        }
+
+        if (started)
+            BroadcastRemoteDevicesChanged();
+
+        return started;
+    }
+
+    public void StopLanRemote() => StopLanRemoteCore(broadcast: true);
+
+    private void StopLanRemoteCore(bool broadcast)
+    {
+        TcpListener? listener;
+        CancellationTokenSource? cts;
+        Task? acceptLoop;
+        lock (_stateLock)
+        {
+            listener = _lanListener;
+            cts = _lanCts;
+            acceptLoop = _lanAcceptLoop;
+            _lanListener = null;
+            _lanCts = null;
+            _lanAcceptLoop = null;
+            Volatile.Write(ref _lanBoundAddress, null);
+            Volatile.Write(ref _lanBoundPort, 0);
+        }
+
+        if (listener is null && cts is null && acceptLoop is null)
+            return;
+
+        try { cts?.Cancel(); } catch { }
+        try { listener?.Stop(); } catch { }
+
+        foreach (var (id, client) in _clients)
+        {
+            if (client.Scope == WebClientScope.RemoteRunner && _clients.TryRemove(id, out _))
+                client.Dispose();
+        }
+
+        if (acceptLoop is not null)
+        {
+            try { acceptLoop.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+
+        cts?.Dispose();
+
+        if (broadcast && !_disposed)
+            BroadcastRemoteDevicesChanged();
+    }
+
+    public RemoteStatusSnapshot GetLanRemoteStatus()
+    {
+        var s = _settings.GetSettings();
+        return new RemoteStatusSnapshot(
+            Enabled: s.LanRemoteEnabled,
+            IsRunning: IsLanRemoteRunning,
+            BindAddress: LanBoundAddress,
+            BoundPort: LanBoundPort,
+            RemoteUrl: LanRemoteUrl,
+            LastError: LanLastError,
+            AllowTriggerArming: s.LanRemoteAllowTriggerArming,
+            AllowDebugStep: s.LanRemoteAllowDebugStep,
+            PersistPairedDevices: s.LanRemotePersistPairedDevices,
+            ActivePairing: _pairing.GetActivePairingInfo(),
+            Devices: _pairing.GetDeviceSnapshots());
+    }
+
+    public (RemotePairingCodeResponse Info, QrMatrix Matrix) CreateLanPairingCode()
+    {
+        var addr = LanBoundAddress;
+        var port = LanBoundPort;
+        if (!IsLanRemoteRunning || string.IsNullOrEmpty(addr) || port <= 0)
+            throw new InvalidOperationException("LAN Phone Remote is not running.");
+
+        var result = _pairing.CreatePairingCode($"http://{addr}:{port}");
+        BroadcastRemoteDevicesChanged();
+        return result;
+    }
+
+    public RemoteDeviceSnapshot? RenameLanDevice(string deviceId, string newLabel)
+    {
+        if (!_pairing.RenameDevice(deviceId, newLabel))
+            return null;
+
+        BroadcastRemoteDevicesChanged();
+        return _pairing.GetDeviceSnapshots()
+            .FirstOrDefault(d => string.Equals(d.DeviceId, deviceId, StringComparison.Ordinal));
+    }
+
+    public bool RevokeLanDevice(string deviceId)
+    {
+        var removed = _pairing.RevokeDevice(deviceId);
+        var notified = StartRevokeClients(
+            c => string.Equals(c.DeviceId, deviceId, StringComparison.Ordinal),
+            "Device revoked");
+        if (removed || notified > 0)
+            BroadcastRemoteDevicesChanged();
+        return removed;
+    }
+
+    public int RevokeAllLanDevices()
+    {
+        var count = _pairing.RevokeAll();
+        var notified = StartRevokeClients(static _ => true, "All devices revoked");
+        if (count > 0 || notified > 0)
+            BroadcastRemoteDevicesChanged();
+        return count;
+    }
+
+    private int StartRevokeClients(Func<WebSocketClient, bool> predicate, string reason)
+    {
+        var notified = 0;
+        foreach (var (_, client) in _clients)
+        {
+            if (client.Scope != WebClientScope.RemoteRunner || !predicate(client))
+                continue;
+
+            var revokedEvt = new ServerPushEvent("remote.revoked", new
+            {
+                deviceId = client.DeviceId,
+                reason
+            });
+            notified++;
+            _ = Task.Run(() => client.RevokeAsync(revokedEvt, RevokedCloseStatus, reason), CancellationToken.None);
+        }
+
+        return notified;
+    }
+
+    private RemoteSessionInfo GetRemoteSessionInfo(WebClientScope scope, string? deviceId)
+    {
+        var settings = _settings.GetSettings();
+        string? label = null;
+        if (!string.IsNullOrEmpty(deviceId))
+        {
+            label = _pairing.GetDeviceSnapshots()
+                .FirstOrDefault(d => string.Equals(d.DeviceId, deviceId, StringComparison.Ordinal))
+                ?.Label;
+        }
+
+        return new RemoteSessionInfo(
+            Scope: scope == WebClientScope.RemoteRunner ? "runner" : "studio",
+            DeviceId: deviceId,
+            Label: label,
+            Language: settings.Language,
+            Theme: settings.Theme,
+            AllowTriggerArming: settings.LanRemoteAllowTriggerArming,
+            AllowDebugStep: settings.LanRemoteAllowDebugStep,
+            BoundPort: scope == WebClientScope.RemoteRunner ? LanBoundPort : BoundPort);
+    }
+
     public void Stop()
     {
+        StopLanRemoteCore(broadcast: false);
+
         TcpListener? listener;
         CancellationTokenSource? cts;
         Task? acceptLoop;
@@ -242,7 +544,7 @@ public sealed class LocalWebBridge : IDisposable
         cts?.Dispose();
     }
 
-    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, ListenerContext context, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -255,18 +557,21 @@ public sealed class LocalWebBridge : IDisposable
             catch (ObjectDisposedException) { break; }
             catch (SocketException) { break; }
 
-            if (!TryReserveSlot(ref _activeHttpConnections, MaxConcurrentHttpConnections))
+            var reserved = context.IsLan
+                ? TryReserveSlot(ref _activeLanHttpConnections, MaxLanHttpConnections)
+                : TryReserveSlot(ref _activeHttpConnections, MaxConcurrentHttpConnections);
+            if (!reserved)
             {
-                _ = Task.Run(() => RejectSaturatedConnectionAsync(tcp, "Too many concurrent HTTP connections.", ct), CancellationToken.None);
+                _ = Task.Run(() => RejectSaturatedConnectionAsync(tcp, context, "Too many concurrent HTTP connections.", ct), CancellationToken.None);
                 continue;
             }
 
             // Do not pass ct to Task.Run so every accepted TcpClient always runs cleanup/Dispose.
-            _ = Task.Run(() => HandleConnectionAsync(tcp, ct), CancellationToken.None);
+            _ = Task.Run(() => HandleConnectionAsync(tcp, context, ct), CancellationToken.None);
         }
     }
 
-    private async Task RejectSaturatedConnectionAsync(TcpClient tcp, string message, CancellationToken ct)
+    private static async Task RejectSaturatedConnectionAsync(TcpClient tcp, ListenerContext context, string message, CancellationToken ct)
     {
         try
         {
@@ -274,6 +579,7 @@ public sealed class LocalWebBridge : IDisposable
             {
                 using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 writeCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+                tcp.NoDelay = true;
                 var stream = tcp.GetStream();
                 await WriteHttpResponseAsync(
                     stream,
@@ -281,8 +587,9 @@ public sealed class LocalWebBridge : IDisposable
                     "Service Unavailable",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes(message),
+                    context,
                     writeCts.Token).ConfigureAwait(false);
-                TryShutdownSend(tcp);
+                await GracefulCloseAfterResponseAsync(tcp, stream, writeCts.Token).ConfigureAwait(false);
             }
         }
         catch
@@ -295,9 +602,10 @@ public sealed class LocalWebBridge : IDisposable
         }
     }
 
-    private async Task HandleConnectionAsync(TcpClient tcp, CancellationToken ct)
+    private async Task HandleConnectionAsync(TcpClient tcp, ListenerContext context, CancellationToken ct)
     {
         var holdsHttpSlot = true;
+        var holdsWsSlot = false;
         var handedOffToWebSocket = false;
         try
         {
@@ -321,8 +629,9 @@ public sealed class LocalWebBridge : IDisposable
                         "Request Header Fields Too Large",
                         "text/plain; charset=utf-8",
                         Encoding.UTF8.GetBytes("Request header exceeds 16 KiB limit."),
+                        context,
                         ct).ConfigureAwait(false);
-                    TryShutdownSend(tcp);
+                    await GracefulCloseAfterResponseAsync(tcp, stream, ct).ConfigureAwait(false);
                     return;
 
                 case HttpHeadStatus.BadRequest:
@@ -332,15 +641,16 @@ public sealed class LocalWebBridge : IDisposable
                         "Bad Request",
                         "text/plain; charset=utf-8",
                         Encoding.UTF8.GetBytes(headResult.Error ?? "Malformed HTTP request."),
+                        context,
                         ct).ConfigureAwait(false);
-                    TryShutdownSend(tcp);
+                    await GracefulCloseAfterResponseAsync(tcp, stream, ct).ConfigureAwait(false);
                     return;
             }
 
             var request = headResult.Head!;
 
             // Strict Host check against DNS rebinding
-            if (!request.Headers.TryGetValue("host", out var host) || !IsAllowedHost(host))
+            if (!request.Headers.TryGetValue("host", out var host) || !context.IsAllowedHost(host))
             {
                 await WriteHttpResponseAsync(
                     stream,
@@ -348,6 +658,7 @@ public sealed class LocalWebBridge : IDisposable
                     "Forbidden",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("Invalid Host header."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
@@ -361,6 +672,7 @@ public sealed class LocalWebBridge : IDisposable
                     "Method Not Allowed",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("Only GET is allowed."),
+                    context,
                     ct,
                     extraHeaders: "Allow: GET\r\n").ConfigureAwait(false);
                 return;
@@ -374,6 +686,7 @@ public sealed class LocalWebBridge : IDisposable
                     "Bad Request",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("GET requests must not include Transfer-Encoding."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
@@ -387,6 +700,7 @@ public sealed class LocalWebBridge : IDisposable
                     "Bad Request",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("GET requests must not include a non-zero Content-Length."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
@@ -399,72 +713,261 @@ public sealed class LocalWebBridge : IDisposable
                     "Bad Request",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes(targetError ?? "Malformed request target."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
 
             if (string.Equals(path, "/ws", StringComparison.Ordinal))
             {
-                if (!IsAuthorizedWebSocket(query, request.Headers))
+                PairedDeviceSession? pairedSession = null;
+                ServerPushEvent? initialPairedEvent = null;
+
+                if (context.IsLan)
                 {
-                    await WriteHttpResponseAsync(
-                        stream,
-                        401,
-                        "Unauthorized",
-                        "text/plain; charset=utf-8",
-                        Encoding.UTF8.GetBytes("Invalid session token or Origin."),
-                        ct).ConfigureAwait(false);
-                    return;
+                    // Check Origin, cross-listener token rejection, upgrade headers, and WS capacity
+                    // before redeeming a single-use pairing code so malformed requests cannot burn it.
+                    if (!IsAllowedWebSocketOrigin(context, request.Headers))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            401,
+                            "Unauthorized",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Invalid Origin header."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (query.ContainsKey("token"))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            401,
+                            "Unauthorized",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Studio session token is not accepted on the LAN listener."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!HasValidWebSocketUpgradeHeaders(request.Headers, out var lanUpgradeError))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            400,
+                            "Bad Request",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes(lanUpgradeError),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!request.Headers.TryGetValue("sec-websocket-version", out var lanWsVersion) ||
+                        !string.Equals(lanWsVersion.Trim(), "13", StringComparison.Ordinal))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            426,
+                            "Upgrade Required",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Unsupported WebSocket version; version 13 is required."),
+                            context,
+                            ct,
+                            extraHeaders: "Sec-WebSocket-Version: 13\r\n").ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!TryReserveSlot(ref _activeLanWsClientCount, MaxLanWebSocketClients))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            503,
+                            "Service Unavailable",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Too many active LAN WebSocket clients."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    holdsWsSlot = true;
+
+                    var remoteIp = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+                    var hasPair = query.TryGetValue("pair", out var pairCode);
+                    var hasDeviceToken = query.TryGetValue("deviceToken", out var deviceToken);
+                    if (hasPair && hasDeviceToken)
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            401,
+                            "Unauthorized",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Provide either pair or deviceToken, not both."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (hasPair)
+                    {
+                        query.TryGetValue("label", out var label);
+                        if (!_pairing.TryRedeemPairingCode(pairCode ?? string.Empty, remoteIp, label, out pairedSession, out var rateLimited, out var pairError))
+                        {
+                            var status = rateLimited ? 429 : 401;
+                            var reason = rateLimited ? "Too Many Requests" : "Unauthorized";
+                            var extra = rateLimited ? "Retry-After: 60\r\n" : null;
+                            await WriteHttpResponseAsync(
+                                stream,
+                                status,
+                                reason,
+                                "text/plain; charset=utf-8",
+                                Encoding.UTF8.GetBytes(pairError ?? "Invalid pairing code."),
+                                context,
+                                ct,
+                                extraHeaders: extra).ConfigureAwait(false);
+                            return;
+                        }
+
+                        initialPairedEvent = new ServerPushEvent("remote.paired", new
+                        {
+                            deviceId = pairedSession!.DeviceId,
+                            deviceToken = pairedSession.Token,
+                            label = pairedSession.Label,
+                            scope = "runner",
+                            persistent = pairedSession.Persistent
+                        });
+                    }
+                    else if (hasDeviceToken)
+                    {
+                        if (!_pairing.TryAuthenticateDeviceToken(deviceToken ?? string.Empty, remoteIp, out pairedSession, out var rateLimited))
+                        {
+                            var status = rateLimited ? 429 : 401;
+                            var reason = rateLimited ? "Too Many Requests" : "Unauthorized";
+                            var extra = rateLimited ? "Retry-After: 60\r\n" : null;
+                            await WriteHttpResponseAsync(
+                                stream,
+                                status,
+                                reason,
+                                "text/plain; charset=utf-8",
+                                Encoding.UTF8.GetBytes(rateLimited ? "Too many failed attempts." : "Invalid or revoked device token."),
+                                context,
+                                ct,
+                                extraHeaders: extra).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            401,
+                            "Unauthorized",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Missing pairing code or device token."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (!IsAuthorizedLoopbackWebSocket(context, query, request.Headers))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            401,
+                            "Unauthorized",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Invalid session token or Origin."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!HasValidWebSocketUpgradeHeaders(request.Headers, out var upgradeError))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            400,
+                            "Bad Request",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes(upgradeError),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!request.Headers.TryGetValue("sec-websocket-version", out var wsVersion) ||
+                        !string.Equals(wsVersion.Trim(), "13", StringComparison.Ordinal))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            426,
+                            "Upgrade Required",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Unsupported WebSocket version; version 13 is required."),
+                            context,
+                            ct,
+                            extraHeaders: "Sec-WebSocket-Version: 13\r\n").ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!TryReserveSlot(ref _activeWsClientCount, MaxWebSocketClients))
+                    {
+                        await WriteHttpResponseAsync(
+                            stream,
+                            503,
+                            "Service Unavailable",
+                            "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes("Too many active WebSocket clients."),
+                            context,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    holdsWsSlot = true;
                 }
 
-                if (!HasValidWebSocketUpgradeHeaders(request.Headers, out var upgradeError))
-                {
-                    await WriteHttpResponseAsync(
-                        stream,
-                        400,
-                        "Bad Request",
-                        "text/plain; charset=utf-8",
-                        Encoding.UTF8.GetBytes(upgradeError),
-                        ct).ConfigureAwait(false);
-                    return;
-                }
-
-                if (!request.Headers.TryGetValue("sec-websocket-version", out var wsVersion) ||
-                    !string.Equals(wsVersion.Trim(), "13", StringComparison.Ordinal))
-                {
-                    await WriteHttpResponseAsync(
-                        stream,
-                        426,
-                        "Upgrade Required",
-                        "text/plain; charset=utf-8",
-                        Encoding.UTF8.GetBytes("Unsupported WebSocket version; version 13 is required."),
-                        ct,
-                        extraHeaders: "Sec-WebSocket-Version: 13\r\n").ConfigureAwait(false);
-                    return;
-                }
-
-                if (!TryReserveSlot(ref _activeWsClientCount, MaxWebSocketClients))
-                {
-                    await WriteHttpResponseAsync(
-                        stream,
-                        503,
-                        "Service Unavailable",
-                        "text/plain; charset=utf-8",
-                        Encoding.UTF8.GetBytes("Too many active WebSocket clients."),
-                        ct).ConfigureAwait(false);
-                    return;
-                }
-
-                // Release HTTP handshake slot once promoted so active WebSockets count only against MaxWebSocketClients.
+                // Release HTTP handshake slot once promoted so active WebSockets count only against their WS limit.
                 holdsHttpSlot = false;
-                Interlocked.Decrement(ref _activeHttpConnections);
+                if (context.IsLan)
+                    Interlocked.Decrement(ref _activeLanHttpConnections);
+                else
+                    Interlocked.Decrement(ref _activeHttpConnections);
+                holdsWsSlot = false;
                 handedOffToWebSocket = true;
-                await UpgradeAndPumpWebSocketAsync(tcp, stream, request.Headers, request.TrailingBytes, ct).ConfigureAwait(false);
+                await UpgradeAndPumpWebSocketAsync(
+                    tcp,
+                    stream,
+                    request.Headers,
+                    request.TrailingBytes,
+                    context,
+                    pairedSession,
+                    initialPairedEvent,
+                    ct).ConfigureAwait(false);
                 return;
             }
 
-            // Static embedded web editor assets
-            var assetPath = path is "/" or "" ? "index.html" : path.TrimStart('/');
+            // Static embedded web editor / remote assets
+            string assetPath;
+            if (context.IsLan)
+            {
+                assetPath = path is "/" or "" or "/remote" or "/remote/" ? "remote.html" : path.TrimStart('/');
+            }
+            else
+            {
+                assetPath = path switch
+                {
+                    "/" or "" => "index.html",
+                    "/remote" or "/remote/" => "remote.html",
+                    _ => path.TrimStart('/')
+                };
+            }
+
             if (assetPath.Contains("..", StringComparison.Ordinal) ||
                 assetPath.Contains('\\', StringComparison.Ordinal) ||
                 assetPath.Contains('\0', StringComparison.Ordinal))
@@ -475,6 +978,20 @@ public sealed class LocalWebBridge : IDisposable
                     "Bad Request",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("Invalid path."),
+                    context,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (!RemoteAccessPolicy.IsStaticAssetAllowed(context.Scope, assetPath))
+            {
+                await WriteHttpResponseAsync(
+                    stream,
+                    404,
+                    "Not Found",
+                    "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Not found."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
@@ -488,11 +1005,12 @@ public sealed class LocalWebBridge : IDisposable
                     "Not Found",
                     "text/plain; charset=utf-8",
                     Encoding.UTF8.GetBytes("Not found."),
+                    context,
                     ct).ConfigureAwait(false);
                 return;
             }
 
-            await WriteHttpResponseAsync(stream, 200, "OK", asset.Value.ContentType, asset.Value.Bytes, ct).ConfigureAwait(false);
+            await WriteHttpResponseAsync(stream, 200, "OK", asset.Value.ContentType, asset.Value.Bytes, context, ct).ConfigureAwait(false);
         }
         catch
         {
@@ -501,7 +1019,20 @@ public sealed class LocalWebBridge : IDisposable
         finally
         {
             if (holdsHttpSlot)
-                Interlocked.Decrement(ref _activeHttpConnections);
+            {
+                if (context.IsLan)
+                    Interlocked.Decrement(ref _activeLanHttpConnections);
+                else
+                    Interlocked.Decrement(ref _activeHttpConnections);
+            }
+
+            if (holdsWsSlot)
+            {
+                if (context.IsLan)
+                    Interlocked.Decrement(ref _activeLanWsClientCount);
+                else
+                    Interlocked.Decrement(ref _activeWsClientCount);
+            }
 
             if (!handedOffToWebSocket)
             {
@@ -510,30 +1041,29 @@ public sealed class LocalWebBridge : IDisposable
         }
     }
 
-    private bool IsAllowedHost(string host)
-        => string.Equals(host, $"127.0.0.1:{BoundPort}", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(host, $"localhost:{BoundPort}", StringComparison.OrdinalIgnoreCase);
+    private static bool IsAllowedWebSocketOrigin(ListenerContext context, Dictionary<string, string> headers)
+    {
+        if (headers.TryGetValue("origin", out var origin) && !string.IsNullOrWhiteSpace(origin))
+            return context.IsAllowedOrigin(origin);
 
-    private bool IsAuthorizedWebSocket(
+        return true;
+    }
+
+    private bool IsAuthorizedLoopbackWebSocket(
+        ListenerContext context,
         Dictionary<string, string> query,
         Dictionary<string, string> headers)
     {
+        if (query.ContainsKey("deviceToken") || query.ContainsKey("pair"))
+            return false;
+
         if (!query.TryGetValue("token", out var token) ||
             !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(SessionToken)))
         {
             return false;
         }
 
-        if (headers.TryGetValue("origin", out var origin) && !string.IsNullOrWhiteSpace(origin))
-        {
-            if (!string.Equals(origin, $"http://127.0.0.1:{BoundPort}", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(origin, $"http://localhost:{BoundPort}", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return IsAllowedWebSocketOrigin(context, headers);
     }
 
     private static bool HasValidWebSocketUpgradeHeaders(Dictionary<string, string> headers, out string error)
@@ -581,6 +1111,9 @@ public sealed class LocalWebBridge : IDisposable
         NetworkStream stream,
         Dictionary<string, string> headers,
         byte[]? trailingBytes,
+        ListenerContext context,
+        PairedDeviceSession? session,
+        ServerPushEvent? initialPairedEvent,
         CancellationToken ct)
     {
         WebSocketClient? client = null;
@@ -591,6 +1124,7 @@ public sealed class LocalWebBridge : IDisposable
         var inFlightRpcs = new ConcurrentDictionary<long, Task>();
         long rpcTaskSeq = 0;
         var pendingNonPriority = 0;
+        var deviceMarkedConnected = false;
 
         try
         {
@@ -613,12 +1147,33 @@ public sealed class LocalWebBridge : IDisposable
                 ? new PrefixedStream(stream, trailingBytes)
                 : stream;
             var ws = WebSocket.CreateFromStream(wsStream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
-            client = new WebSocketClient(tcp, ws, ct);
+            client = new WebSocketClient(tcp, ws, context.Scope, session?.DeviceId, ct);
             _clients[clientId] = client;
 
+            if (context.IsLan && session is not null)
+            {
+                if (!_pairing.MarkConnected(session.DeviceId, true))
+                {
+                    client.TryEnqueueJson(new ServerPushEvent("remote.revoked", new
+                    {
+                        deviceId = session.DeviceId,
+                        reason = "Device revoked"
+                    }));
+                    await client.CloseOutputAsync(RevokedCloseStatus, "Device revoked", drainAfterClose: false, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                deviceMarkedConnected = true;
+                if (initialPairedEvent is not null && RemoteAccessPolicy.IsEventAllowed(context.Scope, initialPairedEvent.Event))
+                    client.TryEnqueueJson(initialPairedEvent);
+                BroadcastRemoteDevicesChanged();
+            }
+
             // Push initial live state immediately upon connect
-            client.TryEnqueueJson(new ServerPushEvent("run.state", _runner.LatestSnapshot));
-            client.TryEnqueueJson(new ServerPushEvent("game.status", _game.LatestSnapshot));
+            if (RemoteAccessPolicy.IsEventAllowed(context.Scope, "run.state"))
+                client.TryEnqueueJson(new ServerPushEvent("run.state", _runner.LatestSnapshot));
+            if (RemoteAccessPolicy.IsEventAllowed(context.Scope, "game.status"))
+                client.TryEnqueueJson(new ServerPushEvent("game.status", _game.LatestSnapshot));
 
             var buffer = new byte[16 * 1024];
             using var ms = new MemoryStream();
@@ -674,6 +1229,8 @@ public sealed class LocalWebBridge : IDisposable
 
                 var taskKey = Interlocked.Increment(ref rpcTaskSeq);
                 var wsClient = client;
+                var scope = context.Scope;
+                var deviceId = session?.DeviceId;
                 var dispatchTask = Task.Run(async () =>
                 {
                     var acquired = false;
@@ -685,7 +1242,7 @@ public sealed class LocalWebBridge : IDisposable
                             acquired = true;
                         }
 
-                        var response = await HandleParsedRpcAsync(req, clientToken).ConfigureAwait(false);
+                        var response = await HandleParsedRpcAsync(req, scope, deviceId, clientToken).ConfigureAwait(false);
                         if (!clientToken.IsCancellationRequested)
                             wsClient.TryEnqueueJson(response);
                     }
@@ -737,11 +1294,31 @@ public sealed class LocalWebBridge : IDisposable
             }
 
             _clients.TryRemove(clientId, out _);
-            Interlocked.Decrement(ref _activeWsClientCount);
-            if (client is not null)
-                client.Dispose();
+            if (context.IsLan)
+                Interlocked.Decrement(ref _activeLanWsClientCount);
             else
+                Interlocked.Decrement(ref _activeWsClientCount);
+
+            if (deviceMarkedConnected && session is not null)
+            {
+                var stillConnected = _clients.Values.Any(c =>
+                    c.Scope == WebClientScope.RemoteRunner &&
+                    string.Equals(c.DeviceId, session.DeviceId, StringComparison.Ordinal));
+                if (!stillConnected)
+                    _pairing.MarkConnected(session.DeviceId, false);
+                if (!ct.IsCancellationRequested && !_disposed)
+                    BroadcastRemoteDevicesChanged();
+            }
+
+            if (client is not null)
+            {
+                client.SignalReaderExited();
+                client.Dispose();
+            }
+            else
+            {
                 try { tcp.Dispose(); } catch { }
+            }
         }
     }
 
@@ -768,10 +1345,31 @@ public sealed class LocalWebBridge : IDisposable
         return true;
     }
 
-    private async Task<RpcResponse> HandleParsedRpcAsync(RpcRequest req, CancellationToken ct)
+    private async Task<RpcResponse> HandleParsedRpcAsync(
+        RpcRequest req,
+        WebClientScope scope,
+        string? deviceId,
+        CancellationToken ct)
     {
         try
         {
+            if (scope == WebClientScope.RemoteRunner)
+            {
+                var settings = _settings.GetSettings();
+                bool? armedVal = string.Equals(req.Method, "triggers.setArmed", StringComparison.Ordinal)
+                    ? GetOptionalBool(req.Params, "armed")
+                    : null;
+                if (!RemoteAccessPolicy.IsMethodAllowed(
+                        scope,
+                        req.Method,
+                        settings.LanRemoteAllowTriggerArming,
+                        settings.LanRemoteAllowDebugStep,
+                        armedVal))
+                {
+                    return new RpcResponse(req.Id, false, Error: "Forbidden for Remote Runner scope.");
+                }
+            }
+
             object? result = req.Method switch
             {
                 "registry.getNodeSchemas" => _registry.GetDefinitions(),
@@ -794,13 +1392,13 @@ public sealed class LocalWebBridge : IDisposable
                 "workflow.extractSubWorkflow" => ExtractSubWorkflow(req.Params),
                 "workflow.listBackups" => ListWorkflowBackups(req.Params),
                 "workflow.restoreBackup" => RestoreWorkflowBackup(req.Params),
-                "run.start" => StartWorkflow(req.Params),
+                "run.start" => StartWorkflow(req.Params, scope),
                 "run.pause" => PauseWorkflow(),
                 "run.resume" => ResumeWorkflow(),
                 "run.step" => StepWorkflow(),
                 "run.stepInto" => StepIntoWorkflow(),
                 "run.stepOut" => StepOutWorkflow(),
-                "run.stop" => StopWorkflow(),
+                "run.stop" => StopWorkflow(scope),
                 "run.logs" => _runner.RecentLogs,
                 "run.history" => _historyStore?.GetSummaries() ?? _runner.RecentRuns,
                 "run.testNode" => await TestSingleNodeAsync(req.Params, ct).ConfigureAwait(false),
@@ -833,6 +1431,13 @@ public sealed class LocalWebBridge : IDisposable
                 "extensions.installSamplePack" => await InstallSamplePackAsync(req.Params, ct).ConfigureAwait(false),
                 "extensions.importPack" => await ImportPackAsync(req.Params, ct).ConfigureAwait(false),
                 "i18n.getBundle" => GetI18nBundle(req.Params),
+                "remote.sessionInfo" => GetRemoteSessionInfo(scope, deviceId),
+                "remote.status" => GetLanRemoteStatus(),
+                "remote.listInterfaces" => LanNetworkDiscovery.DiscoverPrivateInterfaces(),
+                "remote.createPairingCode" => CreateLanPairingCode().Info,
+                "remote.renameDevice" => RenameLanDevice(GetRequiredString(req.Params, "deviceId"), GetRequiredString(req.Params, "label")),
+                "remote.revokeDevice" => new { revoked = RevokeLanDevice(GetRequiredString(req.Params, "deviceId")) },
+                "remote.revokeAll" => new { revokedCount = RevokeAllLanDevices() },
                 _ => throw new InvalidOperationException($"Unknown RPC method '{req.Method}'.")
             };
 
@@ -1271,13 +1876,28 @@ public sealed class LocalWebBridge : IDisposable
         return new WorkflowValidationResponse(saveIssues, runIssues, canSave, canRun);
     }
 
-    private object StartWorkflow(JsonElement? p)
+    private object StartWorkflow(JsonElement? p, WebClientScope scope = WebClientScope.LocalStudio)
     {
+        var hasInlineWorkflow = p is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("workflow", out _);
         WorkflowGraph? wf = null;
-        if (p is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("workflow", out var wfEl))
-            wf = wfEl.Deserialize<WorkflowGraph>(WorkflowJson.Options);
-        else
+        if (scope == WebClientScope.RemoteRunner)
+        {
+            if (hasInlineWorkflow)
+                throw new InvalidOperationException("Remote Runner cannot execute inline workflows.");
+
+            if (p is { ValueKind: JsonValueKind.Object } seedCheck && seedCheck.TryGetProperty("seededNodeOutputs", out _))
+                throw new InvalidOperationException("Remote Runner cannot supply seededNodeOutputs.");
+
             wf = _repository.Get(GetRequiredString(p, "id"));
+        }
+        else if (hasInlineWorkflow)
+        {
+            wf = p!.Value.GetProperty("workflow").Deserialize<WorkflowGraph>(WorkflowJson.Options);
+        }
+        else
+        {
+            wf = _repository.Get(GetRequiredString(p, "id"));
+        }
 
         if (wf is null) throw new InvalidOperationException("Workflow not found.");
 
@@ -1288,15 +1908,33 @@ public sealed class LocalWebBridge : IDisposable
         {
             overrides = new Dictionary<string, WorkflowValue>(StringComparer.Ordinal);
             foreach (var prop in varsEl.EnumerateObject())
+            {
+                if (scope == WebClientScope.RemoteRunner &&
+                    (!wf.Variables.TryGetValue(prop.Name, out var varDef) || !varDef.Exposed))
+                {
+                    throw new InvalidOperationException($"Variable '{prop.Name}' is not exposed for remote execution.");
+                }
+
                 overrides[prop.Name] = WorkflowValue.FromJsonElement(prop.Value);
+            }
         }
 
         var startPaused = GetOptionalBool(p, "startPaused") ?? false;
         var dryRun = GetOptionalBool(p, "dryRun") ?? false;
         var startFromNodeId = GetOptionalString(p, "startFromNodeId") ?? GetOptionalString(p, "startNodeId");
 
+        if (scope == WebClientScope.RemoteRunner)
+        {
+            var allowDebug = _settings.GetSettings().LanRemoteAllowDebugStep;
+            if (!allowDebug && startPaused)
+                throw new InvalidOperationException("Remote debug stepping is disabled.");
+            if (!allowDebug && !string.IsNullOrWhiteSpace(startFromNodeId))
+                throw new InvalidOperationException("Remote startFromNodeId is disabled.");
+        }
+
         Dictionary<string, IReadOnlyDictionary<string, WorkflowValue>>? seededOutputs = null;
-        if (p is { ValueKind: JsonValueKind.Object } seedParent &&
+        if (scope != WebClientScope.RemoteRunner &&
+            p is { ValueKind: JsonValueKind.Object } seedParent &&
             seedParent.TryGetProperty("seededNodeOutputs", out var seedEl) &&
             seedEl.ValueKind == JsonValueKind.Object)
         {
@@ -1329,9 +1967,10 @@ public sealed class LocalWebBridge : IDisposable
     private object StepWorkflow() { _runner.StepOver(); return new { stepped = true, mode = "over" }; }
     private object StepIntoWorkflow() { _runner.StepInto(); return new { stepped = true, mode = "into" }; }
     private object StepOutWorkflow() { _runner.StepOut(); return new { stepped = true, mode = "out" }; }
-    private object StopWorkflow()
+    private object StopWorkflow(WebClientScope scope = WebClientScope.LocalStudio)
     {
-        var result = _emergencyStop.Trigger("Stopped from Web Editor");
+        var reason = scope == WebClientScope.RemoteRunner ? "Stopped from LAN Remote" : "Stopped from Web Editor";
+        var result = _emergencyStop.Trigger(reason);
         return new { stopped = true, disarmedTriggers = result.DisarmedTriggers };
     }
     private object ClearLogs() { _runner.ClearLogs(); return new { cleared = true }; }
@@ -1810,7 +2449,20 @@ public sealed class LocalWebBridge : IDisposable
     private void OnSettingsChanged(PluginSettingsSnapshot snapshot)
     {
         SyncWatchedItemsIfPinnedChanged(snapshot.WatchedItemIds);
+        if (_pairing.PersistenceEnabled != snapshot.LanRemotePersistPairedDevices)
+        {
+            _pairing.SetPersistenceEnabled(snapshot.LanRemotePersistPairedDevices);
+            BroadcastRemoteDevicesChanged();
+        }
         Broadcast(new ServerPushEvent("settings.changed", snapshot));
+    }
+
+    private void BroadcastRemoteDevicesChanged()
+    {
+        if (_clients.IsEmpty)
+            return;
+
+        Broadcast(new ServerPushEvent("remote.devicesChanged", GetLanRemoteStatus()));
     }
 
     public void BroadcastGameStatus(GameStateSnapshot snapshot) => Broadcast(new ServerPushEvent("game.status", snapshot));
@@ -1896,6 +2548,19 @@ public sealed class LocalWebBridge : IDisposable
         if (_clients.IsEmpty)
             return;
 
+        var anyEligible = false;
+        foreach (var (_, client) in _clients)
+        {
+            if (RemoteAccessPolicy.IsEventAllowed(client.Scope, evt.Event))
+            {
+                anyEligible = true;
+                break;
+            }
+        }
+
+        if (!anyEligible)
+            return;
+
         string json;
         try
         {
@@ -1909,17 +2574,26 @@ public sealed class LocalWebBridge : IDisposable
         if (isRunState)
         {
             foreach (var (_, client) in _clients)
-                client.TryEnqueueLatestRunState(json);
+            {
+                if (RemoteAccessPolicy.IsEventAllowed(client.Scope, evt.Event))
+                    client.TryEnqueueLatestRunState(json);
+            }
         }
         else if (isGameStatus)
         {
             foreach (var (_, client) in _clients)
-                client.TryEnqueueLatestGameStatus(json);
+            {
+                if (RemoteAccessPolicy.IsEventAllowed(client.Scope, evt.Event))
+                    client.TryEnqueueLatestGameStatus(json);
+            }
         }
         else
         {
             foreach (var (_, client) in _clients)
-                client.TryEnqueueEventRaw(json);
+            {
+                if (RemoteAccessPolicy.IsEventAllowed(client.Scope, evt.Event))
+                    client.TryEnqueueEventRaw(json);
+            }
         }
     }
 
@@ -2178,12 +2852,38 @@ public sealed class LocalWebBridge : IDisposable
         try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
     }
 
-    private async Task WriteHttpResponseAsync(
+    private static async Task GracefulCloseAfterResponseAsync(TcpClient tcp, NetworkStream stream, CancellationToken ct)
+    {
+        // Half-close send then briefly drain unread client request bytes (RFC 9112 §9.6) so
+        // disposing the socket does not emit a Windows TCP RST before the peer reads the response.
+        TryShutdownSend(tcp);
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        drainCts.CancelAfter(TimeSpan.FromMilliseconds(150));
+        var discard = new byte[1024];
+        var drained = 0;
+        try
+        {
+            while (drained < 16 * 1024)
+            {
+                var n = await stream.ReadAsync(discard, drainCts.Token).ConfigureAwait(false);
+                if (n == 0)
+                    break;
+                drained += n;
+            }
+        }
+        catch
+        {
+            // Peer closed/reset or lingered past the short drain budget.
+        }
+    }
+
+    private static async Task WriteHttpResponseAsync(
         NetworkStream stream,
         int code,
         string reason,
         string contentType,
         byte[] body,
+        ListenerContext context,
         CancellationToken ct,
         string? extraHeaders = null)
     {
@@ -2192,16 +2892,26 @@ public sealed class LocalWebBridge : IDisposable
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
             "Cache-Control: no-store\r\n" +
-            $"Content-Security-Policy: {BuildContentSecurityPolicy()}\r\n" +
+            $"Content-Security-Policy: {context.BuildContentSecurityPolicy()}\r\n" +
             "X-Frame-Options: DENY\r\n" +
             "Referrer-Policy: no-referrer\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
             (extraHeaders ?? string.Empty) +
             "Connection: close\r\n\r\n";
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct).ConfigureAwait(false);
-        if (body.Length > 0)
-            await stream.WriteAsync(body, ct).ConfigureAwait(false);
+        var headBytes = Encoding.ASCII.GetBytes(head);
+        if (body.Length == 0)
+        {
+            await stream.WriteAsync(headBytes, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var combined = new byte[headBytes.Length + body.Length];
+            Buffer.BlockCopy(headBytes, 0, combined, 0, headBytes.Length);
+            Buffer.BlockCopy(body, 0, combined, headBytes.Length, body.Length);
+            await stream.WriteAsync(combined, ct).ConfigureAwait(false);
+        }
+
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 
@@ -2216,12 +2926,22 @@ public sealed class LocalWebBridge : IDisposable
         private readonly Channel<byte> _signal;
         private readonly CancellationTokenSource _cts;
         private readonly Task _writerTask;
+        private readonly object _closeLock = new();
+        private readonly TaskCompletionSource _readerExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Task? _closeTask;
         private int _disposed;
 
-        public WebSocketClient(TcpClient tcp, WebSocket ws, CancellationToken serverCt)
+        public WebSocketClient(
+            TcpClient tcp,
+            WebSocket ws,
+            WebClientScope scope,
+            string? deviceId,
+            CancellationToken serverCt)
         {
             _tcp = tcp;
             _ws = ws;
+            Scope = scope;
+            DeviceId = deviceId;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
             _rpcReplyOutbound = Channel.CreateUnbounded<string>(new UnboundedChannelOptions
             {
@@ -2241,6 +2961,30 @@ public sealed class LocalWebBridge : IDisposable
                 SingleWriter = false
             });
             _writerTask = Task.Run(WriteLoopAsync, CancellationToken.None);
+        }
+
+        public WebClientScope Scope { get; }
+        public string? DeviceId { get; }
+
+        public void SignalReaderExited() => _readerExited.TrySetResult();
+
+        public async Task RevokeAsync(ServerPushEvent revokedEvent, WebSocketCloseStatus status, string reason)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            TryEnqueueJson(revokedEvent);
+            await CloseOutputAsync(status, reason, drainAfterClose: false, CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await _readerExited.Task.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Force-dispose unresponsive clients after the grace window so LAN slots are never leaked.
+            }
+
+            Dispose();
         }
 
         public void TryEnqueueJson<T>(T payload)
@@ -2285,8 +3029,22 @@ public sealed class LocalWebBridge : IDisposable
         /// <summary>
         /// Completes the outbound writer pump before sending an RFC 6455 close frame so
         /// SendAsync and CloseOutputAsync never run concurrently on the WebSocket.
+        /// Serializes concurrent callers (e.g. client close racing with device revocation).
         /// </summary>
-        public async Task CloseOutputAsync(
+        public Task CloseOutputAsync(
+            WebSocketCloseStatus status,
+            string description,
+            bool drainAfterClose,
+            CancellationToken ct)
+        {
+            lock (_closeLock)
+            {
+                _closeTask ??= CloseOutputCoreAsync(status, description, drainAfterClose, ct);
+                return _closeTask;
+            }
+        }
+
+        private async Task CloseOutputCoreAsync(
             WebSocketCloseStatus status,
             string description,
             bool drainAfterClose,

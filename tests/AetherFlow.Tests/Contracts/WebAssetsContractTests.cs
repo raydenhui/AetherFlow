@@ -18,6 +18,10 @@ public sealed class WebAssetsContractTests
         "inspector-view.js",
         "modals-view.js",
         "canvas-view.js",
+        "remote.html",
+        "remote.css",
+        "remote.js",
+        "remote-helpers.js",
         "icon.png"
     ];
 
@@ -68,6 +72,47 @@ public sealed class WebAssetsContractTests
         }
 
         Assert.Contains(@"<script type=""module"" src=""/app.js"">", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RemoteHtmlAndCss_HaveNoExternalUrlsSingleH1AndLocalAssetsResolve()
+    {
+        var webDir = RepoPaths.PathFromRoot("src", "AetherFlow.Plugin", "Resources", "Web");
+        var html = File.ReadAllText(Path.Combine(webDir, "remote.html"));
+        var css = File.ReadAllText(Path.Combine(webDir, "remote.css"));
+
+        Assert.DoesNotContain("http://", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("https://", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("http://", css, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("https://", css, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Single(Regex.Matches(html, @"<h1\b", RegexOptions.IgnoreCase));
+
+        var scriptMatches = Regex.Matches(html, @"<script\b[^>]*\bsrc\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(scriptMatches);
+        foreach (Match m in scriptMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"remote.html references missing script '{rel}'.");
+        }
+
+        var linkMatches = Regex.Matches(html, @"<link\b[^>]*\bhref\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(linkMatches);
+        foreach (Match m in linkMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"remote.html references missing stylesheet or icon '{rel}'.");
+        }
+
+        var imgMatches = Regex.Matches(html, @"<img\b[^>]*\bsrc\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        Assert.NotEmpty(imgMatches);
+        foreach (Match m in imgMatches)
+        {
+            var rel = m.Groups[1].Value.TrimStart('/');
+            Assert.True(File.Exists(Path.Combine(webDir, rel)), $"remote.html references missing image '{rel}'.");
+        }
+
+        Assert.Contains(@"<script type=""module"" src=""/remote.js"">", html, StringComparison.Ordinal);
     }
 
     [Fact]

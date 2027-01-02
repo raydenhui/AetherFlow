@@ -23,7 +23,9 @@ public sealed class PurePluginHelpersAndContractsE2ETests
         "graph-store.js",
         "node-catalog.js",
         "ws-client.js",
-        "studio-helpers.js"
+        "studio-helpers.js",
+        "remote.js",
+        "remote-helpers.js"
     ];
 
     // E2E-D7-T1-01 (#93)

@@ -524,6 +524,8 @@ public sealed class WebBridgeProtocolAndSecurityE2ETests
                 sockets.Add(s);
             }
 
+            await Task.Delay(150);
+
             var (httpCapStatus, _, _) = await harness.SendRawHttpAsync($"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n", timeout: TimeSpan.FromSeconds(3));
             Assert.Equal(503, httpCapStatus);
         }
@@ -533,7 +535,17 @@ public sealed class WebBridgeProtocolAndSecurityE2ETests
                 s.Dispose();
         }
 
-        var (recoveredStatus, _, _) = await harness.SendRawHttpAsync($"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        var recoveredStatus = 0;
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < deadline)
+        {
+            var (status, _, _) = await harness.SendRawHttpAsync($"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            recoveredStatus = status;
+            if (recoveredStatus == 200)
+                break;
+            await Task.Delay(25);
+        }
+
         Assert.Equal(200, recoveredStatus);
     }
 

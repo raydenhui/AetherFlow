@@ -69,25 +69,32 @@ export function createModalsView(ctx) {
     closeContextMenu,
     closeQuickNodePicker,
     copyText,
+    createLanPairingCode,
     els,
     installSamplePack,
     openImportPackDialog,
+    refreshLanRemoteState,
     refreshWorkflowList,
     reloadExtensionPacks,
+    renameLanDevice,
     renderCanvas,
     requestClearHistory,
+    revokeAllLanDevices,
+    revokeLanDevice,
     rpc,
     saveWorkflow,
     scheduleValidation,
     showToast,
     showView,
     state,
+    stopLanQrTimer,
     store,
     t,
     token
   } = ctx;
 
   async function openSettingsModal(tab = null) {
+    if (tab) state.settingsTab = tab;
     if (state.connected) {
       const [liveSettings, extPayload] = await Promise.all([
         rpc('settings.get').catch(() => null),
@@ -97,9 +104,11 @@ export function createModalsView(ctx) {
       if (extPayload) applyExtensionsPayload(extPayload);
     }
     state.settingsDraft = { ...state.settings };
-    if (tab) state.settingsTab = tab;
     renderSettingsModal();
     els.settingsBackdrop.classList.remove('hidden');
+    if (state.connected && state.settingsTab === 'server' && typeof refreshLanRemoteState === 'function') {
+      refreshLanRemoteState();
+    }
   }
 
   function renderSettingsModal() {
@@ -180,6 +189,77 @@ export function createModalsView(ctx) {
       c.querySelector('#set-timeout').addEventListener('input', (e) => { d.defaultNodeTimeoutMs = Math.max(0, parseInt(e.target.value, 10) || 0); });
       c.querySelector('#set-retries').addEventListener('input', (e) => { d.defaultMaxRetries = Math.max(0, parseInt(e.target.value, 10) || 0); });
     } else if (state.settingsTab === 'server') {
+      const lanEnabled = Boolean(d.lanRemoteEnabled);
+      const lanBind = typeof d.lanRemoteBindAddress === 'string' ? d.lanRemoteBindAddress : '';
+      const lanPort = Number.isFinite(Number(d.lanRemotePort)) && Number(d.lanRemotePort) > 0
+        ? Math.min(65535, Math.max(1024, Math.trunc(Number(d.lanRemotePort))))
+        : 38413;
+      const lanAllowTriggers = d.lanRemoteAllowTriggerArming !== false;
+      const lanAllowStep = d.lanRemoteAllowDebugStep !== false;
+      const lanPersist = d.lanRemotePersistPairedDevices !== false;
+      d.lanRemoteEnabled = lanEnabled;
+      d.lanRemoteBindAddress = lanBind;
+      d.lanRemotePort = lanPort;
+      d.lanRemoteAllowTriggerArming = lanAllowTriggers;
+      d.lanRemoteAllowDebugStep = lanAllowStep;
+      d.lanRemotePersistPairedDevices = lanPersist;
+
+      const lanStatus = state.lanRemoteStatus;
+      const isLanRunning = Boolean(lanStatus && lanStatus.isRunning);
+      const lanInterfaces = Array.isArray(state.lanRemoteInterfaces) ? state.lanRemoteInterfaces : [];
+      const ifaceOptionsHtml = [
+        `<option value="" ${lanBind === '' ? 'selected' : ''}>${escapeHtml(t('remote.autoAddress', null, 'Auto (Preferred Private LAN)'))}</option>`,
+        ...lanInterfaces.map((iface) => {
+          const addr = String(iface.address || '');
+          const name = String(iface.name || '');
+          const kind = String(iface.kind || 'lan');
+          const pref = iface.isPreferred ? ' *' : '';
+          return `<option value="${escapeHtml(addr)}" ${lanBind === addr ? 'selected' : ''}>${escapeHtml(`${addr} (${name} · ${kind})${pref}`)}</option>`;
+        })
+      ];
+      if (lanBind && !lanInterfaces.some((i) => String(i.address || '') === lanBind)) {
+        ifaceOptionsHtml.push(`<option value="${escapeHtml(lanBind)}" selected>${escapeHtml(`${lanBind} (Configured)`)}</option>`);
+      }
+
+      const statusText = isLanRunning && lanStatus.remoteUrl
+        ? t('remote.listeningOn', { 0: lanStatus.remoteUrl }, `Listening on ${lanStatus.remoteUrl}`)
+        : t('remote.stopped', null, 'Stopped');
+      const statusBorder = isLanRunning ? 'var(--success-border)' : 'var(--border)';
+      const statusBg = isLanRunning ? 'var(--success-soft)' : 'transparent';
+      const statusColor = isLanRunning ? 'var(--success)' : 'var(--muted)';
+      const lastErrorHtml = lanStatus && lanStatus.lastError
+        ? `<div class="field-help" style="color:var(--danger-text);margin-top:4px;">${escapeHtml(lanStatus.lastError)}</div>`
+        : '';
+
+      const pairing = state.lanRemotePairing;
+      const remainingSec = pairing && pairing.expiresAtUtc
+        ? Math.max(0, Math.ceil((Date.parse(pairing.expiresAtUtc) - Date.now()) / 1000))
+        : 0;
+      const showPairing = Boolean(isLanRunning && pairing && pairing.qrSvg && remainingSec > 0);
+      const devices = lanStatus && Array.isArray(lanStatus.devices) ? lanStatus.devices : [];
+
+      const devicesHtml = devices.length === 0
+        ? `<div class="empty-note">${escapeHtml(t('remote.noPairedDevices', null, 'No phones paired yet.'))}</div>`
+        : devices.map((dev) => {
+            const isEditing = state.lanRemoteEditingDeviceId === dev.deviceId;
+            const statusPill = dev.isConnected
+              ? `<span class="chip chip-ok" style="font-size:10.5px;">${escapeHtml(t('remote.connected', null, 'Connected'))}</span>`
+              : `<span class="chip" style="font-size:10.5px;color:var(--muted);">${escapeHtml(t('remote.offline', null, 'Offline'))}</span>`;
+            const mainCol = isEditing
+              ? `<input id="remote-rename-input" class="input" type="text" maxlength="48" value="${escapeHtml(state.lanRemoteRenameDraft)}" style="height:28px;font-size:12px;" />`
+              : `<div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;"><strong style="font-size:12.5px;">${escapeHtml(dev.label || 'Phone')}</strong><span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(dev.remoteIp || '')}</span>${statusPill}</div>`;
+            const actionCol = isEditing
+              ? `<div style="display:flex;gap:6px;flex-shrink:0;">
+                   <button type="button" class="btn btn-primary btn-xs btn-lan-rename-save" data-device-id="${escapeHtml(dev.deviceId)}" ${state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('nav.save', null, 'Save'))}</button>
+                   <button type="button" class="btn btn-xs btn-lan-rename-cancel">${escapeHtml(t('common.cancel', null, 'Cancel'))}</button>
+                 </div>`
+              : `<div style="display:flex;gap:6px;flex-shrink:0;">
+                   <button type="button" class="btn btn-xs btn-lan-rename-start" data-device-id="${escapeHtml(dev.deviceId)}" data-device-label="${escapeHtml(dev.label || '')}" ${state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('remote.rename', null, 'Rename'))}</button>
+                   <button type="button" class="btn btn-danger-soft btn-xs btn-lan-revoke" data-device-id="${escapeHtml(dev.deviceId)}" ${state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('remote.revoke', null, 'Revoke'))}</button>
+                 </div>`;
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--border);">${mainCol}${actionCol}</div>`;
+          }).join('');
+
       c.innerHTML = `
         <div class="section-label">Embedded Loopback Web Server</div>
         <div class="field-group">
@@ -195,11 +275,158 @@ export function createModalsView(ctx) {
           <div class="field-label" style="color:var(--success);">Loopback Security Active</div>
           <div class="field-help" style="color:var(--text-secondary);">256-bit per-session token required on every WebSocket upgrade. Strict <code>Host</code> and <code>Origin</code> matching enforced.</div>
         </div>
+
+        <div class="section-label" style="margin-top:16px;">${escapeHtml(t('hud.lanRemoteCard', null, 'Phone Remote (LAN)'))}</div>
+        <div class="field-group" style="border-color:var(--warning-border);background:var(--warning-soft);">
+          <div class="field-label" style="color:var(--warning-text);">Plaintext LAN Companion Warning</div>
+          <div class="field-help" style="color:var(--text-secondary);">${escapeHtml(t('remote.lanWarning', null, 'Trusted home Wi-Fi only. Traffic is unencrypted HTTP with Runner-only permissions.'))}</div>
+        </div>
+        <div class="field-group">
+          <label class="switch-row"><span class="field-label">${escapeHtml(t('remote.enableLan', null, 'Enable LAN Phone Remote'))}</span><span class="switch"><input id="set-lan-enabled" type="checkbox" ${lanEnabled ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+          <div class="field-help">Save settings to apply listener start, stop, or interface/port changes.</div>
+        </div>
+        <div class="field-group">
+          <div class="field-label-row">
+            <label class="field-label" for="set-lan-bind">${escapeHtml(t('remote.bindAddress', null, 'Network Interface'))}</label>
+            <button id="btn-lan-refresh-ifaces" type="button" class="btn btn-xs" ${!state.connected ? 'disabled' : ''}>${escapeHtml(t('common.refresh', null, 'Refresh'))}</button>
+          </div>
+          <select id="set-lan-bind" class="input">${ifaceOptionsHtml.join('')}</select>
+        </div>
+        <div class="field-group">
+          <div class="field-label-row"><label class="field-label" for="set-lan-port">${escapeHtml(t('remote.port', null, 'Remote Port'))}</label><span class="mono" style="font-size:10.5px;color:var(--muted);">1024 – 65535</span></div>
+          <input id="set-lan-port" class="input mono tabular" type="number" min="1024" max="65535" value="${lanPort}" />
+          <div class="field-help">${escapeHtml(t('remote.firewallHint', { 0: lanPort }, `Allow inbound TCP port ${lanPort} on your Private network profile in Windows Firewall.`))}</div>
+        </div>
+        <div class="field-group">
+          <label class="switch-row"><span class="field-label">${escapeHtml(t('remote.allowTriggerArming', null, 'Allow phone to arm and disarm triggers'))}</span><span class="switch"><input id="set-lan-triggers" type="checkbox" ${lanAllowTriggers ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        </div>
+        <div class="field-group">
+          <label class="switch-row"><span class="field-label">${escapeHtml(t('remote.allowDebugStep', null, 'Allow phone to step, pause-start, and set breakpoints'))}</span><span class="switch"><input id="set-lan-step" type="checkbox" ${lanAllowStep ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        </div>
+        <div class="field-group">
+          <label class="switch-row"><span class="field-label">${escapeHtml(t('remote.persistDevices', null, 'Keep paired devices across restarts (salted hash)'))}</span><span class="switch"><input id="set-lan-persist" type="checkbox" ${lanPersist ? 'checked' : ''} /><span class="switch-track"></span></span></label>
+        </div>
+        <div class="field-group" style="border-color:${statusBorder};background:${statusBg};">
+          <div class="field-label-row">
+            <span class="field-label" style="color:${statusColor};">${escapeHtml(statusText)}</span>
+            <button id="btn-lan-pair" type="button" class="btn btn-primary btn-xs" ${!state.connected || !isLanRunning || state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('remote.pairPhone', null, 'Pair Phone (QR Code)'))}</button>
+          </div>
+          ${lastErrorHtml}
+          ${showPairing ? `
+            <div style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+              <div id="remote-qr-box" style="background:#ffffff;padding:12px;border-radius:10px;line-height:0;display:inline-block;"></div>
+              <div style="display:flex;flex-direction:column;gap:8px;min-width:180px;">
+                <div id="remote-qr-countdown" class="mono" style="font-size:12px;color:${remainingSec <= 20 ? 'var(--warning-text)' : 'var(--success)'};">${escapeHtml(t('remote.qrExpiresIn', { 0: remainingSec }, `QR expires in ${remainingSec}s`))}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btn-lan-copy-pair-url" type="button" class="btn btn-xs">${escapeHtml(t('remote.copyPairUrl', null, 'Copy Pairing URL'))}</button>
+                  <button id="btn-lan-refresh-qr" type="button" class="btn btn-xs" ${state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('common.refresh', null, 'Refresh'))} QR</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+        <div class="field-group">
+          <div class="field-label-row">
+            <span class="field-label">${escapeHtml(t('remote.pairedDevices', null, 'Paired Devices'))} (${devices.length})</span>
+            <button id="btn-lan-revoke-all" type="button" class="btn btn-danger-soft btn-xs" ${!state.connected || devices.length === 0 || state.lanRemoteBusy ? 'disabled' : ''}>${escapeHtml(t('remote.disconnectAll', null, 'Disconnect All'))}</button>
+          </div>
+          <div>${devicesHtml}</div>
+        </div>
       `;
+
       c.querySelector('#set-autostart').addEventListener('change', (e) => { d.autoStartWebServer = e.target.checked; });
       c.querySelector('#set-port').addEventListener('input', (e) => {
         const n = parseInt(e.target.value, 10);
         if (Number.isFinite(n)) d.webServerPort = Math.min(65535, Math.max(1024, n));
+      });
+      c.querySelector('#set-lan-enabled').addEventListener('change', (e) => { d.lanRemoteEnabled = e.target.checked; });
+      c.querySelector('#set-lan-bind').addEventListener('change', (e) => { d.lanRemoteBindAddress = e.target.value; });
+      c.querySelector('#set-lan-port').addEventListener('input', (e) => {
+        const n = parseInt(e.target.value, 10);
+        if (Number.isFinite(n)) d.lanRemotePort = Math.min(65535, Math.max(1024, n));
+      });
+      c.querySelector('#set-lan-triggers').addEventListener('change', (e) => { d.lanRemoteAllowTriggerArming = e.target.checked; });
+      c.querySelector('#set-lan-step').addEventListener('change', (e) => { d.lanRemoteAllowDebugStep = e.target.checked; });
+      c.querySelector('#set-lan-persist').addEventListener('change', (e) => { d.lanRemotePersistPairedDevices = e.target.checked; });
+
+      c.querySelector('#btn-lan-refresh-ifaces').addEventListener('click', () => {
+        if (typeof refreshLanRemoteState === 'function') refreshLanRemoteState();
+      });
+      c.querySelector('#btn-lan-pair').addEventListener('click', () => {
+        if (typeof createLanPairingCode === 'function') createLanPairingCode();
+      });
+      c.querySelector('#btn-lan-revoke-all').addEventListener('click', () => {
+        if (typeof revokeAllLanDevices === 'function') revokeAllLanDevices();
+      });
+
+      if (showPairing) {
+        const qrBox = c.querySelector('#remote-qr-box');
+        if (qrBox && typeof pairing.qrSvg === 'string') {
+          const trimmedSvg = pairing.qrSvg.trim();
+          if (trimmedSvg.startsWith('<svg') && !/<script/i.test(trimmedSvg) && !/\son[a-z]+\s*=/i.test(trimmedSvg)) {
+            qrBox.innerHTML = trimmedSvg;
+            const svgEl = qrBox.querySelector('svg');
+            if (svgEl) {
+              svgEl.style.width = '184px';
+              svgEl.style.height = '184px';
+              svgEl.style.display = 'block';
+            }
+          }
+        }
+        const copyBtn = c.querySelector('#btn-lan-copy-pair-url');
+        if (copyBtn) copyBtn.addEventListener('click', () => copyText(pairing.url || '', 'Copied pairing URL'));
+        const refreshQrBtn = c.querySelector('#btn-lan-refresh-qr');
+        if (refreshQrBtn) refreshQrBtn.addEventListener('click', () => {
+          if (typeof createLanPairingCode === 'function') createLanPairingCode();
+        });
+      } else if (typeof stopLanQrTimer === 'function') {
+        stopLanQrTimer();
+      }
+
+      const renameInp = c.querySelector('#remote-rename-input');
+      if (renameInp) {
+        renameInp.addEventListener('input', (e) => { state.lanRemoteRenameDraft = e.target.value; });
+        renameInp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const devId = state.lanRemoteEditingDeviceId;
+            if (devId && typeof renameLanDevice === 'function') renameLanDevice(devId, renameInp.value);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            state.lanRemoteEditingDeviceId = null;
+            state.lanRemoteRenameDraft = '';
+            renderSettingsModal();
+          }
+        });
+        renameInp.focus();
+      }
+
+      c.querySelectorAll('.btn-lan-rename-start').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.lanRemoteEditingDeviceId = btn.dataset.deviceId || null;
+          state.lanRemoteRenameDraft = btn.dataset.deviceLabel || '';
+          renderSettingsModal();
+        });
+      });
+      c.querySelectorAll('.btn-lan-rename-cancel').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.lanRemoteEditingDeviceId = null;
+          state.lanRemoteRenameDraft = '';
+          renderSettingsModal();
+        });
+      });
+      c.querySelectorAll('.btn-lan-rename-save').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const devId = btn.dataset.deviceId;
+          const val = (renameInp ? renameInp.value : state.lanRemoteRenameDraft) || '';
+          if (devId && typeof renameLanDevice === 'function') renameLanDevice(devId, val);
+        });
+      });
+      c.querySelectorAll('.btn-lan-revoke').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const devId = btn.dataset.deviceId;
+          if (devId && typeof revokeLanDevice === 'function') revokeLanDevice(devId);
+        });
       });
     } else if (state.settingsTab === 'canvas') {
       const curLang = normalizeLanguageSetting(d.language);

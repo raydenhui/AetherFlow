@@ -67,7 +67,13 @@ public static class ConfigurationMigration
             MaxExecutionHistoryRecords = config.MaxExecutionHistoryRecords,
             MaxLogsPerRunRecord = config.MaxLogsPerRunRecord,
             TriggersArmed = config.TriggersArmed,
-            DisarmTriggersOnEmergencyStop = config.DisarmTriggersOnEmergencyStop
+            DisarmTriggersOnEmergencyStop = config.DisarmTriggersOnEmergencyStop,
+            LanRemoteEnabled = config.LanRemoteEnabled,
+            LanRemoteBindAddress = config.LanRemoteBindAddress,
+            LanRemotePort = config.LanRemotePort,
+            LanRemoteAllowTriggerArming = config.LanRemoteAllowTriggerArming,
+            LanRemoteAllowDebugStep = config.LanRemoteAllowDebugStep,
+            LanRemotePersistPairedDevices = config.LanRemotePersistPairedDevices
         });
 
         changed |= ApplyNormalized(config, normalized);
@@ -106,6 +112,12 @@ public static class ConfigurationMigration
         changed |= SetIfChanged(config.MaxLogsPerRunRecord, normalized.MaxLogsPerRunRecord, v => config.MaxLogsPerRunRecord = v);
         changed |= SetIfChanged(config.TriggersArmed, normalized.TriggersArmed, v => config.TriggersArmed = v);
         changed |= SetIfChanged(config.DisarmTriggersOnEmergencyStop, normalized.DisarmTriggersOnEmergencyStop, v => config.DisarmTriggersOnEmergencyStop = v);
+        changed |= SetIfChanged(config.LanRemoteEnabled, normalized.LanRemoteEnabled, v => config.LanRemoteEnabled = v);
+        changed |= SetIfChanged(config.LanRemoteBindAddress, normalized.LanRemoteBindAddress, v => config.LanRemoteBindAddress = v);
+        changed |= SetIfChanged(config.LanRemotePort, normalized.LanRemotePort, v => config.LanRemotePort = v);
+        changed |= SetIfChanged(config.LanRemoteAllowTriggerArming, normalized.LanRemoteAllowTriggerArming, v => config.LanRemoteAllowTriggerArming = v);
+        changed |= SetIfChanged(config.LanRemoteAllowDebugStep, normalized.LanRemoteAllowDebugStep, v => config.LanRemoteAllowDebugStep = v);
+        changed |= SetIfChanged(config.LanRemotePersistPairedDevices, normalized.LanRemotePersistPairedDevices, v => config.LanRemotePersistPairedDevices = v);
 
         if (config.WatchedItemIds is null || !config.WatchedItemIds.SequenceEqual(normalized.WatchedItemIds))
         {

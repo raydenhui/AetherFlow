@@ -141,6 +141,33 @@ const EDGE_COLOR_PALETTE = [
   { id: '#f43f5e', label: 'Rose', swatch: '#f43f5e' }
 ];
 
+const LAN_REMOTE_DEFAULTS = Object.freeze({
+  lanRemoteEnabled: false,
+  lanRemoteBindAddress: '',
+  lanRemotePort: 38413,
+  lanRemoteAllowTriggerArming: true,
+  lanRemoteAllowDebugStep: true,
+  lanRemotePersistPairedDevices: true
+});
+
+function mergeLanRemoteSettings(normalized, raw, fallback = LAN_REMOTE_DEFAULTS) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const fb = fallback && typeof fallback === 'object' ? fallback : LAN_REMOTE_DEFAULTS;
+  const rawPort = src.lanRemotePort !== undefined ? Number(src.lanRemotePort) : Number(fb.lanRemotePort);
+  const lanRemotePort = Number.isFinite(rawPort) && rawPort > 0
+    ? Math.min(65535, Math.max(1024, Math.trunc(rawPort)))
+    : LAN_REMOTE_DEFAULTS.lanRemotePort;
+  return {
+    ...normalized,
+    lanRemoteEnabled: src.lanRemoteEnabled !== undefined ? Boolean(src.lanRemoteEnabled) : Boolean(fb.lanRemoteEnabled),
+    lanRemoteBindAddress: typeof src.lanRemoteBindAddress === 'string' ? src.lanRemoteBindAddress : String(fb.lanRemoteBindAddress || ''),
+    lanRemotePort,
+    lanRemoteAllowTriggerArming: src.lanRemoteAllowTriggerArming !== undefined ? Boolean(src.lanRemoteAllowTriggerArming) : Boolean(fb.lanRemoteAllowTriggerArming),
+    lanRemoteAllowDebugStep: src.lanRemoteAllowDebugStep !== undefined ? Boolean(src.lanRemoteAllowDebugStep) : Boolean(fb.lanRemoteAllowDebugStep),
+    lanRemotePersistPairedDevices: src.lanRemotePersistPairedDevices !== undefined ? Boolean(src.lanRemotePersistPairedDevices) : Boolean(fb.lanRemotePersistPairedDevices)
+  };
+}
+
 const store = new GraphStore({ maxHistory: 100 });
 
 const state = {
@@ -170,9 +197,16 @@ const state = {
   collapsedGameStateGroups: loadCollapsedGameStateGroups(),
   lastDrawerTriggerEl: null,
 
-  settings: normalizeSettings(DEFAULT_STUDIO_SETTINGS),
+  settings: mergeLanRemoteSettings(normalizeSettings(DEFAULT_STUDIO_SETTINGS), LAN_REMOTE_DEFAULTS),
   settingsDraft: null,
   settingsTab: 'safety',
+  lanRemoteStatus: null,
+  lanRemoteInterfaces: [],
+  lanRemotePairing: null,
+  lanRemoteEditingDeviceId: null,
+  lanRemoteRenameDraft: '',
+  lanRemoteBusy: false,
+  lanRemoteQrTimer: null,
   extensions: [],
   extensionsPacksDirectory: '',
   extensionsReloading: false,
@@ -601,6 +635,7 @@ const viewCtx = {
   closeQuickNodePicker,
   copyText,
   copyWorkflowShareCode,
+  createLanPairingCode,
   defaultPortColor,
   deleteExecutionRecord,
   duplicateWorkflowById,
@@ -629,12 +664,16 @@ const viewCtx = {
   openWorkflowRowContextMenu,
   patchCanvasValidationBadges,
   portClass,
+  refreshLanRemoteState,
   refreshWorkflowList,
   reloadExtensionPacks,
+  renameLanDevice,
   renderCanvas: (...args) => canvasView.renderCanvas(...args),
   renderInspector: (...args) => inspectorView.renderInspector(...args),
   requestClearHistory,
   requestDeleteWorkflow,
+  revokeAllLanDevices,
+  revokeLanDevice,
   rpc,
   saveCollapsedGameStateGroups,
   saveWorkflow,
@@ -647,6 +686,7 @@ const viewCtx = {
   showView,
   startRun,
   state,
+  stopLanQrTimer,
   store,
   t,
   tNode,
@@ -877,7 +917,11 @@ function applyNodeSchemas(schemas) {
 
 function applyServerSettings(raw, options = {}) {
   const prevLang = state.settings.language;
-  state.settings = normalizeSettings(raw, DEFAULT_STUDIO_SETTINGS);
+  state.settings = mergeLanRemoteSettings(
+    normalizeSettings(raw, DEFAULT_STUDIO_SETTINGS),
+    raw,
+    options.fallbackLan || state.settings
+  );
   applyTheme(state.settings.theme);
   syncMinimapVisibility();
   els.dashBridgePort.textContent = `${window.location.host} · Token Auth`;
@@ -930,7 +974,11 @@ async function setPinnedWatchedItem(rawItemId, shouldPin) {
 
   const nextIds = togglePinnedItemId(current, id, shouldPin, MAX_WATCHED_ITEMS);
   if (!state.connected) {
-    state.settings = normalizeSettings({ ...state.settings, watchedItemIds: nextIds }, DEFAULT_STUDIO_SETTINGS);
+    state.settings = mergeLanRemoteSettings(
+      normalizeSettings({ ...state.settings, watchedItemIds: nextIds }, DEFAULT_STUDIO_SETTINGS),
+      state.settings,
+      state.settings
+    );
     renderGameStatePanel();
     return true;
   }
@@ -938,7 +986,11 @@ async function setPinnedWatchedItem(rawItemId, shouldPin) {
   try {
     const res = await rpc('game.setWatchedItems', { pinnedItemIds: nextIds });
     if (res && Array.isArray(res.pinnedItemIds)) {
-      state.settings = normalizeSettings({ ...state.settings, watchedItemIds: res.pinnedItemIds }, DEFAULT_STUDIO_SETTINGS);
+      state.settings = mergeLanRemoteSettings(
+        normalizeSettings({ ...state.settings, watchedItemIds: res.pinnedItemIds }, DEFAULT_STUDIO_SETTINGS),
+        state.settings,
+        state.settings
+      );
     }
     const fresh = await rpc('game.status').catch(() => null);
     if (fresh) state.game = fresh;
@@ -1078,6 +1130,180 @@ function openImportPackDialog() {
   }
 }
 
+function stopLanQrTimer() {
+  if (state.lanRemoteQrTimer !== null) {
+    clearInterval(state.lanRemoteQrTimer);
+    state.lanRemoteQrTimer = null;
+  }
+}
+
+function updateLanQrCountdownDom() {
+  const pairing = state.lanRemotePairing;
+  if (!pairing || !pairing.expiresAtUtc) {
+    stopLanQrTimer();
+    return;
+  }
+  const remainingSec = Math.max(0, Math.ceil((Date.parse(pairing.expiresAtUtc) - Date.now()) / 1000));
+  if (remainingSec <= 0) {
+    state.lanRemotePairing = null;
+    stopLanQrTimer();
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server' && !isLanRemoteSettingsInputFocused()) {
+      renderSettingsModal();
+    }
+    return;
+  }
+  const countdownEl = document.getElementById('remote-qr-countdown');
+  if (countdownEl) {
+    countdownEl.textContent = t('remote.qrExpiresIn', { 0: remainingSec }, `QR expires in ${remainingSec}s`);
+    countdownEl.style.color = remainingSec <= 20 ? 'var(--warning-text)' : 'var(--success)';
+  }
+}
+
+function syncLanQrTimer() {
+  stopLanQrTimer();
+  if (!state.lanRemotePairing || !state.lanRemotePairing.expiresAtUtc) return;
+  if (els.settingsBackdrop.classList.contains('hidden') || state.settingsTab !== 'server') return;
+  state.lanRemoteQrTimer = setInterval(updateLanQrCountdownDom, 1000);
+}
+
+function isLanRemoteSettingsInputFocused() {
+  const active = document.activeElement;
+  if (!active || !els.settingsContent || !els.settingsContent.contains(active)) return false;
+  return active.id === 'remote-rename-input' || active.id === 'set-lan-port';
+}
+
+function applyLanRemoteStatus(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  state.lanRemoteStatus = payload;
+  if (!payload.isRunning || payload.activePairing === null) {
+    state.lanRemotePairing = null;
+    stopLanQrTimer();
+  }
+  if (state.lanRemoteEditingDeviceId) {
+    const stillExists = Array.isArray(payload.devices) && payload.devices.some((d) => d && d.deviceId === state.lanRemoteEditingDeviceId);
+    if (!stillExists) {
+      state.lanRemoteEditingDeviceId = null;
+      state.lanRemoteRenameDraft = '';
+    }
+  }
+  if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server' && !isLanRemoteSettingsInputFocused()) {
+    renderSettingsModal();
+    syncLanQrTimer();
+  }
+}
+
+async function refreshLanRemoteState() {
+  if (!state.connected) return;
+  try {
+    const [status, interfaces] = await Promise.all([
+      rpc('remote.status').catch(() => null),
+      rpc('remote.listInterfaces').catch(() => null)
+    ]);
+    if (Array.isArray(interfaces)) state.lanRemoteInterfaces = interfaces;
+    if (status) applyLanRemoteStatus(status);
+    else if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server' && !isLanRemoteSettingsInputFocused()) {
+      renderSettingsModal();
+    }
+  } catch {
+    // Keep last known LAN status snapshot when bridge is briefly unavailable.
+  }
+}
+
+async function createLanPairingCode() {
+  if (!state.connected) {
+    showToast('Connect to the FFXIV plugin to generate a pairing QR code.');
+    return;
+  }
+  if (state.lanRemoteBusy) return;
+  state.lanRemoteBusy = true;
+  if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server') {
+    renderSettingsModal();
+  }
+  try {
+    const created = await rpc('remote.createPairingCode');
+    state.lanRemotePairing = created;
+    const status = await rpc('remote.status').catch(() => null);
+    if (status) state.lanRemoteStatus = status;
+    showToast('Pairing QR code generated.');
+  } catch (err) {
+    showToast(`Failed to generate QR code: ${err.message}`);
+  } finally {
+    state.lanRemoteBusy = false;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server') {
+      renderSettingsModal();
+      syncLanQrTimer();
+    }
+  }
+}
+
+async function renameLanDevice(deviceId, rawLabel) {
+  const label = String(rawLabel || '').trim();
+  if (!label) {
+    showToast('Device label cannot be empty.');
+    return;
+  }
+  if (!state.connected || state.lanRemoteBusy) return;
+  state.lanRemoteBusy = true;
+  try {
+    const updated = await rpc('remote.renameDevice', { deviceId, label });
+    state.lanRemoteEditingDeviceId = null;
+    state.lanRemoteRenameDraft = '';
+    const status = await rpc('remote.status').catch(() => null);
+    if (status) state.lanRemoteStatus = status;
+    showToast(updated && updated.label ? `Renamed device to "${updated.label}".` : 'Device renamed.');
+  } catch (err) {
+    showToast(`Rename failed: ${err.message}`);
+  } finally {
+    state.lanRemoteBusy = false;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server') {
+      renderSettingsModal();
+      syncLanQrTimer();
+    }
+  }
+}
+
+async function revokeLanDevice(deviceId) {
+  if (!state.connected || state.lanRemoteBusy) return;
+  state.lanRemoteBusy = true;
+  try {
+    await rpc('remote.revokeDevice', { deviceId });
+    const status = await rpc('remote.status').catch(() => null);
+    if (status) state.lanRemoteStatus = status;
+    showToast('Paired device revoked.');
+  } catch (err) {
+    showToast(`Revoke failed: ${err.message}`);
+  } finally {
+    state.lanRemoteBusy = false;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server') {
+      renderSettingsModal();
+      syncLanQrTimer();
+    }
+  }
+}
+
+async function revokeAllLanDevices() {
+  if (!state.connected || state.lanRemoteBusy) return;
+  state.lanRemoteBusy = true;
+  try {
+    const res = await rpc('remote.revokeAll');
+    const count = Number(res && typeof res === 'object' ? res.revokedCount : res) || 0;
+    state.lanRemotePairing = null;
+    state.lanRemoteEditingDeviceId = null;
+    state.lanRemoteRenameDraft = '';
+    stopLanQrTimer();
+    const status = await rpc('remote.status').catch(() => null);
+    if (status) state.lanRemoteStatus = status;
+    showToast(`Disconnected ${count} paired device(s).`);
+  } catch (err) {
+    showToast(`Disconnect all failed: ${err.message}`);
+  } finally {
+    state.lanRemoteBusy = false;
+    if (!els.settingsBackdrop.classList.contains('hidden') && state.settingsTab === 'server') {
+      renderSettingsModal();
+    }
+  }
+}
+
 async function handleBridgeOpen() {
   try {
     const [schemas, exprCatalog, settings, logs, trigStatus, extPayload, samplePayload, i18nBundle] = await Promise.all([
@@ -1192,6 +1418,8 @@ function handleBridgeEvent(event, payload) {
     handleRemoteTriggerFired(payload);
   } else if (event === 'extensions.changed') {
     applyExtensionsPayload(payload);
+  } else if (event === 'remote.devicesChanged') {
+    applyLanRemoteStatus(payload);
   } else if (event === 'settings.changed') {
     applyServerSettings(payload);
     state.historyMaxRecords = state.settings.maxExecutionHistoryRecords || 200;
@@ -4499,9 +4727,18 @@ document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
     state.settingsTab = btn.dataset.settingsTab;
     renderSettingsModal();
     if (state.settingsTab === 'extensions') refreshExtensions();
+    if (state.settingsTab === 'server') {
+      refreshLanRemoteState();
+      syncLanQrTimer();
+    } else {
+      stopLanQrTimer();
+    }
   });
 });
-const closeSettingsModal = () => els.settingsBackdrop.classList.add('hidden');
+const closeSettingsModal = () => {
+  stopLanQrTimer();
+  els.settingsBackdrop.classList.add('hidden');
+};
 els.btnSettingsClose.addEventListener('click', closeSettingsModal);
 els.btnSettingsCancel.addEventListener('click', closeSettingsModal);
 els.settingsBackdrop.addEventListener('mousedown', (e) => { if (e.target === els.settingsBackdrop) closeSettingsModal(); });
@@ -4509,8 +4746,12 @@ els.btnSettingsReset.addEventListener('click', async () => {
   if (state.connected) {
     try {
       const reset = await rpc('settings.reset');
-      state.settingsDraft = normalizeSettings(reset, DEFAULT_STUDIO_SETTINGS);
-      applyServerSettings(reset);
+      state.settingsDraft = mergeLanRemoteSettings(
+        normalizeSettings(reset, DEFAULT_STUDIO_SETTINGS),
+        reset,
+        LAN_REMOTE_DEFAULTS
+      );
+      applyServerSettings(reset, { fallbackLan: LAN_REMOTE_DEFAULTS });
       renderSettingsModal();
       showToast('Settings reset to defaults');
       return;
@@ -4519,7 +4760,7 @@ els.btnSettingsReset.addEventListener('click', async () => {
       return;
     }
   }
-  state.settingsDraft = { ...DEFAULT_STUDIO_SETTINGS };
+  state.settingsDraft = { ...DEFAULT_STUDIO_SETTINGS, ...LAN_REMOTE_DEFAULTS };
   renderSettingsModal();
 });
 els.btnSettingsSave.addEventListener('click', async () => {
@@ -4527,7 +4768,11 @@ els.btnSettingsSave.addEventListener('click', async () => {
     const { watchedItemIds: _omitWatched, ...settingsPatch } = state.settingsDraft || {};
     const saved = state.connected
       ? await rpc('settings.update', { settings: settingsPatch })
-      : normalizeSettings({ ...state.settings, ...settingsPatch }, DEFAULT_STUDIO_SETTINGS);
+      : mergeLanRemoteSettings(
+          normalizeSettings({ ...state.settings, ...settingsPatch }, DEFAULT_STUDIO_SETTINGS),
+          settingsPatch,
+          state.settings
+        );
     applyServerSettings(saved);
     closeSettingsModal();
     showToast('Plugin settings saved');

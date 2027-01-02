@@ -143,6 +143,12 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord,
         TriggersArmed = _config.TriggersArmed,
         DisarmTriggersOnEmergencyStop = _config.DisarmTriggersOnEmergencyStop,
+        LanRemoteEnabled = _config.LanRemoteEnabled,
+        LanRemoteBindAddress = _config.LanRemoteBindAddress,
+        LanRemotePort = _config.LanRemotePort,
+        LanRemoteAllowTriggerArming = _config.LanRemoteAllowTriggerArming,
+        LanRemoteAllowDebugStep = _config.LanRemoteAllowDebugStep,
+        LanRemotePersistPairedDevices = _config.LanRemotePersistPairedDevices,
         SelectedWorkflowId = _config.SelectedWorkflowId,
         WatchedItemIds = _config.WatchedItemIds is null ? [] : [.. _config.WatchedItemIds]
     };
@@ -182,7 +188,13 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         MaxExecutionHistoryRecords = _config.MaxExecutionHistoryRecords,
         MaxLogsPerRunRecord = _config.MaxLogsPerRunRecord,
         TriggersArmed = _config.TriggersArmed,
-        DisarmTriggersOnEmergencyStop = _config.DisarmTriggersOnEmergencyStop
+        DisarmTriggersOnEmergencyStop = _config.DisarmTriggersOnEmergencyStop,
+        LanRemoteEnabled = _config.LanRemoteEnabled,
+        LanRemoteBindAddress = _config.LanRemoteBindAddress,
+        LanRemotePort = _config.LanRemotePort,
+        LanRemoteAllowTriggerArming = _config.LanRemoteAllowTriggerArming,
+        LanRemoteAllowDebugStep = _config.LanRemoteAllowDebugStep,
+        LanRemotePersistPairedDevices = _config.LanRemotePersistPairedDevices
     });
 
     private void ApplyLocked(PluginSettingsSnapshot snap)
@@ -216,6 +228,12 @@ public sealed class PluginSettingsBridge : IPluginSettingsStore, IDisposable
         _config.MaxLogsPerRunRecord = snap.MaxLogsPerRunRecord;
         _config.TriggersArmed = snap.TriggersArmed;
         _config.DisarmTriggersOnEmergencyStop = snap.DisarmTriggersOnEmergencyStop;
+        _config.LanRemoteEnabled = snap.LanRemoteEnabled;
+        _config.LanRemoteBindAddress = snap.LanRemoteBindAddress;
+        _config.LanRemotePort = snap.LanRemotePort;
+        _config.LanRemoteAllowTriggerArming = snap.LanRemoteAllowTriggerArming;
+        _config.LanRemoteAllowDebugStep = snap.LanRemoteAllowDebugStep;
+        _config.LanRemotePersistPairedDevices = snap.LanRemotePersistPairedDevices;
     }
 
     private void RaiseChanged(PluginSettingsSnapshot snapshot)

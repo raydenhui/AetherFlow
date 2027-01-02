@@ -7,6 +7,7 @@ public sealed class Configuration : IPluginConfiguration
 {
     public const int CurrentVersion = 1;
     public const int DefaultWebServerPort = PluginSettingsSnapshot.DefaultWebServerPort;
+    public const int DefaultLanRemotePort = PluginSettingsSnapshot.DefaultLanRemotePort;
     public const int MinWebServerPort = PluginSettingsSnapshot.MinWebServerPort;
     public const int MaxWebServerPort = PluginSettingsSnapshot.MaxWebServerPort;
 
@@ -95,6 +96,24 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Automatically disarm all workflow triggers when Emergency Stop or /af stop fires.</summary>
     public bool DisarmTriggersOnEmergencyStop { get; set; } = true;
+
+    /// <summary>Enable the opt-in LAN Phone Remote companion listener (trusted home Wi-Fi only).</summary>
+    public bool LanRemoteEnabled { get; set; } = false;
+
+    /// <summary>Explicit private IPv4 address for LAN Phone Remote (empty string means auto-select preferred LAN adapter).</summary>
+    public string LanRemoteBindAddress { get; set; } = "";
+
+    /// <summary>Preferred TCP port for the LAN Phone Remote listener.</summary>
+    public int LanRemotePort { get; set; } = DefaultLanRemotePort;
+
+    /// <summary>Allow paired Phone Remote devices to arm and disarm automatic workflow triggers.</summary>
+    public bool LanRemoteAllowTriggerArming { get; set; } = true;
+
+    /// <summary>Allow paired Phone Remote devices to step, pause-start, and toggle breakpoints.</summary>
+    public bool LanRemoteAllowDebugStep { get; set; } = true;
+
+    /// <summary>Persist paired Phone Remote device hashes across plugin restarts.</summary>
+    public bool LanRemotePersistPairedDevices { get; set; } = true;
 
     /// <summary>Last selected workflow Id in the Runner HUD.</summary>
     public string? SelectedWorkflowId { get; set; }
