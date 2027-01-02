@@ -348,4 +348,30 @@ describe('StudioWsClient', () => {
     assert.equal(client.connect(), null);
     assert.equal(client.reconnectNow(), null);
   });
+
+  it('setUrl switches the target WebSocket URL for subsequent connects and reconnects', () => {
+    const timers = createFakeTimers();
+    const harness = createFakeSocketHarness();
+    const client = new StudioWsClient({
+      url: 'ws://192.168.1.10:38413/ws?pair=one-time&label=Phone',
+      createSocket: harness.createSocket,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn
+    });
+
+    client.connect();
+    assert.equal(harness.sockets[0].url, 'ws://192.168.1.10:38413/ws?pair=one-time&label=Phone');
+    harness.sockets[0].open();
+
+    client.setUrl('ws://192.168.1.10:38413/ws?deviceToken=tok-perm');
+    client.reconnectNow();
+    assert.equal(harness.sockets[1].url, 'ws://192.168.1.10:38413/ws?deviceToken=tok-perm');
+
+    client.setUrl('');
+    client.reconnectNow();
+    assert.equal(harness.sockets[2].url, '');
+    client.setUrl(null);
+    client.reconnectNow();
+    assert.equal(harness.sockets[3].url, '');
+  });
 });
